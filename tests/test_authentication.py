@@ -133,11 +133,11 @@ class AuthenticationTests(IsolatedStateTestCase, unittest.TestCase):
         with fresh_test_client() as client:
             login(client)
             read_response = client.get("/api/settings/api-keys")
-            missing_csrf = client.post("/api/kite/logout")
+            missing_csrf = client.post("/api/signal-performance/reset")
             invalid_csrf = client.post(
-                "/api/kite/logout", headers={"X-CSRF-Token": "not-the-cookie"}
+                "/api/signal-performance/reset", headers={"X-CSRF-Token": "not-the-cookie"}
             )
-            valid_csrf = client.post("/api/kite/logout", headers=csrf_headers(client))
+            valid_csrf = client.post("/api/signal-performance/reset", headers=csrf_headers(client))
 
         self.assertNotIn(read_response.status_code, (401, 403), read_response.text)
         self.assertIn(missing_csrf.status_code, (401, 403))
@@ -280,211 +280,12 @@ with TestClient(app) as client:
         self.assertEqual(response.status_code, 401, response.text)
 
 
-class OAuthRedirectTests(IsolatedStateTestCase, unittest.TestCase):
-    def _location(self, response):
-        self.assertIn(response.status_code, (302, 303, 307, 308), response.text)
-        location = response.headers.get("location")
-        self.assertIsNotNone(location)
-        return location
-
-    def _oauth_state(self, client):
-        with patch(
-            "backend.routers.kite.get_login_url",
-            return_value="https://kite.example/connect/login?api_key=test-key",
-        ):
-            response = client.get("/api/kite/login-url")
-        self.assertEqual(response.status_code, 200, response.text)
-        login_url = response.json()["login_url"]
-        # Kite ignores a bare `state` param; it only echoes values passed via
-        # `redirect_params`, which it URL-decodes into top-level query params on
-        # the redirect. Model that real round-trip: pull the state back out of
-        # redirect_params so it can be replayed as the callback's `state`.
-        redirect_params = parse_qs(urlsplit(login_url).query).get("redirect_params", [""])[0]
-        state = parse_qs(redirect_params).get("state", [None])[0]
-        self.assertTrue(state)
-        return state
-
-    def test_login_url_delivers_state_via_redirect_params_not_bare_param(self):
-        # Regression for the Kite callback failure (issue #7): Kite Connect drops
-        # an arbitrary top-level `state` and only echoes back values nested in
-        # `redirect_params`. A bare `state` never round-trips, so every real
-        # callback failed with invalid_oauth_state.
-        with fresh_test_client() as client:
-            login(client)
-            with patch(
-                "backend.routers.kite.get_login_url",
-                return_value="https://kite.example/connect/login?api_key=test-key",
-            ):
-                response = client.get("/api/kite/login-url")
-            self.assertEqual(response.status_code, 200, response.text)
-            query = parse_qs(urlsplit(response.json()["login_url"]).query)
-
-        self.assertNotIn("state", query, "state must not ride as a top-level param Kite drops")
-        self.assertIn("redirect_params", query, "state must ride in redirect_params Kite echoes")
-        self.assertTrue(parse_qs(query["redirect_params"][0]).get("state", [None])[0])
-
-    def test_get_login_url_embeds_state_in_redirect_params(self):
-        # Covers the production brokers-layer path (unpatched get_login_url).
-        from backend.brokers import kite as kite_module
-
-        class _StubClient:
-            def login_url(self):
-                return "https://kite.zerodha.com/connect/login?v=3&api_key=test-key"
-
-        with fresh_test_client():
-            with (
-                patch.object(kite_module, "_api_secret", return_value="secret"),
-                patch.object(kite_module, "_new_client", return_value=_StubClient()),
-            ):
-                url = kite_module.get_login_url()
-
-        query = parse_qs(urlsplit(url).query)
-        self.assertNotIn("state", query)
-        self.assertIn("redirect_params", query)
-        self.assertTrue(parse_qs(query["redirect_params"][0]).get("state", [None])[0])
-
-    def test_callback_uses_configured_https_frontend_url_not_host_header(self):
-        configured = "https://portfolio.example/equity-portfolio-analysis"
-        with (
-            fresh_test_client() as client,
-            patch.dict(os.environ, {"FRONTEND_URL": configured}),
-        ):
-            login(client)
-            state = self._oauth_state(client)
-            with patch(
-                "backend.routers.kite.exchange_request_token",
-                return_value={"connected_today": True},
-            ) as exchange:
-                response = client.get(
-                    f"/api/kite/callback?request_token=request-123&state={state}",
-                    headers={"host": "attacker.example"},
-                    follow_redirects=False,
-                )
-
-        location = self._location(response)
-        parsed = urlsplit(location)
-        self.assertEqual(parsed.scheme, "https")
-        self.assertEqual(parsed.netloc, "portfolio.example")
-        self.assertTrue(parsed.path.endswith("/equity-portfolio-analysis"))
-        self.assertNotIn("attacker.example", location)
-        self.assertEqual(parse_qs(parsed.query)["kite"], ["connected"])
-        exchange.assert_called_once_with("request-123")
-
-    def test_callback_defaults_to_localhost_and_does_not_trust_host(self):
-        with fresh_test_client() as client:
-            os.environ.pop("FRONTEND_URL", None)
-            login(client)
-            state = self._oauth_state(client)
-            response = client.get(
-                f"/api/kite/callback?request_token=request-123&state={state}",
-                headers={"host": "attacker.example"},
-                follow_redirects=False,
-            )
-
-        location = self._location(response)
-        parsed = urlsplit(location)
-        self.assertEqual(parsed.scheme, "http")
-        self.assertEqual(parsed.netloc, "localhost:3000")
-        self.assertNotIn("attacker.example", location)
-
-    def test_callback_rejects_missing_or_invalid_state_without_exchanging_token(self):
-        with fresh_test_client() as client:
-            login(client)
-            with patch(
-                "backend.routers.kite.exchange_request_token",
-                return_value={"connected_today": True},
-            ) as exchange:
-                missing = client.get(
-                    "/api/kite/callback?request_token=request-123",
-                    follow_redirects=False,
-                )
-                invalid = client.get(
-                    "/api/kite/callback?request_token=request-123&state=forged",
-                    follow_redirects=False,
-                )
-
-        for response in (missing, invalid):
-            location = self._location(response)
-            self.assertEqual(parse_qs(urlsplit(location).query)["kite"], ["error"])
-        exchange.assert_not_called()
-
-    def test_oauth_state_is_single_use_and_replay_is_rejected(self):
-        with fresh_test_client() as client:
-            login(client)
-            state = self._oauth_state(client)
-
-            with patch(
-                "backend.routers.kite.exchange_request_token",
-                return_value={"connected_today": True},
-            ) as exchange:
-                first = client.get(
-                    f"/api/kite/callback?request_token=request-123&state={state}",
-                    follow_redirects=False,
-                )
-                replay = client.get(
-                    f"/api/kite/callback?request_token=request-456&state={state}",
-                    follow_redirects=False,
-                )
-
-        self.assertEqual(parse_qs(urlsplit(self._location(first)).query)["kite"], ["connected"])
-        replay_query = parse_qs(urlsplit(self._location(replay)).query)
-        self.assertEqual(replay_query["kite"], ["error"])
-        exchange.assert_called_once_with("request-123")
-
-    def test_invalid_oauth_state_does_not_consume_pending_state(self):
-        from backend.brokers.kite import consume_oauth_state, create_oauth_state
-
-        with fresh_test_client():
-            state = create_oauth_state()
-            self.assertFalse(consume_oauth_state("forged-state"))
-            self.assertTrue(consume_oauth_state(state))
-
-    def test_oauth_state_can_only_be_consumed_once_concurrently(self):
-        from backend.brokers.kite import consume_oauth_state, create_oauth_state
-
-        with fresh_test_client():
-            state = create_oauth_state()
-            with ThreadPoolExecutor(max_workers=2) as executor:
-                results = list(executor.map(consume_oauth_state, (state, state)))
-
-        self.assertEqual(sorted(results), [False, True])
-
-    def test_multiple_pending_oauth_starts_remain_valid(self):
-        from backend.brokers.kite import consume_oauth_state, create_oauth_state
-
-        with fresh_test_client():
-            first = create_oauth_state()
-            second = create_oauth_state()
-            self.assertTrue(consume_oauth_state(first))
-            self.assertTrue(consume_oauth_state(second))
-
-    def test_callback_error_query_is_encoded_and_cannot_inject_headers_or_markup(self):
-        attack = "<script>alert(1)</script>\r\nLocation: https://attacker.example"
-        with fresh_test_client() as client:
-            os.environ.pop("FRONTEND_URL", None)
-            login(client)
-            state = self._oauth_state(client)
-            response = client.get(
-                "/api/kite/callback",
-                params={"status": attack, "state": state},
-                headers={"host": "attacker.example"},
-                follow_redirects=False,
-            )
-
-        location = self._location(response)
-        self.assertNotIn("\r", location)
-        self.assertNotIn("\n", location)
-        parsed = urlsplit(location)
-        self.assertEqual(parsed.netloc, "localhost:3000")
-        self.assertEqual(parse_qs(parsed.query)["message"], [attack])
-
-
 class WebSocketAuthenticationTests(IsolatedStateTestCase, unittest.TestCase):
     def test_analysis_and_backtest_websockets_reject_before_accept_without_credentials(self):
         from starlette.websockets import WebSocketDisconnect
 
         with fresh_test_client() as client:
-            for path in ("/api/analysis/ws/task-1", "/api/backtest/ws/run-1"):
+            for path in ("/api/analysis/ws/task-1",):
                 with self.assertRaises((WebSocketDisconnect, RuntimeError)) as raised:
                     with client.websocket_connect(path):
                         self.fail(f"unauthenticated websocket was accepted: {path}")

@@ -57,12 +57,11 @@ type Comparison = {
   filter_verdict: string;
   filter_message: string;
 };
-// POST /api/shadow-trades/refresh → shadow_trades.refresh_shadow_prices()
 type RefreshResult = { status: string; scanned: number; updated: number };
 
 const helpItems = [
   {
-    question: "What does this page do?",
+    question: "What does this section do?",
     answer:
       "Every time the recommender produces a STRONG BUY (or HIGH-confidence BUY), the system auto-records it here as a 'shadow trade' regardless of whether you clicked Track.\n\nAfter 1/3/5/10 trading days, actual price moves are backfilled. You now have ground-truth data on what would have happened to every recommendation, not just the ones you acted on.",
   },
@@ -74,7 +73,7 @@ const helpItems = [
   {
     question: "When does data populate?",
     answer:
-      "Shadow recording happens automatically every time you load Top Picks or call /api/recommend/. Backfill runs whenever you click 'Refresh' on a paper trade or this page's button.\n\nMost shadow trades will have null P&L for a few days after the signal date — that's expected. Come back in 5 days for the full picture.",
+      "Shadow recording happens automatically every time you load Top Picks or call /api/recommend/. Backfill runs whenever you click 'Refresh' on a paper trade or this tab's button.\n\nMost shadow trades will have null P&L for a few days after the signal date — that's expected. Come back in 5 days for the full picture.",
   },
   {
     question: "What's user_tracked?",
@@ -112,14 +111,13 @@ function formatPnl(pct: number | null) {
   );
 }
 
-export default function ShadowTradesPage() {
+export function ShadowTradesPanel() {
   const [list, setList] = useState<ListResp | null>(null);
   const [comparison, setComparison] = useState<Comparison | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [windowDays, setWindowDays] = useState(90);
 
-  // Fetches data; callers that need the spinner set `loading` first.
   const fetchData = useCallback(
     () =>
       (Promise.all([listShadowTrades(windowDays), getShadowComparison(windowDays)]) as Promise<[ListResp, Comparison]>)
@@ -159,14 +157,14 @@ export default function ShadowTradesPage() {
   const VIcon = verdict.icon;
 
   return (
-    <div className="p-4 sm:p-6 space-y-5 max-w-6xl mx-auto">
+    <div className="space-y-5">
       <div className="flex items-center justify-between flex-wrap gap-3">
         <div>
-          <h1 className="text-2xl font-bold flex items-center gap-2">
-            <Eye className="h-6 w-6 text-indigo-600" />
+          <h2 className="text-lg font-semibold flex items-center gap-2">
+            <Eye className="h-5 w-5 text-indigo-600" />
             Shadow Trades
-          </h1>
-          <p className="text-sm text-muted-foreground mt-1">
+          </h2>
+          <p className="text-sm text-muted-foreground mt-0.5">
             Counterfactual learning — every STRONG BUY auto-tracked, even if you skipped it.
           </p>
         </div>
@@ -196,7 +194,6 @@ export default function ShadowTradesPage() {
         </div>
       </div>
 
-      {/* How to use callout */}
       <Card className="border-indigo-200 bg-indigo-50/30 dark:border-indigo-800 dark:bg-indigo-950/20">
         <CardContent className="p-4">
           <div className="flex items-start gap-3">
@@ -204,21 +201,19 @@ export default function ShadowTradesPage() {
               <Eye className="h-5 w-5 text-indigo-700" />
             </div>
             <div className="flex-1 min-w-0">
-              <h3 className="font-semibold text-sm mb-2">How to use this page</h3>
+              <h3 className="font-semibold text-sm mb-2">How to use Shadow Trades</h3>
               <ol className="text-sm text-muted-foreground space-y-1.5 list-decimal list-inside">
-                <li><span className="text-foreground font-medium">It runs itself:</span> Every time you load Top Picks, STRONG BUYs and HIGH-confidence BUYs are auto-recorded as shadow trades. No action needed.</li>
+                <li><span className="text-foreground font-medium">It runs itself:</span> Every time you load Top Picks, STRONG BUYs and HIGH-confidence BUYs are auto-recorded as shadow trades.</li>
                 <li><span className="text-foreground font-medium">Wait ~30 days:</span> Need ≥5 tracked + ≥5 skipped picks before the verdict pill is meaningful.</li>
-                <li><span className="text-foreground font-medium">Read the comparison:</span> The &quot;Skipped vs Tracked&quot; delta tells you if your gut is filtering out winners. Skipped &gt; Tracked = your filter hurts.</li>
-                <li><span className="text-foreground font-medium">Scan for missed winners:</span> Look at rows with <code>user_tracked=0</code> and big positive 5d P&L. These are picks you wrongly skipped — what made you skip?</li>
-                <li><span className="text-foreground font-medium">Click &apos;Backfill prices&apos;:</span> Forces yfinance lookup for ripe horizons. Normally happens automatically with paper trade refreshes.</li>
-                <li><span className="text-foreground font-medium">Long-term:</span> Once you have 50+ shadow trades, the recommender&apos;s true win rate becomes solid — use it to calibrate position sizing rather than relying on stated success_probability alone.</li>
+                <li><span className="text-foreground font-medium">Read the comparison:</span> The &quot;Skipped vs Tracked&quot; delta tells you if your gut is filtering out winners.</li>
+                <li><span className="text-foreground font-medium">Scan for missed winners:</span> Look at rows with skipped picks and big positive 5d P&amp;L.</li>
+                <li><span className="text-foreground font-medium">Click &apos;Backfill prices&apos;:</span> Forces price lookup for ripe horizons.</li>
               </ol>
             </div>
           </div>
         </CardContent>
       </Card>
 
-      {/* Comparison: tracked vs skipped */}
       <Card>
         <CardHeader>
           <CardTitle className="text-base">Filter Verdict — are you skipping winners?</CardTitle>
@@ -271,7 +266,6 @@ export default function ShadowTradesPage() {
         </CardContent>
       </Card>
 
-      {/* Trades list */}
       <Card>
         <CardHeader>
           <CardTitle className="text-base">All Shadow Trades ({list?.count ?? 0})</CardTitle>
@@ -297,10 +291,11 @@ export default function ShadowTradesPage() {
               </thead>
               <tbody>
                 {(!list || list.trades.length === 0) && (
-                  <tr><td colSpan={12} className="text-center py-8 text-muted-foreground text-xs">
-                    {loading ? <Loader2 className="h-5 w-5 animate-spin inline" /> :
-                      "No shadow trades yet — visit Top Picks to generate some."}
-                  </td></tr>
+                  <tr>
+                    <td colSpan={12} className="text-center py-8 text-muted-foreground text-xs">
+                      {loading ? <Loader2 className="h-5 w-5 animate-spin inline" /> : "No shadow trades yet — visit Top Picks to generate some."}
+                    </td>
+                  </tr>
                 )}
                 {list?.trades.map((t) => (
                   <tr key={`${t.ticker}-${t.signal_date}`} className="border-b hover:bg-muted/30">

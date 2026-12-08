@@ -125,7 +125,6 @@ export const searchStocks = (query: string) => fetchAPI(`/api/market-data/search
 export const getQuote = (ticker: string) => fetchAPI(`/api/market-data/quote/${ticker}`);
 export const getChartData = (ticker: string, period = "3mo", interval = "1d", forceRefresh = false) =>
   fetchAPI(`/api/market-data/chart/${ticker}?period=${period}&interval=${interval}&force_refresh=${forceRefresh}`);
-export const getIndicators = (ticker: string) => fetchAPI(`/api/market-data/indicators/${ticker}`);
 export const getFundamentals = (ticker: string) => fetchAPI(`/api/market-data/fundamentals/${ticker}`);
 export const getStockNews = (ticker: string) => fetchAPI(`/api/market-data/news/${ticker}`);
 export const getMarketStatus = (forceRefresh = false) =>
@@ -181,7 +180,6 @@ export const logout = () => fetchAPI(`/api/auth/logout`, { method: "POST" });
 export const getAuthStatus = () => fetchAPI<AuthStatus>(`/api/auth/status`);
 
 // Equity Portfolio Analysis
-export const getEquityHoldings = () => fetchAPI(`/api/equity-portfolio/holdings`);
 export const runEquityPortfolioReview = () =>
   fetchAPI(`/api/equity-portfolio/reviews`, { method: "POST" });
 export const getLatestEquityPortfolioReview = () =>
@@ -192,8 +190,6 @@ export const getEquityPortfolioReview = (reviewId: string) =>
   fetchAPI(`/api/equity-portfolio/reviews/${reviewId}`);
 export const sendLatestEquityPortfolioReviewTelegram = () =>
   fetchAPI(`/api/equity-portfolio/reviews/latest/send-telegram`, { method: "POST" });
-export const sendEquityPortfolioReviewTelegram = (reviewId: string) =>
-  fetchAPI(`/api/equity-portfolio/reviews/${reviewId}/send-telegram`, { method: "POST" });
 export const getTelegramStatus = () => fetchAPI(`/api/telegram/status`);
 export const saveTelegramSettings = (data: { bot_token: string; chat_id: string; enabled?: boolean }) =>
   fetchAPI(`/api/telegram/settings`, { method: "PUT", body: JSON.stringify(data) });
@@ -439,14 +435,6 @@ export const backfillVerdictOutcomes = () =>
 // Performance
 export const getPerformanceAll = (universe = "nifty50", lookbackDays = 60) =>
   fetchAPI(`/api/performance/all?universe=${universe}&lookback_days=${lookbackDays}`);
-export const getPerformanceGap = (universe = "nifty50", lookbackDays = 60, threshold = 2.0) =>
-  fetchAPI(`/api/performance/gap?universe=${universe}&lookback_days=${lookbackDays}&gap_threshold=${threshold}`);
-export const getPerformanceVolume = (universe = "nifty50", lookbackDays = 60, multiplier = 2.0) =>
-  fetchAPI(`/api/performance/volume?universe=${universe}&lookback_days=${lookbackDays}&volume_multiplier=${multiplier}`);
-export const getPerformanceBreakout = (universe = "nifty50", lookbackDays = 60, window = 20) =>
-  fetchAPI(`/api/performance/breakout?universe=${universe}&lookback_days=${lookbackDays}&breakout_window=${window}`);
-export const getPerformanceSRBounce = (universe = "nifty50", lookbackDays = 90) =>
-  fetchAPI(`/api/performance/sr-bounce?universe=${universe}&lookback_days=${lookbackDays}`);
 export const getForwardTestStatus = (limit = 100) =>
   fetchAPI(`/api/performance/forward/status?limit=${limit}`);
 export const updateForwardTestConfig = (data: Record<string, unknown>) =>
@@ -492,20 +480,6 @@ export function connectScannerWS<T = unknown>(scanId: string, onEvent: (event: T
   return ws;
 }
 
-// Backtest
-export const startBacktest = (data: {
-  ticker: string;
-  start_date: string;
-  end_date: string;
-  interval_days?: number;
-  initial_capital?: number;
-  position_size_pct?: number;
-  enable_learning?: boolean;
-}) => fetchAPI(`/api/backtest/run`, { method: "POST", body: JSON.stringify(data) });
-
-export const getBacktestResult = (backtestId: string) => fetchAPI(`/api/backtest/${backtestId}`);
-export const getBacktestHistory = (limit = 20) => fetchAPI(`/api/backtest/history/list?limit=${limit}`);
-
 // WebSocket
 export function connectAnalysisWS<T = unknown>(taskId: string, onEvent: (event: T) => void): WebSocket {
   const wsBase = getWebSocketBase();
@@ -523,23 +497,7 @@ export function connectAnalysisWS<T = unknown>(taskId: string, onEvent: (event: 
   return ws;
 }
 
-export function connectBacktestWS<T = unknown>(backtestId: string, onEvent: (event: T) => void): WebSocket {
-  const wsBase = getWebSocketBase();
-  const ws = new WebSocket(`${wsBase}/api/backtest/ws/${backtestId}`);
-  ws.onmessage = (event) => {
-    try {
-      const data = JSON.parse(event.data) as T;
-      onEvent(data);
-    } catch {}
-  };
-  ws.onerror = () => notifyWebSocketUnavailable();
-  ws.onclose = (event) => {
-    if (event.code === 1008 || event.code === 4401) notifyAuthRequired();
-  };
-  return ws;
-}
-
-// AquaPro Unified Endpoints (20+ Technicals, 8-Layer Guard, AI Council, Savings, Trading Floor)
+// AquaPro Unified Endpoints (20+ Technicals, 8-Layer Guard, AI Council, Savings)
 export const getAquaProTechnicals = (symbol: string, period = "6mo") =>
   fetchAPI(`/api/aquapro/technicals/${encodeURIComponent(symbol)}?period=${encodeURIComponent(period)}`);
 
@@ -565,21 +523,6 @@ export const sweepAquaProSavings = (data: {
   notes?: string;
 }) => fetchAPI(`/api/aquapro/savings/sweep`, { method: "POST", body: JSON.stringify(data) });
 
-export const getFloorAccounts = () =>
-  fetchAPI(`/api/aquapro/floor/accounts`);
-
-export const runFloorTick = (data: { market_open?: boolean | null; candidate_symbols?: string[] } = {}) =>
-  fetchAPI(`/api/aquapro/floor/tick`, { method: "POST", body: JSON.stringify(data) });
-
-export const floorBuyShares = (accountName: string, data: { symbol: string; quantity: number; rationale?: string }) =>
-  fetchAPI(`/api/aquapro/floor/accounts/${encodeURIComponent(accountName)}/buy`, { method: "POST", body: JSON.stringify(data) });
-
-export const floorSellShares = (accountName: string, data: { symbol: string; quantity: number; rationale?: string }) =>
-  fetchAPI(`/api/aquapro/floor/accounts/${encodeURIComponent(accountName)}/sell`, { method: "POST", body: JSON.stringify(data) });
-
-export const floorResetAccount = (accountName: string) =>
-  fetchAPI(`/api/aquapro/floor/accounts/${encodeURIComponent(accountName)}/reset`, { method: "POST", body: JSON.stringify({}) });
-
 // DhanHQ v2 APIs (Auth, 5 New Data APIs, Read-Only Sync, CAS Live Feed)
 export const getDhanStatus = () => fetchAPI(`/api/dhan/status`);
 
@@ -603,8 +546,6 @@ export const consumeDhanConsent = (data: { token_id: string; client_id?: string;
   fetchAPI(`/api/dhan/auth/consent/consume`, { method: "POST", body: JSON.stringify(data) });
 
 export const renewDhanToken = () => fetchAPI(`/api/dhan/auth/renew`, { method: "POST", body: JSON.stringify({}) });
-
-export const getDhanProfile = () => fetchAPI(`/api/dhan/profile`);
 
 export const getDhanCompanyInfo = (symbol: string) =>
   fetchAPI(`/api/dhan/company-info/${encodeURIComponent(symbol)}`);

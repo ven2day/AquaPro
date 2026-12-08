@@ -93,38 +93,6 @@ class TelegramNotificationTests(IsolatedStateTestCase, unittest.TestCase):
         self.assertEqual(response.json()["review_id"], "abc123")
         self.assertEqual(response.json()["message_id"], 42)
 
-    def test_kite_login_reminder_route_sends_button_message_without_external_call(self):
-        with (
-            fresh_test_client() as client,
-            patch(
-                "backend.routers.telegram.send_html_message_with_optional_buttons",
-                return_value={"ok": True, "result": {"message_id": 7}},
-            ) as send,
-        ):
-            login(client)
-            response = client.post(
-                "/api/telegram/kite-login-reminder",
-                headers=csrf_headers(client),
-            )
-
-        self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(response.json()["message_id"], 7)
-        self.assertEqual(
-            send.call_args.kwargs["reply_markup"]["inline_keyboard"][0][0]["text"],
-            "Open portfolio page",
-        )
-
-    def test_run_and_send_route_rejects_an_empty_local_portfolio(self):
-        with fresh_test_client() as client:
-            login(client)
-            response = client.post(
-                "/api/equity-portfolio/reviews/run-and-send-telegram",
-                headers=csrf_headers(client),
-            )
-
-        self.assertEqual(response.status_code, 400, response.text)
-        self.assertIn("No positions stored", response.json()["detail"])
-
     def test_html_send_falls_back_without_buttons_when_telegram_rejects_url(self):
         from backend.notifications.telegram import (
             TelegramSendError,

@@ -7,18 +7,16 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from backend.brokers.dhan import DHAN_NEWS_CATEGORIES, DhanApiError, get_dhan_client
+from backend.brokers.dhan import DhanApiError, get_dhan_client
 from backend.brokers.dhan_auth import (
     DhanAuthError,
     consume_consent_token,
-    fetch_dhan_profile,
     generate_consent_url,
     generate_token_with_totp,
     renew_access_token,
 )
 from backend.brokers.dhan_config import get_dhan_status, save_dhan_credentials
 from backend.brokers.dhan_feeds import get_cas_manager
-from backend.brokers.dhan_instruments import search_instruments
 from backend.positions import sync_positions_from_dhan
 
 router = APIRouter(prefix="/api/dhan", tags=["dhan"])
@@ -137,14 +135,6 @@ def auth_renew():
         raise _handle_dhan_error(exc)
 
 
-@router.get("/profile")
-def profile():
-    try:
-        return fetch_dhan_profile()
-    except Exception as exc:
-        raise _handle_dhan_error(exc)
-
-
 @router.get("/company-info/{symbol}")
 def company_info(symbol: str, exchange_segment: Optional[str] = None):
     try:
@@ -176,11 +166,6 @@ def market_movers(req: DhanMoversRequest):
         raise _handle_dhan_error(exc)
 
 
-@router.get("/news/categories")
-def news_categories():
-    return {"categories": DHAN_NEWS_CATEGORIES}
-
-
 @router.post("/news")
 def news(req: DhanNewsRequest):
     try:
@@ -192,11 +177,6 @@ def news(req: DhanNewsRequest):
         )
     except Exception as exc:
         raise _handle_dhan_error(exc)
-
-
-@router.get("/instruments/search")
-def instruments_search(q: str, exchange_segment: str = "NSE_EQ", limit: int = 20):
-    return {"results": search_instruments(q, exchange_segment=exchange_segment, limit=limit)}
 
 
 @router.post("/positions/sync")

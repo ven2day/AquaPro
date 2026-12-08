@@ -1,6 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { Suspense, useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import {
   getSignalPerformance,
   getActiveSignalWeights,
@@ -16,7 +18,13 @@ import {
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { HelpSection } from "@/components/HelpSection";
+import { ShadowTradesPanel } from "@/components/signals/ShadowTradesPanel";
+import { VerdictCalibrationPanel } from "@/components/signals/VerdictCalibrationPanel";
+import { ConfidenceCalibrationPanel } from "@/components/signals/ConfidenceCalibrationPanel";
+import { LearningInsightsPanel } from "@/components/signals/LearningInsightsPanel";
+import { MemoryAdminPanel } from "@/components/signals/MemoryAdminPanel";
 import {
   Loader2,
   RefreshCw,
@@ -147,7 +155,37 @@ type BackfillRegimesResult = {
   failed_dates: string[];
 };
 
+type SignalTab = "weights" | "shadow" | "verdict" | "confidence" | "memory";
+
+function normalizeSignalsTab(raw: string | null): SignalTab {
+  if (raw === "shadow") return "shadow";
+  if (raw === "verdict") return "verdict";
+  if (raw === "confidence") return "confidence";
+  if (raw === "memory" || raw === "insights") return "memory";
+  return "weights";
+}
+
 export default function SignalsPage() {
+  return (
+    <Suspense fallback={<div className="p-6"><p className="text-muted-foreground">Loading...</p></div>}>
+      <SignalsPageInner />
+    </Suspense>
+  );
+}
+
+function SignalsPageInner() {
+  const searchParams = useSearchParams();
+  const urlTab = searchParams.get("tab");
+  const [manualTab, setManualTab] = useState<SignalTab | null>(
+    urlTab ? normalizeSignalsTab(urlTab) : null,
+  );
+  const [trackedUrlTab, setTrackedUrlTab] = useState(urlTab);
+  if (urlTab !== trackedUrlTab) {
+    setTrackedUrlTab(urlTab);
+    setManualTab(urlTab ? normalizeSignalsTab(urlTab) : null);
+  }
+  const activeTab: SignalTab = manualTab ?? normalizeSignalsTab(urlTab);
+
   const [data, setData] = useState<Performance | null>(null);
   const [regimeData, setRegimeData] = useState<RegimePerf | null>(null);
   const [regimeSuggestions, setRegimeSuggestions] = useState<RegimeSuggestions | null>(null);
@@ -271,58 +309,75 @@ export default function SignalsPage() {
 
   return (
     <div className="p-4 sm:p-6 space-y-5 max-w-6xl mx-auto">
-      <div className="flex items-center justify-between flex-wrap gap-3">
-        <div>
-          <h1 className="text-2xl font-bold flex items-center gap-2">
-            <Brain className="h-6 w-6 text-purple-600" />
-            Signal Performance
-          </h1>
-          <p className="text-sm text-muted-foreground mt-1">
-            Real win rate of each recommender signal — auto-tune the engine from your trade outcomes.
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <select
-            className="border rounded-md px-2 py-1.5 text-sm"
-            value={windowDays}
-            onChange={(e) => {
-              setLoading(true);
-              setWindowDays(parseInt(e.target.value, 10));
-            }}
-          >
-            <option value={30}>Last 30 days</option>
-            <option value={60}>Last 60 days</option>
-            <option value={90}>Last 90 days</option>
-            <option value={180}>Last 180 days</option>
-            <option value={365}>Last 365 days</option>
-          </select>
-          <Button variant="outline" size="sm" onClick={load} disabled={loading}>
-            {loading ? <Loader2 className="h-3 w-3 animate-spin mr-1" /> : <RefreshCw className="h-3 w-3 mr-1" />}
-            Refresh
-          </Button>
-        </div>
+      <div>
+        <h1 className="text-2xl font-bold flex items-center gap-2">
+          <Brain className="h-6 w-6 text-purple-600" />
+          Signal &amp; Model Calibration
+        </h1>
+        <p className="text-sm text-muted-foreground mt-1">
+          Signal auto-tuning, shadow counterfactuals, Daily Verdict &amp; confidence audits, learning insights, and agent memory.
+        </p>
       </div>
 
-      {/* How to use this callout */}
-      <Card className="border-purple-200 bg-purple-50/30 dark:border-purple-800 dark:bg-purple-950/20">
-        <CardContent className="p-4">
-          <div className="flex items-start gap-3">
-            <div className="p-1.5 rounded-lg bg-purple-100 flex-shrink-0">
-              <Brain className="h-5 w-5 text-purple-700" />
+      <Tabs value={activeTab} onValueChange={(v) => setManualTab(normalizeSignalsTab(v))}>
+        <TabsList className="flex-wrap h-auto">
+          <TabsTrigger value="weights">Signal Weights</TabsTrigger>
+          <TabsTrigger value="shadow">Shadow Trades</TabsTrigger>
+          <TabsTrigger value="verdict">Verdict Calibration</TabsTrigger>
+          <TabsTrigger value="confidence">Confidence &amp; Brier</TabsTrigger>
+          <TabsTrigger value="memory">Insights &amp; Memory</TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="weights" className="space-y-5 mt-4">
+          <div className="flex items-center justify-between flex-wrap gap-3">
+            <div>
+              <h2 className="text-lg font-semibold">Signal Performance &amp; Weights</h2>
+              <p className="text-sm text-muted-foreground">
+                Real win rate of each recommender signal — auto-tune the engine from your trade outcomes.
+              </p>
             </div>
-            <div className="flex-1 min-w-0">
-              <h3 className="font-semibold text-sm mb-2">How to use this page</h3>
-              <ol className="text-sm text-muted-foreground space-y-1.5 list-decimal list-inside">
-                <li><span className="text-foreground font-medium">Wait for data:</span> Need ≥10 closed trades per signal. Track at least 30 paper trades from <a href="/recommendations" className="text-purple-700 underline">Top Picks</a> to get tunable signals.</li>
-                <li><span className="text-foreground font-medium">Read the table:</span> Look for signals with high <em>Honest WR</em> (≥55%) — these are reliably profitable. Low <em>Honest WR</em> (≤40%) signals are fooling you.</li>
-                <li><span className="text-foreground font-medium">Apply tuning:</span> Click <em>Apply Suggested Weights</em> when verdict shows <span className="text-green-700">Tune up</span> or <span className="text-red-700">Tune down</span>. Recommender uses new weights on next refresh.</li>
-                <li><span className="text-foreground font-medium">Re-tune monthly:</span> Markets change. Come back every 30 days and apply again — weights drift toward what&apos;s currently working.</li>
-                <li><span className="text-foreground font-medium">Reset if regime shifts:</span> After a major market event (crash, rate cut), defaults may beat stale tuned weights. Reset and re-collect data.</li>
-              </ol>
+            <div className="flex items-center gap-2">
+              <select
+                className="border rounded-md px-2 py-1.5 text-sm"
+                value={windowDays}
+                onChange={(e) => {
+                  setLoading(true);
+                  setWindowDays(parseInt(e.target.value, 10));
+                }}
+              >
+                <option value={30}>Last 30 days</option>
+                <option value={60}>Last 60 days</option>
+                <option value={90}>Last 90 days</option>
+                <option value={180}>Last 180 days</option>
+                <option value={365}>Last 365 days</option>
+              </select>
+              <Button variant="outline" size="sm" onClick={load} disabled={loading}>
+                {loading ? <Loader2 className="h-3 w-3 animate-spin mr-1" /> : <RefreshCw className="h-3 w-3 mr-1" />}
+                Refresh
+              </Button>
             </div>
           </div>
-        </CardContent>
-      </Card>
+
+          {/* How to use this callout */}
+          <Card className="border-purple-200 bg-purple-50/30 dark:border-purple-800 dark:bg-purple-950/20">
+            <CardContent className="p-4">
+              <div className="flex items-start gap-3">
+                <div className="p-1.5 rounded-lg bg-purple-100 flex-shrink-0">
+                  <Brain className="h-5 w-5 text-purple-700" />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <h3 className="font-semibold text-sm mb-2">How to use this page</h3>
+                  <ol className="text-sm text-muted-foreground space-y-1.5 list-decimal list-inside">
+                    <li><span className="text-foreground font-medium">Wait for data:</span> Need ≥10 closed trades per signal. Track at least 30 paper trades from <Link href="/recommendations" className="text-purple-700 underline">Top Picks</Link> to get tunable signals.</li>
+                    <li><span className="text-foreground font-medium">Read the table:</span> Look for signals with high <em>Honest WR</em> (≥55%) — these are reliably profitable. Low <em>Honest WR</em> (≤40%) signals are fooling you.</li>
+                    <li><span className="text-foreground font-medium">Apply tuning:</span> Click <em>Apply Suggested Weights</em> when verdict shows <span className="text-green-700">Tune up</span> or <span className="text-red-700">Tune down</span>. Recommender uses new weights on next refresh.</li>
+                    <li><span className="text-foreground font-medium">Re-tune monthly:</span> Markets change. Come back every 30 days and apply again — weights drift toward what&apos;s currently working.</li>
+                    <li><span className="text-foreground font-medium">Reset if regime shifts:</span> After a major market event (crash, rate cut), defaults may beat stale tuned weights. Reset and re-collect data.</li>
+                  </ol>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
 
       {/* Summary card */}
       <Card>
@@ -670,7 +725,28 @@ export default function SignalsPage() {
         </CardContent>
       </Card>
 
-      <HelpSection items={helpItems} />
+          <HelpSection items={helpItems} />
+        </TabsContent>
+
+        <TabsContent value="shadow" className="mt-4">
+          <ShadowTradesPanel />
+        </TabsContent>
+
+        <TabsContent value="verdict" className="mt-4">
+          <VerdictCalibrationPanel />
+        </TabsContent>
+
+        <TabsContent value="confidence" className="mt-4">
+          <ConfidenceCalibrationPanel />
+        </TabsContent>
+
+        <TabsContent value="memory" className="space-y-8 mt-4">
+          <LearningInsightsPanel />
+          <div className="border-t border-border pt-6">
+            <MemoryAdminPanel />
+          </div>
+        </TabsContent>
+      </Tabs>
     </div>
   );
 }

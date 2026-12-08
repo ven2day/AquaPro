@@ -221,10 +221,6 @@ def test_aquapro_fastapi_endpoints(isolated_home, monkeypatch):
             assert p.status_code == 200
             assert "decision" in p.json()
 
-        fl = client.get("/api/aquapro/floor/accounts", headers=headers)
-        assert fl.status_code == 200
-        assert len(fl.json()["accounts"]) == 4
-
 
 def test_mcp_server_registers_tools():
     from aquapro.mcp_server import mcp

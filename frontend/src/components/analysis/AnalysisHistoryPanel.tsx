@@ -30,17 +30,14 @@ const pnlStatusColors: Record<string, string> = {
   pending: "bg-muted text-muted-foreground",
 };
 
-// GET /api/analysis/memory/stats → routers/analysis.get_memory_stats(): lesson count per agent + total.
-// (On failure the backend returns {error} instead; `total` is then undefined and the badge stays hidden.)
 type MemoryStats = { memories: Record<string, number>; total: number };
 
-export default function HistoryPage() {
+export function AnalysisHistoryPanel({ onRunFirst }: { onRunFirst?: () => void }) {
   const [analyses, setAnalyses] = useState<AnalysisHistoryItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [dialog, setDialog] = useState<{ taskId: string; ticker: string; signal: string } | null>(null);
   const [memoryStats, setMemoryStats] = useState<MemoryStats | null>(null);
 
-  // Fetches data; callers that need the spinner set `loading` first.
   const fetchData = () => {
     (Promise.all([getAnalysisHistory(100), getMemoryStats().catch(() => null)]) as Promise<
       [AnalysisHistoryItem[], MemoryStats | null]
@@ -61,7 +58,6 @@ export default function HistoryPage() {
     fetchData();
   }, []);
 
-  // Summary stats
   const closedTrades = analyses.filter((a) => a.pnl_status === "win" || a.pnl_status === "loss" || a.pnl_status === "breakeven");
   const openTrades = analyses.filter((a) => a.pnl_status === "open");
   const untracked = analyses.filter((a) => !a.pnl_status || a.pnl_status === "pending");
@@ -71,11 +67,13 @@ export default function HistoryPage() {
   const winRate = closedTrades.length > 0 ? Math.round((wins / closedTrades.length) * 100) : 0;
 
   return (
-    <div className="p-6 space-y-6">
-      <div className="flex items-start justify-between">
+    <div className="space-y-5">
+      <div className="flex items-start justify-between flex-wrap gap-3">
         <div>
-          <h1 className="text-2xl font-bold">My Trades</h1>
-          <p className="text-sm text-muted-foreground">Past analyses with manual paper P&amp;L journal and agent learning (no real orders)</p>
+          <h2 className="text-lg font-semibold">My Trades &amp; Analysis Journal</h2>
+          <p className="text-sm text-muted-foreground">
+            Past analyses with manual paper P&amp;L journal and agent learning (no real orders)
+          </p>
         </div>
         {memoryStats && memoryStats.total > 0 && (
           <Card className="border-blue-200 bg-blue-50/30 dark:border-blue-800 dark:bg-blue-950/20">
@@ -92,9 +90,8 @@ export default function HistoryPage() {
         )}
       </div>
 
-      {/* P&L Summary */}
       {closedTrades.length > 0 && (
-        <div className="grid grid-cols-4 gap-4">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
           <Card>
             <CardContent className="p-4 text-center">
               <p className="text-xs text-muted-foreground">Win Rate</p>
@@ -112,7 +109,7 @@ export default function HistoryPage() {
           </Card>
           <Card>
             <CardContent className="p-4 text-center">
-              <p className="text-xs text-muted-foreground">Total P&L %</p>
+              <p className="text-xs text-muted-foreground">Total P&amp;L %</p>
               <p className={`text-xl font-bold ${totalPnl >= 0 ? "text-green-600" : "text-red-600"}`}>
                 {totalPnl >= 0 ? "+" : ""}{totalPnl.toFixed(2)}%
               </p>
@@ -158,7 +155,7 @@ export default function HistoryPage() {
                       <TableHead>Signal</TableHead>
                       <TableHead className="text-right">Entry</TableHead>
                       <TableHead className="text-right">Exit</TableHead>
-                      <TableHead className="text-right">P&L</TableHead>
+                      <TableHead className="text-right">P&amp;L</TableHead>
                       <TableHead>Result</TableHead>
                       <TableHead className="text-right">Duration</TableHead>
                       <TableHead></TableHead>
@@ -175,8 +172,12 @@ export default function HistoryPage() {
                       <TableRow>
                         <TableCell colSpan={10} className="text-center py-8 text-muted-foreground">
                           {tab.emptyMsg}
-                          {tab.key === "all" && analyses.length === 0 && (
-                            <> <Link href="/analysis" className="text-primary hover:underline">Run your first analysis</Link></>
+                          {tab.key === "all" && analyses.length === 0 && onRunFirst && (
+                            <>{" "}
+                              <button type="button" onClick={onRunFirst} className="text-primary hover:underline">
+                                Run your first analysis
+                              </button>
+                            </>
                           )}
                         </TableCell>
                       </TableRow>
@@ -199,9 +200,7 @@ export default function HistoryPage() {
                           <TableCell className="text-right text-sm">
                             {a.exit_price ? `₹${a.exit_price}` : "-"}
                           </TableCell>
-                          <TableCell className={`text-right text-sm ${
-                            (a.pnl_pct || 0) >= 0 ? "text-green-600" : "text-red-600"
-                          }`}>
+                          <TableCell className={`text-right text-sm ${(a.pnl_pct || 0) >= 0 ? "text-green-600" : "text-red-600"}`}>
                             {a.pnl_pct != null ? `${a.pnl_pct >= 0 ? "+" : ""}${a.pnl_pct}%` : "-"}
                           </TableCell>
                           <TableCell>

@@ -153,75 +153,6 @@ class TickerApiTests(IsolatedStateTestCase, unittest.TestCase):
         run.assert_not_called()
 
 
-class BacktestLimitTests(IsolatedStateTestCase, unittest.TestCase):
-    def _post(self, client, **overrides):
-        body = {"ticker": "RELIANCE", "start_date": "2025-03-03", "end_date": "2025-03-12", "interval_days": 5}
-        body.update(overrides)
-        return client.post("/api/backtest/run", json=body, headers=csrf_headers(client))
-
-    def test_too_many_paid_dates_is_rejected_before_anything_runs(self):
-        from backend.routers import backtest
-
-        with fresh_test_client() as client, patch.dict(os.environ, {"TRADINGAGENTS_MAX_BACKTEST_DATES": ""}):
-            login(client)
-            with patch.object(backtest, "_execute_backtest") as execute:
-                response = self._post(client, start_date="2020-01-01", end_date="2024-12-31", interval_days=1)
-
-        self.assertEqual(response.status_code, 400, response.text)
-        self.assertIn("the limit is 60", response.json()["detail"])
-        execute.assert_not_called()
-
-    def test_invalid_ranges_are_rejected(self):
-        with fresh_test_client() as client:
-            login(client)
-            for overrides in (
-                {"interval_days": 0},
-                {"start_date": "2025-03-12", "end_date": "2025-03-03"},
-                {"start_date": "03/03/2025"},
-                {"start_date": "1990-01-01", "end_date": "2025-01-01", "interval_days": 365},
-                {"position_size_pct": 150},
-                {"initial_capital": -5},
-            ):
-                with self.subTest(overrides=overrides):
-                    self.assertEqual(self._post(client, **overrides).status_code, 422)
-
-    def test_only_one_backtest_runs_at_a_time(self):
-        from backend.routers import backtest
-
-        with fresh_test_client() as client:
-            login(client)
-            self.assertTrue(backtest._backtest_slot.acquire(blocking=False))
-            try:
-                busy = self._post(client)
-            finally:
-                backtest._backtest_slot.release()
-
-        self.assertEqual(busy.status_code, 409, busy.text)
-
-    def test_small_backtest_starts_and_frees_its_slot(self):
-        from backend.routers import backtest
-
-        ran = threading.Event()
-        with fresh_test_client() as client:
-            login(client)
-            with patch.object(backtest, "_execute_backtest", side_effect=lambda *args: ran.set()):
-                response = self._post(client)
-                self.assertTrue(ran.wait(5))
-
-        self.assertEqual(response.status_code, 200, response.text)
-        self.assertGreater(response.json()["total_dates"], 0)
-        self.assertTrue(backtest._backtest_slot.acquire(timeout=5))
-        backtest._backtest_slot.release()
-
-    def test_limit_is_configurable(self):
-        from backend.routers import backtest
-
-        with patch.dict(os.environ, {"TRADINGAGENTS_MAX_BACKTEST_DATES": "5"}):
-            self.assertEqual(backtest.max_backtest_dates(), 5)
-        with patch.dict(os.environ, {"TRADINGAGENTS_MAX_BACKTEST_DATES": "junk"}):
-            self.assertEqual(backtest.max_backtest_dates(), 60)
-
-
 class FeedUrlTests(unittest.TestCase):
     def test_only_public_http_urls_are_accepted(self):
         from backend.news_sources import UnsafeFeedURL, validate_feed_url
@@ -316,9 +247,9 @@ class FeedSettingsApiTests(IsolatedStateTestCase, unittest.TestCase):
 class OpenModeRequestTests(IsolatedStateTestCase, unittest.TestCase):
     def test_this_machines_own_requests_are_allowed(self):
         with patch.dict(os.environ, OPEN_MODE_ENV), open_mode_client() as client:
-            no_origin = client.post("/api/kite/logout")
-            frontend = client.post("/api/kite/logout", headers={"Origin": "http://localhost:3000"})
-            same_origin_docs = client.post("/api/kite/logout", headers={"Origin": "http://localhost:8000"})
+            no_origin = client.post("/api/signal-performance/reset")
+            frontend = client.post("/api/signal-performance/reset", headers={"Origin": "http://localhost:3000"})
+            same_origin_docs = client.post("/api/signal-performance/reset", headers={"Origin": "http://localhost:8000"})
             loopback_ip = client.get("/api/health", headers={"Host": "127.0.0.1:8000"})
 
         for response in (no_origin, frontend, same_origin_docs, loopback_ip):

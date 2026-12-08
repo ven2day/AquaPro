@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { getLearningInsights } from "@/lib/api";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -28,9 +29,6 @@ import { toast } from "sonner";
 import { statusColors, splitStatusColor, infoSubtle } from "@/lib/status-colors";
 import { errorMessage } from "@/lib/utils";
 
-// Shapes returned by analyze_trades() in backend/insights.py (GET /api/insights/).
-
-// _compute_group_stats()
 interface InsightStats {
   count: number;
   wins: number;
@@ -41,7 +39,6 @@ interface InsightStats {
   worst: number;
 }
 
-// _classify_insight() returns one of these as the insight's type
 type InsightType = "strength" | "positive" | "neutral" | "caution" | "weakness" | "insufficient";
 
 interface Insight {
@@ -54,7 +51,6 @@ interface Insight {
   actionable_tip: string;
 }
 
-// _generate_summary()
 interface InsightsSummary {
   strength_count: number;
   weakness_count: number;
@@ -62,37 +58,40 @@ interface InsightsSummary {
 }
 
 type LearningInsightsResponse =
-  // Fewer than MIN_SAMPLES closed trades
   | { ok: false; total_trades: number; message: string; insights: Insight[] }
   | { ok: true; total_trades: number; overall: InsightStats; insights: Insight[]; summary: InsightsSummary };
 
 const insightsHelp = [
   {
-    question: "What is this page?",
-    answer: "This analyzes your PAST trades (both paper trades and real ones with logged P&L) to surface patterns you wouldn't easily spot yourself.\n\nIt answers questions like:\n  \u2022 Which signals actually work for YOUR trades?\n  \u2022 Which stocks do you consistently win/lose on?\n  \u2022 Are HIGH confidence picks really better than LOW?\n  \u2022 Which months does your strategy fail in?\n\nMinimum 3 closed trades needed. More data = better insights.",
+    question: "What does Learning Insights analyze?",
+    answer:
+      "This analyzes your PAST trades (both paper trades and real ones with logged P&L) to surface patterns you wouldn't easily spot yourself.\n\nIt answers questions like:\n  • Which signals actually work for YOUR trades?\n  • Which stocks do you consistently win/lose on?\n  • Are HIGH confidence picks really better than LOW?\n  • Which months does your strategy fail in?\n\nMinimum 3 closed trades needed. More data = better insights.",
   },
   {
     question: "Does the AI train itself?",
-    answer: "Not exactly. Google Gemini never changes its weights. What happens:\n\n1. You log P&L on trades with 'Teach the agent' checked\n2. The Reflector writes a text reflection \u2014 \"This trade failed because...\"\n3. That reflection is stored in BM25 memory\n4. Next time you analyze a similar stock, past reflections are retrieved and added to the prompt\n\nSo the agent 'remembers' via context, not via training. This page gives you the same insights in a human-readable form, helping YOU learn to filter the agent's output.",
+    answer:
+      "Not exactly. Google Gemini never changes its weights. What happens:\n\n1. You log P&L on trades with 'Teach the agent' checked\n2. The Reflector writes a text reflection — \"This trade failed because...\"\n3. That reflection is stored in BM25 memory\n4. Next time you analyze a similar stock, past reflections are retrieved and added to the prompt\n\nSo the agent 'remembers' via context, not via training.",
   },
   {
     question: "How to use these insights?",
-    answer: "1. Check the SUMMARY card \u2014 key findings pop up first\n2. Look at STRENGTHS \u2014 where you have a real edge, trust these\n3. Look at WEAKNESSES \u2014 where you lose money, avoid or fade\n4. Each insight has a specific actionable tip\n5. Adjust your Recommendations + Scanner filters based on what works\n\nFor example: If HIGH confidence picks have 70% win rate but LOW has 40%, start filtering for HIGH only. If 'Volume Spike Bullish' has 65% win rate, make it a required signal.",
+    answer:
+      "1. Check the SUMMARY card — key findings pop up first\n2. Look at STRENGTHS — where you have a real edge, trust these\n3. Look at WEAKNESSES — where you lose money, avoid or fade\n4. Each insight has a specific actionable tip\n5. Adjust your Top Picks + Scanner filters based on what works",
   },
   {
     question: "Why is the sample size so important?",
-    answer: "With 3-5 trades, any pattern could be random chance. You need at least:\n  \u2022 10 trades for a signal-level insight to be meaningful\n  \u2022 20 trades for confidence-level analysis\n  \u2022 30+ trades for seasonal patterns\n\nThe 'count' on each insight shows sample size. Take insights with <10 trades with a pinch of salt.",
+    answer:
+      "With 3-5 trades, any pattern could be random chance. You need at least:\n  • 10 trades for a signal-level insight to be meaningful\n  • 20 trades for confidence-level analysis\n  • 30+ trades for seasonal patterns",
   },
 ];
 
 const categoryIcons: Record<string, LucideIcon> = {
   "Signal Type": Sparkles,
   "Confidence Level": Award,
-  "Strategy": Target,
-  "Seasonality": Calendar,
-  "Ticker": TrendingUp,
-  "Indicator": Zap,
-  "Direction": TrendingUp,
+  Strategy: Target,
+  Seasonality: Calendar,
+  Ticker: TrendingUp,
+  Indicator: Zap,
+  Direction: TrendingUp,
 };
 
 const typeStyles: Record<string, { bg: string; border: string; text: string; icon: LucideIcon }> = {
@@ -130,25 +129,24 @@ function InsightCard({ insight }: { insight: Insight }) {
 
         <p className="text-sm text-muted-foreground mb-3">{insight.description}</p>
 
-        {/* Stats grid */}
         <div className="grid grid-cols-4 gap-2 mb-3">
-          <div className="text-center p-2 rounded bg-white/50">
+          <div className="text-center p-2 rounded bg-white/50 dark:bg-black/20">
             <p className="text-[10px] text-muted-foreground uppercase">Trades</p>
             <p className="font-semibold text-sm">{insight.stats.count}</p>
           </div>
-          <div className="text-center p-2 rounded bg-white/50">
+          <div className="text-center p-2 rounded bg-white/50 dark:bg-black/20">
             <p className="text-[10px] text-muted-foreground uppercase">Win Rate</p>
             <p className={`font-semibold text-sm ${insight.stats.win_rate >= 55 ? "text-green-700" : insight.stats.win_rate < 45 ? "text-red-700" : ""}`}>
               {insight.stats.win_rate}%
             </p>
           </div>
-          <div className="text-center p-2 rounded bg-white/50">
+          <div className="text-center p-2 rounded bg-white/50 dark:bg-black/20">
             <p className="text-[10px] text-muted-foreground uppercase">Avg</p>
             <p className={`font-semibold text-sm ${insight.stats.avg_return >= 0 ? "text-green-700" : "text-red-700"}`}>
               {insight.stats.avg_return >= 0 ? "+" : ""}{insight.stats.avg_return}%
             </p>
           </div>
-          <div className="text-center p-2 rounded bg-white/50">
+          <div className="text-center p-2 rounded bg-white/50 dark:bg-black/20">
             <p className="text-[10px] text-muted-foreground uppercase">Best / Worst</p>
             <p className="font-semibold text-xs">
               <span className="text-green-700">+{insight.stats.best}%</span>
@@ -158,7 +156,6 @@ function InsightCard({ insight }: { insight: Insight }) {
           </div>
         </div>
 
-        {/* Actionable tip */}
         <div className={`p-3 rounded-lg ${style.bg} border ${style.border} text-sm`}>
           <div className="flex items-start gap-2">
             <Brain className={`h-4 w-4 mt-0.5 flex-shrink-0 ${style.text}`} />
@@ -170,7 +167,7 @@ function InsightCard({ insight }: { insight: Insight }) {
   );
 }
 
-export default function InsightsPage() {
+export function LearningInsightsPanel() {
   const [data, setData] = useState<LearningInsightsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState("strengths");
@@ -193,22 +190,20 @@ export default function InsightsPage() {
 
   if (loading) {
     return (
-      <div className="p-6">
-        <div className="py-20 text-center">
-          <Loader2 className="h-8 w-8 animate-spin mx-auto text-muted-foreground" />
-          <p className="text-sm text-muted-foreground mt-3">Analyzing your trade history...</p>
-        </div>
+      <div className="py-16 text-center">
+        <Loader2 className="h-8 w-8 animate-spin mx-auto text-muted-foreground" />
+        <p className="text-sm text-muted-foreground mt-3">Analyzing your trade history...</p>
       </div>
     );
   }
 
   if (!data?.ok) {
     return (
-      <div className="p-6 space-y-6">
+      <div className="space-y-5">
         <div>
-          <h1 className="text-2xl font-bold flex items-center gap-2">
-            <Brain className="h-6 w-6" /> Learning Insights
-          </h1>
+          <h2 className="text-lg font-semibold flex items-center gap-2">
+            <Brain className="h-5 w-5" /> Learning Insights
+          </h2>
           <p className="text-sm text-muted-foreground">Pattern analysis of your trading history</p>
         </div>
 
@@ -220,15 +215,15 @@ export default function InsightsPage() {
               You have {data?.total_trades || 0} closed trades so far. Aim for 10-20 to start seeing reliable patterns.
             </p>
             <div className="flex gap-2 justify-center flex-wrap">
-              <Button variant="outline" size="sm" onClick={() => (window.location.href = "/recommendations")}>
-                Open Top Picks
-              </Button>
-              <Button variant="outline" size="sm" onClick={() => (window.location.href = "/simulation")}>
-                View Paper Trades
-              </Button>
-              <Button variant="outline" size="sm" onClick={() => (window.location.href = "/history")}>
-                Log P&L
-              </Button>
+              <Link href="/recommendations">
+                <Button variant="outline" size="sm">Open Top Picks</Button>
+              </Link>
+              <Link href="/simulation">
+                <Button variant="outline" size="sm">View Paper Trades</Button>
+              </Link>
+              <Link href="/analysis?tab=history">
+                <Button variant="outline" size="sm">Log P&amp;L</Button>
+              </Link>
             </div>
           </CardContent>
         </Card>
@@ -243,12 +238,12 @@ export default function InsightsPage() {
   const neutral = data.insights.filter((i) => i.type === "neutral");
 
   return (
-    <div className="p-6 space-y-6">
+    <div className="space-y-5">
       <div className="flex items-start justify-between">
         <div>
-          <h1 className="text-2xl font-bold flex items-center gap-2">
-            <Brain className="h-6 w-6" /> Learning Insights
-          </h1>
+          <h2 className="text-lg font-semibold flex items-center gap-2">
+            <Brain className="h-5 w-5" /> Learning Insights
+          </h2>
           <p className="text-sm text-muted-foreground">
             Pattern analysis of your {data.total_trades} closed trades
           </p>
@@ -259,7 +254,6 @@ export default function InsightsPage() {
         </Button>
       </div>
 
-      {/* Overall Stats */}
       <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
         <Card>
           <CardContent className="p-3 text-center">
@@ -298,7 +292,6 @@ export default function InsightsPage() {
         </Card>
       </div>
 
-      {/* Key Findings */}
       {data.summary.key_findings.length > 0 && (
         <Card className={infoSubtle()}>
           <CardHeader className="pb-2">
@@ -317,7 +310,6 @@ export default function InsightsPage() {
         </Card>
       )}
 
-      {/* Tabs */}
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList>
           <TabsTrigger value="strengths">

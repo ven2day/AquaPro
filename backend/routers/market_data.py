@@ -158,30 +158,6 @@ def get_chart_data(
     }
 
 
-@router.get("/indicators/{ticker}")
-def get_indicators(
-    ticker: str,
-    indicators: str = Query("rsi,macd,boll_ub,boll_lb,close_10_ema,close_50_sma,atr,vwma"),
-    lookback_days: int = Query(60),
-):
-    """Get technical indicators for a ticker."""
-    from tradingagents.dataflows.interface import route_to_vendor
-
-    symbol = normalize_ticker(ticker)
-    end_date = datetime.now().strftime("%Y-%m-%d")
-
-    results = {}
-    for indicator in indicators.split(","):
-        indicator = indicator.strip()
-        try:
-            result = route_to_vendor("get_indicators", symbol, indicator, end_date, lookback_days)
-            results[indicator] = result
-        except Exception as e:
-            results[indicator] = f"Error: {str(e)}"
-
-    return {"ticker": symbol, "indicators": results}
-
-
 @router.get("/fundamentals/{ticker}")
 def get_fundamentals(ticker: str):
     """Get company fundamentals (DhanHQ v2 Company Info when configured, else yfinance)."""

@@ -18,6 +18,7 @@ DEFAULT_HOME = os.path.join(os.path.expanduser("~"), ".tradingagents")
 _DB_STATE_LOCK = threading.Lock()
 _WAL_INITIALIZED_PATHS: set[str] = set()
 _MIGRATED_PAPER_TRADE_PATHS: set[str] = set()
+_MIGRATED_RECOMMENDER_BT_PATHS: set[str] = set()
 
 
 def get_db_path() -> str:
@@ -58,6 +59,7 @@ def ensure_db():
         with _DB_STATE_LOCK:
             _WAL_INITIALIZED_PATHS.discard(norm_path)
             _MIGRATED_PAPER_TRADE_PATHS.discard(norm_path)
+            _MIGRATED_RECOMMENDER_BT_PATHS.discard(norm_path)
     os.makedirs(os.path.dirname(db_path), mode=0o700, exist_ok=True)
     _restrict_permissions(db_path)
     with get_db() as conn:
@@ -269,8 +271,12 @@ def ensure_db():
                 return_3d REAL,
                 return_5d REAL,
                 return_10d REAL,
+                return_15d REAL,
+                return_30d REAL,
                 outcome_1d TEXT,                    -- win | loss | breakeven
                 outcome_5d TEXT,
+                outcome_15d TEXT,
+                outcome_30d TEXT,
                 created_at TEXT DEFAULT (datetime('now'))
             );
 
@@ -474,6 +480,7 @@ def ensure_db():
                 ON ai_ops_calls(created_at DESC, id DESC);
         """)
     _migrate_paper_trades_columns()
+    _migrate_recommender_backtests_columns()
 
 
 @contextmanager
@@ -1035,33 +1042,76 @@ def delete_paper_trade(trade_id: int):
 
 # --- Recommender Backtest ---
 
+def _migrate_recommender_backtests_columns():
+    """Add 15d/30d horizon columns to recommender_backtests if missing."""
+    db_path = os.path.abspath(get_db_path())
+    if db_path in _MIGRATED_RECOMMENDER_BT_PATHS:
+        return
+    with _DB_STATE_LOCK:
+        if db_path in _MIGRATED_RECOMMENDER_BT_PATHS:
+            return
+        with get_db() as conn:
+            existing = {row["name"] for row in conn.execute("PRAGMA table_info(recommender_backtests)").fetchall()}
+            if not existing:
+                return
+            for col, ddl in [
+                ("return_15d", "REAL"),
+                ("return_30d", "REAL"),
+                ("outcome_15d", "TEXT"),
+                ("outcome_30d", "TEXT"),
+            ]:
+                if col not in existing:
+                    try:
+                        conn.execute(f"ALTER TABLE recommender_backtests ADD COLUMN {col} {ddl}")
+                    except Exception:
+                        pass
+            _MIGRATED_RECOMMENDER_BT_PATHS.add(db_path)
+
+
 def save_recommender_backtest_row(data: dict):
+    save_recommender_backtest_rows([data])
+
+
+def save_recommender_backtest_rows(rows: list[dict]):
+    if not rows:
+        return
+    _migrate_recommender_backtests_columns()
+    params = [
+        (
+            d.get("run_id"),
+            d.get("trade_date"),
+            d.get("ticker"),
+            d.get("signal"),
+            d.get("score"),
+            d.get("confidence"),
+            d.get("success_probability"),
+            d.get("entry_price"),
+            d.get("return_1d"),
+            d.get("return_3d"),
+            d.get("return_5d"),
+            d.get("return_10d"),
+            d.get("return_15d"),
+            d.get("return_30d"),
+            d.get("outcome_1d"),
+            d.get("outcome_5d"),
+            d.get("outcome_15d"),
+            d.get("outcome_30d"),
+        )
+        for d in rows
+    ]
     with get_db() as conn:
-        conn.execute(
+        conn.executemany(
             """INSERT INTO recommender_backtests
             (run_id, trade_date, ticker, signal, score, confidence, success_probability,
-             entry_price, return_1d, return_3d, return_5d, return_10d, outcome_1d, outcome_5d)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (
-                data.get("run_id"),
-                data.get("trade_date"),
-                data.get("ticker"),
-                data.get("signal"),
-                data.get("score"),
-                data.get("confidence"),
-                data.get("success_probability"),
-                data.get("entry_price"),
-                data.get("return_1d"),
-                data.get("return_3d"),
-                data.get("return_5d"),
-                data.get("return_10d"),
-                data.get("outcome_1d"),
-                data.get("outcome_5d"),
-            ),
+             entry_price, return_1d, return_3d, return_5d, return_10d, return_15d, return_30d,
+             outcome_1d, outcome_5d, outcome_15d, outcome_30d)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            params,
         )
 
 
 def get_recommender_backtest(run_id: str) -> list[dict]:
+    _migrate_recommender_backtests_columns()
     with get_db() as conn:
         rows = conn.execute(
             "SELECT * FROM recommender_backtests WHERE run_id = ? ORDER BY trade_date, ticker",
@@ -1071,13 +1121,23 @@ def get_recommender_backtest(run_id: str) -> list[dict]:
 
 
 def list_recommender_backtest_runs() -> list[dict]:
+    _migrate_recommender_backtests_columns()
     with get_db() as conn:
         rows = conn.execute(
-            """SELECT run_id, trade_date,
+            """SELECT run_id,
+                      MIN(trade_date) as start_date,
+                      MAX(trade_date) as end_date,
+                      MIN(trade_date) as trade_date,
                       COUNT(*) as signals,
                       SUM(CASE WHEN outcome_5d='win' THEN 1 ELSE 0 END) as wins,
                       SUM(CASE WHEN outcome_5d='loss' THEN 1 ELSE 0 END) as losses,
                       AVG(return_5d) as avg_return_5d,
+                      SUM(CASE WHEN outcome_15d='win' THEN 1 ELSE 0 END) as wins_15d,
+                      SUM(CASE WHEN outcome_15d='loss' THEN 1 ELSE 0 END) as losses_15d,
+                      AVG(return_15d) as avg_return_15d,
+                      SUM(CASE WHEN outcome_30d='win' THEN 1 ELSE 0 END) as wins_30d,
+                      SUM(CASE WHEN outcome_30d='loss' THEN 1 ELSE 0 END) as losses_30d,
+                      AVG(return_30d) as avg_return_30d,
                       MAX(created_at) as created_at
                FROM recommender_backtests
                GROUP BY run_id

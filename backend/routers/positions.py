@@ -1,10 +1,9 @@
-"""Manual positions and explicit Kite sync routes."""
+"""Manual equity positions CRUD routes."""
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from backend.brokers.kite import KiteAuthExpired, KiteConfigError
-from backend.positions import PositionsError, get_positions_view, remove_position, save_manual_position, sync_positions_from_dhan, sync_positions_from_kite, update_position_fields
+from backend.positions import PositionsError, get_positions_view, remove_position, save_manual_position, update_position_fields
 
 router = APIRouter(prefix="/api/positions", tags=["positions"])
 
@@ -27,33 +26,9 @@ class PositionUpdateRequest(BaseModel):
     notes: str | None = None
 
 
-def _kite_error(exc: Exception) -> HTTPException:
-    if isinstance(exc, KiteAuthExpired):
-        return HTTPException(status_code=401, detail=str(exc))
-    if isinstance(exc, KiteConfigError):
-        return HTTPException(status_code=400, detail=str(exc))
-    return HTTPException(status_code=502, detail="Kite sync failed")
-
-
 @router.get("")
 def list_all():
     return get_positions_view()
-
-
-@router.post("/sync")
-def sync():
-    try:
-        return sync_positions_from_kite()
-    except Exception as exc:
-        raise _kite_error(exc)
-
-
-@router.post("/sync-dhan")
-def sync_dhan():
-    try:
-        return sync_positions_from_dhan()
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @router.post("")

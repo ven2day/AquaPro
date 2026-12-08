@@ -104,13 +104,16 @@ log "Starting backend on :${BACKEND_PORT}..."
   cd "$ROOT_DIR"
   # shellcheck disable=SC1091
   source venv/bin/activate
-  exec uvicorn backend.app:app --reload --host "$BACKEND_HOST" --port "$BACKEND_PORT"
+  exec uvicorn backend.app:app --reload \
+    --reload-dir backend --reload-dir aquapro --reload-dir tradingagents \
+    --host "$BACKEND_HOST" --port "$BACKEND_PORT"
 ) >>"$BACKEND_LOG" 2>&1 &
 BACKEND_PID=$!
 
 # --- Start frontend ---
 log "Starting frontend on :${FRONTEND_PORT}..."
 : > "$FRONTEND_LOG"
+rm -rf "$ROOT_DIR/frontend/.next/dev"
 (
   cd "$ROOT_DIR/frontend"
   exec npm run dev -- --port "$FRONTEND_PORT"

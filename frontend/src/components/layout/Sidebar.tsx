@@ -15,9 +15,7 @@ import {
   Target,
   Search,
   CandlestickChart,
-  Award,
   FlaskConical,
-  History,
   Settings,
   TrendingUp,
   Newspaper,
@@ -25,7 +23,6 @@ import {
   PieChart,
   LogOut,
   ShieldCheck,
-  Bot,
   Zap,
   Menu,
   ChevronDown,
@@ -61,33 +58,14 @@ const DISCOVER_ITEMS: NavItem[] = [
 
 const ANALYZE_ITEMS: NavItem[] = [
   { href: "/technicals", label: "Technicals & Guard", icon: ShieldCheck, hint: "40+ indicators & 8-layer shield" },
-  { href: "/analysis", label: "Deep Analysis", icon: Search, hint: "Google Gemini 10-agent pipeline" },
+  { href: "/analysis", label: "Deep Analysis", icon: Search, hint: "10-agent AI pipeline & P&L journal" },
   { href: "/equity-portfolio-analysis", label: "Equity Portfolio", icon: PieChart, hint: "Holdings & sector review" },
   { href: "/charts", label: "Charts", icon: CandlestickChart, hint: "StockSahi candlestick charts" },
 ];
 
-const VALIDATE_SECTIONS: NavSection[] = [
-  {
-    heading: "Trade & Backtest",
-    items: [
-      { href: "/trading-floor", label: "Trading Floor", icon: Bot, hint: "4 autonomous personas" },
-      { href: "/simulation", label: "Simulation", icon: FlaskConical, hint: "Paper trade + backtest" },
-      { href: "/performance", label: "Performance", icon: Award, hint: "Strategy win rates" },
-      { href: "/backtest", label: "AI Backtest", icon: FlaskConical, hint: "Gemini on historical dates" },
-      { href: "/history", label: "My Trades", icon: History, hint: "Paper journal & P&L" },
-    ],
-  },
-  {
-    heading: "Calibration & Memory",
-    items: [
-      { href: "/insights", label: "Learning Insights", icon: Brain, hint: "Pattern takeaways" },
-      { href: "/signals", label: "Signal Performance", icon: TrendingUp, hint: "Auto-tune weights" },
-      { href: "/verdict-calibration", label: "Verdict Calibration", icon: Target, hint: "Verdict accuracy" },
-      { href: "/confidence-calibration", label: "Confidence Calibration", icon: Award, hint: "Brier score audit" },
-      { href: "/shadow-trades", label: "Shadow Trades", icon: Search, hint: "Counterfactual skipped picks" },
-      { href: "/memory-admin", label: "Memory Admin", icon: Brain, hint: "BM25 agent memories" },
-    ],
-  },
+const VALIDATE_ITEMS: NavItem[] = [
+  { href: "/simulation", label: "Simulation & Backtest", icon: FlaskConical, hint: "Paper, 1Y backtest, auto-paper & 4-strategy" },
+  { href: "/signals", label: "Signal Calibration", icon: Brain, hint: "Weights, shadow trades, verdict & memory" },
 ];
 
 const TOP_GROUPS: NavMenuGroup[] = [
@@ -106,8 +84,8 @@ const TOP_GROUPS: NavMenuGroup[] = [
   {
     id: "validate",
     label: "Validate",
-    icon: Bot,
-    sections: VALIDATE_SECTIONS,
+    icon: FlaskConical,
+    sections: [{ items: VALIDATE_ITEMS }],
   },
 ];
 
@@ -115,8 +93,7 @@ const ALL_MOBILE_GROUPS: { title?: string; items: NavItem[] }[] = [
   { items: [{ href: "/", label: "Today · Trader's Desk", icon: Home }] },
   { title: "DISCOVER", items: DISCOVER_ITEMS },
   { title: "ANALYZE", items: ANALYZE_ITEMS },
-  { title: "TRADE & BACKTEST", items: VALIDATE_SECTIONS[0].items },
-  { title: "CALIBRATION & MEMORY", items: VALIDATE_SECTIONS[1].items },
+  { title: "VALIDATE", items: VALIDATE_ITEMS },
   { items: [{ href: "/settings", label: "Settings", icon: Settings }] },
 ];
 

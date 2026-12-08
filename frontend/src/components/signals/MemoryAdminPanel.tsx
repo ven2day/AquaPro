@@ -47,11 +47,8 @@ type Entry = {
   decay_factor: number;
 };
 
-// GET /api/memory/ → {"memories": list_all_memory_stats()}
 type MemoriesResponse = { memories: Stats[] };
-// GET /api/memory/{name}/entries → {name, stats: mem.stats(), entries: mem.list_entries()}
 type MemoryEntriesResponse = { name: string; stats: Stats; entries: Entry[] };
-// FinancialSituationMemory.prune() result
 type PruneResult = {
   pruned_count: number;
   kept_count: number;
@@ -59,7 +56,6 @@ type PruneResult = {
   criteria: Record<string, number>;
   dry_run: boolean;
 };
-// POST /api/memory/prune-all → {"results": prune_all_memories()}, keyed by memory name
 type PruneAllResponse = { results: Record<string, PruneResult> };
 
 const helpItems = [
@@ -81,12 +77,12 @@ const helpItems = [
   {
     question: "What pruning criteria should I use?",
     answer:
-      "  • max_age_days: hard cutoff (e.g., 540 = drop entries older than 18 months)\n  • min_hits: drop entries that have been retrieved fewer than N times AND are past the 30-day grace period (catches lessons that turned out to be irrelevant)\n  • min_decay: drop entries whose current decay is below this floor (e.g., 0.30)\n\nStart conservatively. Run dry_run first to preview. Pruning is irreversible.",
+      "  • max_age_days: hard cutoff (e.g., 540 = drop entries older than 18 months)\n  • min_hits: drop entries that have been retrieved fewer than N times AND are past the 30-day grace period\n  • min_decay: drop entries whose current decay is below this floor (e.g., 0.30)\n\nStart conservatively. Run dry_run first to preview. Pruning is irreversible.",
   },
   {
     question: "What if I have no memories?",
     answer:
-      "Memories are only created when you run AI Deep Analysis on a closed trade and check 'Teach the agent' in the P&L dialog. Visit /history → Log P&L → tick 'Teach' to populate them. Without that, the BM25 memory stays empty and this admin page is just informational.",
+      "Memories are only created when you run Deep Analysis on a closed trade and check 'Teach the agent' in the P&L dialog. Visit Deep Analysis → My Trades & P&L (/analysis?tab=history) → Log P&L → tick 'Teach' to populate them.",
   },
 ];
 
@@ -106,7 +102,7 @@ function fmtAge(days: number | null): string {
   return `${(days / 365).toFixed(1)}y`;
 }
 
-export default function MemoryAdminPage() {
+export function MemoryAdminPanel() {
   const [stats, setStats] = useState<Stats[] | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [entries, setEntries] = useState<Entry[]>([]);
@@ -116,7 +112,6 @@ export default function MemoryAdminPage() {
   const [pruneMinHits, setPruneMinHits] = useState<number | "">("");
   const [pruneMinDecay, setPruneMinDecay] = useState<number | "">("");
 
-  // Fetches stats; callers that need the spinner set `loading` first.
   const fetchStats = () =>
     listMemories()
       .then((r) => setStats((r as MemoriesResponse).memories))
@@ -193,14 +188,14 @@ export default function MemoryAdminPage() {
   const totalEntries = stats?.reduce((acc, s) => acc + s.total, 0) ?? 0;
 
   return (
-    <div className="p-4 sm:p-6 space-y-5 max-w-6xl mx-auto">
+    <div className="space-y-5">
       <div className="flex items-center justify-between flex-wrap gap-3">
         <div>
-          <h1 className="text-2xl font-bold flex items-center gap-2">
-            <Brain className="h-6 w-6 text-violet-600" />
+          <h2 className="text-lg font-semibold flex items-center gap-2">
+            <Brain className="h-5 w-5 text-violet-600" />
             Agent Memory Admin
-          </h1>
-          <p className="text-sm text-muted-foreground mt-1">
+          </h2>
+          <p className="text-sm text-muted-foreground mt-0.5">
             Inspect, decay, and prune the BM25 memories that drive the multi-agent pipeline.
           </p>
         </div>
@@ -210,29 +205,6 @@ export default function MemoryAdminPage() {
         </Button>
       </div>
 
-      {/* How to use callout */}
-      <Card className="border-violet-200 bg-violet-50/30">
-        <CardContent className="p-4">
-          <div className="flex items-start gap-3">
-            <div className="p-1.5 rounded-lg bg-violet-100 flex-shrink-0">
-              <Brain className="h-5 w-5 text-violet-700" />
-            </div>
-            <div className="flex-1 min-w-0">
-              <h3 className="font-semibold text-sm mb-2">How to use this page</h3>
-              <ol className="text-sm text-muted-foreground space-y-1.5 list-decimal list-inside">
-                <li><span className="text-foreground font-medium">Decay is automatic:</span> Every retrieval already applies the age-based multiplier. You don&apos;t need to do anything for that part.</li>
-                <li><span className="text-foreground font-medium">Inspect first:</span> Click an agent card to see its entries, ages, decay factors, and hit counts before pruning anything.</li>
-                <li><span className="text-foreground font-medium">Look for stale entries:</span> Rows with low decay (red) AND zero hits are the best prune candidates — old lessons that never matched anything anyway.</li>
-                <li><span className="text-foreground font-medium">Use dry-run first:</span> Set criteria, click &apos;Preview&apos;, see what would be pruned. Only commit when the preview looks right.</li>
-                <li><span className="text-foreground font-medium">Pruning trigger ideas:</span> After a market regime shift (Bull → Bear), prune by min_decay 0.4 to drop weak old lessons. Or every 6 months prune by max_age_days 540.</li>
-                <li><span className="text-foreground font-medium">Need data:</span> Memories only populate when you run AI Deep Analysis + log P&L with &apos;Teach the agent&apos; checked. Without that this page stays empty.</li>
-              </ol>
-            </div>
-          </div>
-        </CardContent>
-      </Card>
-
-      {/* Per-agent stats grid */}
       <Card>
         <CardHeader>
           <CardTitle className="text-base">Agent Memories ({totalEntries} total entries)</CardTitle>
@@ -244,7 +216,7 @@ export default function MemoryAdminPage() {
                 key={s.name}
                 onClick={() => loadEntries(s.name)}
                 className={`text-left border rounded-lg p-3 hover:bg-muted/30 transition-colors ${
-                  selected === s.name ? "border-violet-400 bg-violet-50/40" : ""
+                  selected === s.name ? "border-violet-400 bg-violet-50/40 dark:bg-violet-950/20" : ""
                 }`}
               >
                 <div className="flex items-center justify-between mb-2">
@@ -270,7 +242,6 @@ export default function MemoryAdminPage() {
         </CardContent>
       </Card>
 
-      {/* Pruning controls */}
       <Card>
         <CardHeader>
           <CardTitle className="text-base flex items-center gap-2">
@@ -320,7 +291,7 @@ export default function MemoryAdminPage() {
             </label>
           </div>
 
-          <div className="flex items-center gap-2 pt-2 border-t">
+          <div className="flex items-center gap-2 pt-2 border-t flex-wrap">
             <Button onClick={() => runPruneAll(true)} disabled={busy} size="sm" variant="outline">
               {busy ? <Loader2 className="h-3 w-3 animate-spin mr-1" /> : <Eye className="h-3 w-3 mr-1" />}
               Preview (dry-run)
@@ -337,7 +308,6 @@ export default function MemoryAdminPage() {
         </CardContent>
       </Card>
 
-      {/* Entries inspector */}
       {selected && (
         <Card>
           <CardHeader>
@@ -400,7 +370,7 @@ export default function MemoryAdminPage() {
         </Card>
       )}
 
-      <HelpSection items={helpItems} />
+      <HelpSection title="About BM25 Memory Admin" items={helpItems} />
     </div>
   );
 }

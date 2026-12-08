@@ -108,64 +108,6 @@ export interface AnalysisHistoryItem {
   created_at: string;
 }
 
-export interface BacktestTrade {
-  trade_date: string;
-  ticker: string;
-  signal: string;
-  entry_price: number;
-  exit_price: number;
-  pnl_pct: number;
-  pnl_amount: number;
-  cumulative_pnl: number;
-  portfolio_value: number;
-  duration_seconds: number;
-}
-
-export interface BacktestResult {
-  backtest_id: string;
-  ticker: string;
-  initial_capital: number;
-  final_portfolio_value: number;
-  total_trades: number;
-  winning_trades: number;
-  losing_trades: number;
-  win_rate: number;
-  total_return_pct: number;
-  max_drawdown_pct: number;
-  total_pnl: number;
-  status: string;
-  trades: BacktestTrade[];
-}
-
-export interface BacktestWSEvent {
-  type: "trade" | "status" | "complete" | "error";
-  message?: string;
-  total_dates?: number;
-  // trade fields
-  trade_date?: string;
-  signal?: string;
-  entry_price?: number;
-  exit_price?: number;
-  pnl_pct?: number;
-  pnl_amount?: number;
-  cumulative_pnl?: number;
-  portfolio_value?: number;
-  // complete fields: the summary from run_backtest() in backend/backtest_engine.py
-  ticker?: string;
-  initial_capital?: number;
-  final_portfolio_value?: number;
-  position_size_pct?: number;
-  enable_learning?: boolean;
-  status?: string;
-  total_trades?: number;
-  winning_trades?: number;
-  losing_trades?: number;
-  win_rate?: number;
-  total_return_pct?: number;
-  max_drawdown_pct?: number;
-  total_pnl?: number;
-}
-
 /** Token and cost totals from StatsCallback.summary() (backend/stats_callback.py). */
 export interface AnalysisStatsSummary {
   llm_calls: number;

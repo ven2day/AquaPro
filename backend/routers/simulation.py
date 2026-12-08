@@ -1,6 +1,6 @@
 """Simulation API — paper trading + historical recommender backtest."""
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 from backend.simulation import (
     open_paper_trade,
@@ -8,6 +8,7 @@ from backend.simulation import (
     refresh_paper_trade_prices,
     paper_trading_stats,
     run_recommender_backtest,
+    summarize_recommender_backtest_rows,
 )
 from backend.db import (
     list_paper_trades,
@@ -86,22 +87,35 @@ def run_backtest(
     universe: str = Query("nifty50"),
     start_date: str | None = Query(None),
     end_date: str | None = Query(None),
-    interval_days: int = Query(5),
+    interval_days: int = Query(5, ge=1, le=90),
 ):
-    """Run recommendation engine on historical dates and measure actual outcomes. FREE."""
-    return run_recommender_backtest(
-        universe=universe,
-        start_date=start_date,
-        end_date=end_date,
-        interval_days=interval_days,
-    )
+    """Run recommendation engine on historical dates and measure 1/3/5/10/15/30d outcomes. FREE."""
+    try:
+        return run_recommender_backtest(
+            universe=universe,
+            start_date=start_date,
+            end_date=end_date,
+            interval_days=interval_days,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @router.get("/recommender-backtest/{run_id}")
 def get_backtest(run_id: str):
-    """Get detailed results from a specific backtest run."""
+    """Get detailed results and multi-horizon summary from a specific backtest run."""
     rows = get_recommender_backtest(run_id)
-    return {"run_id": run_id, "rows": rows, "count": len(rows)}
+    summary = summarize_recommender_backtest_rows(rows)
+    dates = sorted({r["trade_date"] for r in rows if r.get("trade_date")})
+    return {
+        "run_id": run_id,
+        "start_date": dates[0] if dates else None,
+        "end_date": dates[-1] if dates else None,
+        "dates_tested": len(dates),
+        **summary,
+        "rows": rows,
+        "count": len(rows),
+    }
 
 
 @router.get("/recommender-backtest-history")

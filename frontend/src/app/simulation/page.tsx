@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import {
   listPaperTrades,
   refreshPaperTrades,
@@ -20,6 +21,11 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { HelpSection } from "@/components/HelpSection";
 import { UniversePicker } from "@/components/UniversePicker";
+import { ForwardTestingPanel } from "@/components/simulation/ForwardTestingPanel";
+import {
+  StrategyPerformancePanel,
+  type PerformanceAllResponse,
+} from "@/components/simulation/StrategyPerformancePanel";
 import {
   FlaskConical,
   Loader2,
@@ -36,6 +42,9 @@ import {
   Radar,
   Target,
   Brain,
+  Calendar,
+  Download,
+  Search,
   type LucideIcon,
 } from "lucide-react";
 import Link from "next/link";
@@ -132,12 +141,12 @@ type ClosePaperTradeResponse =
 
 // --- Historical recommender backtest ---
 
-// _analyze_stock_at_date() only emits these four
+// _evaluate_stock_at_index() only emits these four
 type RecommenderSignal = "STRONG BUY" | "BUY" | "SELL" | "STRONG SELL";
 
-// A recommender_backtests row from get_recommender_backtest() in backend/db.py
+// A recommender_backtests row from get_recommender_backtest() / run_recommender_backtest()
 interface RecommenderBacktestRow {
-  id: number;
+  id?: number;
   run_id: string;
   trade_date: string;
   ticker: string;
@@ -150,40 +159,86 @@ interface RecommenderBacktestRow {
   return_3d: number | null;
   return_5d: number | null;
   return_10d: number | null;
+  return_15d?: number | null;
+  return_30d?: number | null;
   outcome_1d: "win" | "loss" | null;
   outcome_5d: "win" | "loss" | null;
-  created_at: string;
+  outcome_15d?: "win" | "loss" | null;
+  outcome_30d?: "win" | "loss" | null;
+  created_at?: string;
 }
 
-type RowWith5d = RecommenderBacktestRow & { return_5d: number };
-
-// GET /api/simulation/recommender-backtest/{run_id}
-interface RecommenderBacktestRowsResponse {
-  run_id: string;
-  rows: RecommenderBacktestRow[];
+interface BacktestHorizonSummary {
   count: number;
+  wins: number;
+  losses: number;
+  win_rate: number;
+  avg_return: number;
+  median_return: number;
+  best: number;
+  worst: number;
+}
+
+interface SignalHorizonBreakdown {
+  count: number;
+  win_rate: number;
+  avg_return: number;
 }
 
 interface SignalBreakdown {
   count: number;
   win_rate: number;
   avg_return: number;
+  horizons?: Record<string, SignalHorizonBreakdown>;
 }
 
-// POST /api/simulation/recommender-backtest → run_recommender_backtest(), which
-// returns no rows; the page also rebuilds this shape (with rows) from a past run.
+interface BacktestDateSummary {
+  trade_date: string;
+  signals: number;
+  bullish: number;
+  bearish: number;
+  count_5d: number;
+  wins_5d: number;
+  win_rate_5d: number | null;
+  avg_return_5d: number | null;
+  count_10d: number;
+  wins_10d: number;
+  win_rate_10d: number | null;
+  avg_return_10d: number | null;
+  count_15d: number;
+  wins_15d: number;
+  win_rate_15d: number | null;
+  avg_return_15d: number | null;
+  count_30d: number;
+  wins_30d: number;
+  win_rate_30d: number | null;
+  avg_return_30d: number | null;
+}
+
+// POST /api/simulation/recommender-backtest & GET /api/simulation/recommender-backtest/{run_id}
 interface RecommenderBacktestResult {
   run_id: string;
   universe?: string;
-  start_date?: string;
-  end_date?: string;
+  start_date?: string | null;
+  end_date?: string | null;
+  interval_days?: number;
   dates_tested?: number;
   total_signals: number;
   wins_5d: number;
   losses_5d: number;
   win_rate_5d: number;
   avg_return_5d: number;
+  wins_15d?: number;
+  losses_15d?: number;
+  win_rate_15d?: number;
+  avg_return_15d?: number;
+  wins_30d?: number;
+  losses_30d?: number;
+  win_rate_30d?: number;
+  avg_return_30d?: number;
+  horizons?: Record<string, BacktestHorizonSummary>;
   by_signal: Record<string, SignalBreakdown>;
+  by_date?: BacktestDateSummary[];
   rows?: RecommenderBacktestRow[];
 }
 
@@ -191,10 +246,18 @@ interface RecommenderBacktestResult {
 interface RecommenderBacktestRun {
   run_id: string;
   trade_date: string;
+  start_date?: string | null;
+  end_date?: string | null;
   signals: number;
   wins: number;
   losses: number;
   avg_return_5d: number | null; // SQL AVG(): null when no row in the run has a 5d return
+  wins_15d?: number | null;
+  losses_15d?: number | null;
+  avg_return_15d?: number | null;
+  wins_30d?: number | null;
+  losses_30d?: number | null;
+  avg_return_30d?: number | null;
   created_at: string;
 }
 
@@ -209,15 +272,15 @@ const simulationHelp = [
   },
   {
     question: "What's a \"historical backtest\"?",
-    answer: "Different from paper trading \u2014 this looks BACKWARD, not forward.\n\nThe system replays the recommendation engine on past dates (e.g., every 5 days for the last 60 days). For each signal it would have fired, we check what actually happened to the price 1/3/5/10 days later.\n\nThis tells you the historical accuracy of the engine's signals \u2014 effectively: \"If I had used this tool 2 months ago, what would my win rate be?\"\n\nCompletely FREE (no AI API cost). Takes 30-120 seconds depending on universe size.",
+    answer: "Different from paper trading \u2014 this looks BACKWARD, not forward.\n\nThe system replays the recommendation engine over your chosen date range (e.g., last 1 year or YTD from Jan 1) at the cadence you pick (daily, every 5 days, etc.). For each signal fired on a historical date, we check actual forward returns +1, +3, +5, +10, +15, and +30 trading days later.\n\nClick any row in \"By Signal Date\" to inspect every stock that triggered on that exact day (like Jan 1) and see its 15d and 30d performance. Completely FREE (uses cached DhanHQ/yfinance market data, ₹0 AI cost).",
   },
   {
     question: "Which horizon should I trust?",
-    answer: "Look at the win rate across 1d/3d/5d/10d columns:\n  \u2022 Consistent >55% across horizons = reliable signal\n  \u2022 Only works at 1d = pure momentum (noisy)\n  \u2022 Only works at 10d = slow mover (needs patience)\n  \u2022 Negative across all = fade the signals (do opposite)\n\nMost short-term strategies work best at 3-5 days. If you're getting 60%+ at 5d, the engine is giving you useful signals.",
+    answer: "Look at the win rate across 1d/3d/5d/10d/15d/30d columns:\n  \u2022 Consistent >55% across horizons = reliable signal\n  \u2022 Only works at 1d = pure momentum (noisy)\n  \u2022 Strongest at 15d-30d = positional/swing follow-through\n  \u2022 Negative across all = fade the signals (do opposite)\n\nRecent signal dates where 15 or 30 trading days haven't elapsed yet will show \"\u2014\" for those horizons.",
   },
   {
     question: "How do I use this for real decisions?",
-    answer: "Workflow:\n  1. Run historical backtest for last 60 days \u2014 check overall win rate\n  2. If >55%, start opening paper trades on every new recommendation\n  3. After 10 paper trades, compare YOUR win rate to historical\n  4. If consistent, start placing tiny real positions\n  5. Scale up slowly as confidence grows\n\nNever skip paper trading. Even with good historical backtest, your specific timing may differ. Paper trade for a month minimum before real money.",
+    answer: "Workflow:\n  1. Run a 1-year historical backtest \u2014 check overall and per-date win rates at 5d/15d/30d\n  2. If >55%, start opening paper trades on every new recommendation\n  3. After 10 paper trades, compare YOUR win rate to historical\n  4. If consistent, start placing tiny real positions\n  5. Scale up slowly as confidence grows\n\nNever skip paper trading. Even with good historical backtest, your specific timing may differ. Paper trade for a month minimum before real money.",
   },
 ];
 
@@ -360,19 +423,63 @@ function PaperTradeRow({ t, onClose, onDelete }: { t: PaperTrade; onClose: (id: 
   );
 }
 
+function isoDaysAgo(days: number): string {
+  return new Date(Date.now() - days * 86400_000).toISOString().slice(0, 10);
+}
+
+function isoToday(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+type SimTab = "paper" | "backtest" | "forward" | "strategies";
+
+function normalizeSimTab(raw: string | null): SimTab {
+  if (raw === "backtest" || raw === "historical") return "backtest";
+  if (raw === "forward") return "forward";
+  if (raw === "strategies" || raw === "performance") return "strategies";
+  return "paper";
+}
+
 export default function SimulationPage() {
-  const [tab, setTab] = useState("paper");
+  return (
+    <Suspense fallback={<div className="p-6"><p className="text-muted-foreground">Loading...</p></div>}>
+      <SimulationPageInner />
+    </Suspense>
+  );
+}
+
+function SimulationPageInner() {
+  const searchParams = useSearchParams();
+  const urlTab = searchParams.get("tab");
+  const [manualTab, setManualTab] = useState<SimTab | null>(urlTab ? normalizeSimTab(urlTab) : null);
+  const [trackedUrlTab, setTrackedUrlTab] = useState(urlTab);
+  if (urlTab !== trackedUrlTab) {
+    setTrackedUrlTab(urlTab);
+    setManualTab(urlTab ? normalizeSimTab(urlTab) : null);
+  }
+  const tab: SimTab = manualTab ?? normalizeSimTab(urlTab);
+
   const [trades, setTrades] = useState<PaperTrade[]>([]);
   const [stats, setStats] = useState<PaperTradingStats | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
-  // Historical backtest state
+  // Shared 4-strategy backtest results so ForwardTestingPanel shows Backtest vs Forward scorecard
+  const [strategyUniverse, setStrategyUniverse] = useState("nifty50");
+  const [strategyResults, setStrategyResults] = useState<PerformanceAllResponse | null>(null);
+
+  // Historical backtest state (defaults to 1-year window)
   const [bt_universe, setBtUniverse] = useState("nifty50");
+  const [bt_start, setBtStart] = useState(() => isoDaysAgo(365));
+  const [bt_end, setBtEnd] = useState(() => isoToday());
   const [bt_interval, setBtInterval] = useState(5);
   const [bt_running, setBtRunning] = useState(false);
   const [bt_result, setBtResult] = useState<RecommenderBacktestResult | null>(null);
   const [bt_history, setBtHistory] = useState<RecommenderBacktestRun[]>([]);
+  const [bt_selectedDate, setBtSelectedDate] = useState<string>("ALL");
+  const [bt_signalFilter, setBtSignalFilter] = useState<string>("ALL");
+  const [bt_tickerSearch, setBtTickerSearch] = useState<string>("");
+  const [bt_showAllRows, setBtShowAllRows] = useState(false);
 
   const loadPaperData = async () => {
     setLoading(true);
@@ -439,16 +546,39 @@ export default function SimulationPage() {
     loadPaperData();
   };
 
+  const applyRangePreset = (preset: "3M" | "6M" | "1Y" | "YTD") => {
+    const today = isoToday();
+    setBtEnd(today);
+    if (preset === "3M") setBtStart(isoDaysAgo(90));
+    else if (preset === "6M") setBtStart(isoDaysAgo(180));
+    else if (preset === "1Y") setBtStart(isoDaysAgo(365));
+    else setBtStart(`${today.slice(0, 4)}-01-01`);
+  };
+
   const handleRunBacktest = async () => {
+    if (bt_start && bt_end && bt_end < bt_start) {
+      toast.error("End date must be on or after start date");
+      return;
+    }
     setBtRunning(true);
     setBtResult(null);
+    setBtSelectedDate("ALL");
+    setBtSignalFilter("ALL");
+    setBtTickerSearch("");
+    setBtShowAllRows(false);
     try {
       const result = (await runRecommenderBacktest({
         universe: bt_universe,
+        start_date: bt_start || undefined,
+        end_date: bt_end || undefined,
         interval_days: bt_interval,
       })) as RecommenderBacktestResult;
       setBtResult(result);
-      toast.success(`Backtest complete: ${result.total_signals} signals, ${result.win_rate_5d}% win rate at 5d`);
+      const wr15 = result.win_rate_15d ?? result.horizons?.["15d"]?.win_rate ?? 0;
+      const wr30 = result.win_rate_30d ?? result.horizons?.["30d"]?.win_rate ?? 0;
+      toast.success(
+        `Backtest complete: ${result.total_signals} signals across ${result.dates_tested ?? 0} dates (15d: ${wr15}% win, 30d: ${wr30}% win)`
+      );
       loadBacktestHistory();
     } catch (e) {
       toast.error(errorMessage(e, "Backtest failed"));
@@ -459,39 +589,59 @@ export default function SimulationPage() {
 
   const handleLoadHistoricalRun = async (runId: string) => {
     try {
-      const data = (await getRecommenderBacktestResult(runId)) as RecommenderBacktestRowsResponse;
-      // Reconstruct summary from rows
-      const rows = data.rows || [];
-      const with5d = rows.filter((r): r is RowWith5d => r.return_5d !== null);
-      const wins = with5d.filter((r) => r.return_5d > 0).length;
-      const avg = with5d.length > 0 ? with5d.reduce((s: number, r) => s + r.return_5d, 0) / with5d.length : 0;
-
-      const bySignal: Record<string, SignalBreakdown> = {};
-      ["STRONG BUY", "BUY", "SELL", "STRONG SELL"].forEach((sig) => {
-        const sigRows = rows.filter((r): r is RowWith5d => r.signal === sig && r.return_5d !== null);
-        if (sigRows.length > 0) {
-          const sigWins = sigRows.filter((r) => r.return_5d > 0).length;
-          bySignal[sig] = {
-            count: sigRows.length,
-            win_rate: Math.round(sigWins / sigRows.length * 100 * 10) / 10,
-            avg_return: Math.round(sigRows.reduce((s: number, r) => s + r.return_5d, 0) / sigRows.length * 100) / 100,
-          };
-        }
-      });
-
-      setBtResult({
-        run_id: runId,
-        total_signals: rows.length,
-        wins_5d: wins,
-        losses_5d: with5d.length - wins,
-        win_rate_5d: with5d.length > 0 ? Math.round(wins / with5d.length * 100 * 10) / 10 : 0,
-        avg_return_5d: Math.round(avg * 100) / 100,
-        by_signal: bySignal,
-        rows,
-      });
+      const data = (await getRecommenderBacktestResult(runId)) as RecommenderBacktestResult;
+      setBtSelectedDate("ALL");
+      setBtSignalFilter("ALL");
+      setBtTickerSearch("");
+      setBtShowAllRows(false);
+      setBtResult(data);
     } catch {
       toast.error("Failed to load backtest");
     }
+  };
+
+  const handleExportCsv = (rowsToExport: RecommenderBacktestRow[]) => {
+    if (!rowsToExport.length) return;
+    const headers = [
+      "trade_date",
+      "ticker",
+      "signal",
+      "score",
+      "confidence",
+      "entry_price",
+      "return_1d",
+      "return_3d",
+      "return_5d",
+      "return_10d",
+      "return_15d",
+      "return_30d",
+    ];
+    const lines = [
+      headers.join(","),
+      ...rowsToExport.map((r) =>
+        [
+          r.trade_date,
+          r.ticker,
+          r.signal,
+          r.score,
+          r.confidence,
+          r.entry_price,
+          r.return_1d ?? "",
+          r.return_3d ?? "",
+          r.return_5d ?? "",
+          r.return_10d ?? "",
+          r.return_15d ?? "",
+          r.return_30d ?? "",
+        ].join(",")
+      ),
+    ];
+    const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `aquapro-backtest-${bt_result?.run_id || "signals"}-${bt_selectedDate}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
   return (
@@ -499,17 +649,19 @@ export default function SimulationPage() {
       <div>
         <h1 className="text-2xl font-bold flex items-center gap-2">
           <FlaskConical className="h-6 w-6" />
-          Simulation
+          Simulation &amp; Backtest
         </h1>
         <p className="text-sm text-muted-foreground">
-          Paper trading + historical backtest. Validate the recommendation engine without risking real money.
+          Paper trading, 1-year historical signal backtest (+15d/+30d), live forward auto-paper testing, and 4-strategy win rates — ₹0 AI cost.
         </p>
       </div>
 
-      <Tabs value={tab} onValueChange={setTab}>
-        <TabsList>
+      <Tabs value={tab} onValueChange={(v) => setManualTab(normalizeSimTab(v))}>
+        <TabsList className="flex-wrap h-auto">
           <TabsTrigger value="paper">Paper Trades ({trades.length})</TabsTrigger>
-          <TabsTrigger value="historical">Historical Backtest</TabsTrigger>
+          <TabsTrigger value="backtest">Historical Backtest</TabsTrigger>
+          <TabsTrigger value="forward">Live Auto-Paper</TabsTrigger>
+          <TabsTrigger value="strategies">4-Strategy Win Rates</TabsTrigger>
         </TabsList>
 
         {/* === PAPER TRADING === */}
@@ -665,14 +817,31 @@ export default function SimulationPage() {
         </TabsContent>
 
         {/* === HISTORICAL BACKTEST === */}
-        <TabsContent value="historical" className="space-y-4">
+        <TabsContent value="backtest" className="space-y-4">
           <Card>
             <CardContent className="p-4 space-y-3">
-              <div>
-                <p className="text-sm font-medium mb-1">Run Historical Backtest</p>
-                <p className="text-xs text-muted-foreground">
-                  Replays the recommendation engine on past dates and measures actual outcomes 1/3/5/10 days later. FREE (no AI cost, ~30-120 sec).
-                </p>
+              <div className="flex items-start justify-between flex-wrap gap-2">
+                <div>
+                  <p className="text-sm font-medium mb-1">Run Historical Backtest</p>
+                  <p className="text-xs text-muted-foreground">
+                    Replays the recommendation engine on past dates and measures actual outcomes +1, +3, +5, +10, +15, and +30 trading days later. FREE (cached DhanHQ/yfinance data, ₹0 AI cost).
+                  </p>
+                </div>
+                <div className="flex items-center gap-1">
+                  {(["3M", "6M", "1Y", "YTD"] as const).map((preset) => (
+                    <Button
+                      key={preset}
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-7 px-2.5 text-xs"
+                      onClick={() => applyRangePreset(preset)}
+                      disabled={bt_running}
+                    >
+                      {preset}
+                    </Button>
+                  ))}
+                </div>
               </div>
               <div className="flex gap-3 items-end flex-wrap">
                 <div>
@@ -685,16 +854,53 @@ export default function SimulationPage() {
                   />
                 </div>
                 <div>
-                  <label className="text-xs text-muted-foreground mb-1 block">Interval (days)</label>
+                  <label className="text-xs text-muted-foreground mb-1 block">Start Date</label>
                   <Input
-                    type="number"
-                    value={bt_interval}
-                    onChange={(e) => setBtInterval(Number(e.target.value))}
-                    className="w-24"
+                    type="date"
+                    value={bt_start}
+                    onChange={(e) => setBtStart(e.target.value)}
+                    className="w-36 h-9 text-xs"
                     disabled={bt_running}
                   />
                 </div>
-                <Button onClick={handleRunBacktest} disabled={bt_running}>
+                <div>
+                  <label className="text-xs text-muted-foreground mb-1 block">End Date</label>
+                  <Input
+                    type="date"
+                    value={bt_end}
+                    onChange={(e) => setBtEnd(e.target.value)}
+                    className="w-36 h-9 text-xs"
+                    disabled={bt_running}
+                  />
+                </div>
+                <div>
+                  <label className="text-xs text-muted-foreground mb-1 block">Cadence (days)</label>
+                  <div className="flex items-center gap-1">
+                    <Input
+                      type="number"
+                      min={1}
+                      max={90}
+                      value={bt_interval}
+                      onChange={(e) => setBtInterval(Math.max(1, Number(e.target.value) || 1))}
+                      className="w-16 h-9 text-xs"
+                      disabled={bt_running}
+                    />
+                    {[1, 5, 15, 30].map((iv) => (
+                      <Button
+                        key={iv}
+                        type="button"
+                        size="sm"
+                        variant={bt_interval === iv ? "default" : "outline"}
+                        className="h-9 px-2 text-xs"
+                        onClick={() => setBtInterval(iv)}
+                        disabled={bt_running}
+                      >
+                        {iv}d
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+                <Button onClick={handleRunBacktest} disabled={bt_running} className="h-9">
                   {bt_running ? (
                     <><Loader2 className="h-3 w-3 animate-spin mr-1" />Running...</>
                   ) : (
@@ -706,123 +912,342 @@ export default function SimulationPage() {
           </Card>
 
           {/* Result */}
-          {bt_result && (
-            <>
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                <Card className={bt_result.win_rate_5d >= 55 ? "border-green-200" : "border-red-200"}>
-                  <CardContent className="p-4 text-center">
-                    <p className="text-xs text-muted-foreground">Win Rate (5d)</p>
-                    <p className={`text-2xl font-bold ${bt_result.win_rate_5d >= 55 ? "text-green-600" : "text-red-600"}`}>
-                      {bt_result.win_rate_5d}%
-                    </p>
-                    <p className="text-xs text-muted-foreground">{bt_result.wins_5d}W / {bt_result.losses_5d}L</p>
-                  </CardContent>
-                </Card>
-                <Card>
-                  <CardContent className="p-4 text-center">
-                    <p className="text-xs text-muted-foreground">Avg Return (5d)</p>
-                    <p className={`text-2xl font-bold ${bt_result.avg_return_5d >= 0 ? "text-green-600" : "text-red-600"}`}>
-                      {bt_result.avg_return_5d >= 0 ? "+" : ""}{bt_result.avg_return_5d}%
-                    </p>
-                  </CardContent>
-                </Card>
-                <Card>
-                  <CardContent className="p-4 text-center">
-                    <p className="text-xs text-muted-foreground">Total Signals</p>
-                    <p className="text-2xl font-bold">{bt_result.total_signals}</p>
-                  </CardContent>
-                </Card>
-                <Card>
-                  <CardContent className="p-4 text-center">
-                    <p className="text-xs text-muted-foreground">Run ID</p>
-                    <p className="text-sm font-mono">{bt_result.run_id}</p>
-                  </CardContent>
-                </Card>
-              </div>
+          {bt_result && (() => {
+            const allRows = bt_result.rows || [];
+            const availableDates = Array.from(new Set(allRows.map((r) => r.trade_date))).sort();
+            const searchQ = bt_tickerSearch.trim().toUpperCase();
+            const filteredRows = allRows.filter((r) => {
+              if (bt_selectedDate !== "ALL" && r.trade_date !== bt_selectedDate) return false;
+              if (bt_signalFilter !== "ALL" && r.signal !== bt_signalFilter) return false;
+              if (searchQ && !r.ticker.toUpperCase().includes(searchQ)) return false;
+              return true;
+            });
+            const visibleRows = bt_showAllRows ? filteredRows : filteredRows.slice(0, 200);
+            const horizonKeys = ["1d", "3d", "5d", "10d", "15d", "30d"] as const;
 
-              {/* Per-signal breakdown */}
-              {bt_result.by_signal && Object.keys(bt_result.by_signal).length > 0 && (
-                <Card>
-                  <CardHeader className="pb-2">
-                    <CardTitle className="text-sm">By Signal Type (5d horizon)</CardTitle>
-                  </CardHeader>
-                  <CardContent>
-                    <Table>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead>Signal</TableHead>
-                          <TableHead className="text-right">Count</TableHead>
-                          <TableHead className="text-right">Win Rate</TableHead>
-                          <TableHead className="text-right">Avg Return</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {Object.entries(bt_result.by_signal).map(([sig, s]) => (
-                          <TableRow key={sig}>
-                            <TableCell>
-                              <Badge variant="outline" className={signalColors[sig] || ""}>{sig}</Badge>
-                            </TableCell>
-                            <TableCell className="text-right">{s.count}</TableCell>
-                            <TableCell className={`text-right font-semibold ${s.win_rate >= 55 ? "text-green-600" : s.win_rate < 45 ? "text-red-600" : ""}`}>
-                              {s.win_rate}%
-                            </TableCell>
-                            <TableCell className={`text-right ${s.avg_return >= 0 ? "text-green-600" : "text-red-600"}`}>
-                              {s.avg_return >= 0 ? "+" : ""}{s.avg_return}%
-                            </TableCell>
-                          </TableRow>
-                        ))}
-                      </TableBody>
-                    </Table>
-                  </CardContent>
-                </Card>
-              )}
+            return (
+              <>
+                {/* Run meta strip */}
+                <div className="flex items-center justify-between flex-wrap gap-2 text-xs text-muted-foreground px-1">
+                  <div className="flex items-center gap-3 flex-wrap">
+                    <span>
+                      Run <span className="font-mono text-foreground">{bt_result.run_id}</span>
+                    </span>
+                    {bt_result.start_date && bt_result.end_date && (
+                      <span>
+                        Window: <strong className="text-foreground">{bt_result.start_date}</strong> to{" "}
+                        <strong className="text-foreground">{bt_result.end_date}</strong>
+                      </span>
+                    )}
+                    <span>
+                      <strong className="text-foreground">{bt_result.dates_tested ?? availableDates.length}</strong> signal dates ·{" "}
+                      <strong className="text-foreground">{bt_result.total_signals}</strong> signals
+                    </span>
+                  </div>
+                </div>
 
-              {/* Trade details */}
-              {bt_result.rows && (
-                <Card>
-                  <CardHeader className="pb-2">
-                    <CardTitle className="text-sm">All Signals ({bt_result.rows.length})</CardTitle>
-                  </CardHeader>
-                  <CardContent className="p-0">
-                    <ScrollArea className="max-h-[400px]">
+                {/* Multi-horizon scorecard (+1d to +30d) */}
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+                  {horizonKeys.map((hk) => {
+                    const h = bt_result.horizons?.[hk] ?? (
+                      hk === "5d"
+                        ? {
+                            count: bt_result.wins_5d + bt_result.losses_5d,
+                            wins: bt_result.wins_5d,
+                            losses: bt_result.losses_5d,
+                            win_rate: bt_result.win_rate_5d,
+                            avg_return: bt_result.avg_return_5d,
+                            median_return: 0,
+                            best: 0,
+                            worst: 0,
+                          }
+                        : undefined
+                    );
+                    const isFocus = hk === "15d" || hk === "30d";
+                    const hasData = (h?.count ?? 0) > 0;
+                    const winRate = h?.win_rate ?? 0;
+                    const avgRet = h?.avg_return ?? 0;
+                    return (
+                      <Card
+                        key={hk}
+                        className={
+                          isFocus && hasData
+                            ? winRate >= 55
+                              ? "border-green-500/40"
+                              : "border-primary/40"
+                            : hasData && winRate >= 55
+                            ? "border-green-200/70"
+                            : ""
+                        }
+                      >
+                        <CardContent className="p-3 text-center">
+                          <p className="text-[11px] font-medium text-muted-foreground uppercase">
+                            +{hk} {isFocus ? "Horizon" : ""}
+                          </p>
+                          <p
+                            className={`text-xl font-bold mt-0.5 ${
+                              !hasData
+                                ? "text-muted-foreground"
+                                : winRate >= 55
+                                ? "text-green-600"
+                                : winRate < 45
+                                ? "text-red-600"
+                                : ""
+                            }`}
+                          >
+                            {hasData ? `${winRate}%` : "—"}
+                          </p>
+                          <p className={`text-xs font-medium ${!hasData ? "text-muted-foreground" : avgRet >= 0 ? "text-green-600" : "text-red-600"}`}>
+                            {hasData ? `avg ${avgRet >= 0 ? "+" : ""}${avgRet}%` : "pending"}
+                          </p>
+                          <p className="text-[10px] text-muted-foreground mt-0.5">
+                            {hasData ? `${h!.wins}W / ${h!.losses}L` : "0 matured"}
+                          </p>
+                        </CardContent>
+                      </Card>
+                    );
+                  })}
+                </div>
+
+                {/* Per-signal breakdown across 5d / 10d / 15d / 30d */}
+                {bt_result.by_signal && Object.keys(bt_result.by_signal).length > 0 && (
+                  <Card>
+                    <CardHeader className="pb-2">
+                      <CardTitle className="text-sm">By Signal Type (+5d / +10d / +15d / +30d)</CardTitle>
+                    </CardHeader>
+                    <CardContent className="p-0">
                       <Table>
                         <TableHeader>
                           <TableRow>
-                            <TableHead>Date</TableHead>
-                            <TableHead>Ticker</TableHead>
                             <TableHead>Signal</TableHead>
-                            <TableHead className="text-right">Score</TableHead>
-                            <TableHead className="text-right">Entry</TableHead>
-                            <TableHead className="text-right">+1d</TableHead>
-                            <TableHead className="text-right">+3d</TableHead>
-                            <TableHead className="text-right">+5d</TableHead>
-                            <TableHead className="text-right">+10d</TableHead>
+                            <TableHead className="text-right">Signals</TableHead>
+                            <TableHead className="text-right">+5d Win / Avg</TableHead>
+                            <TableHead className="text-right">+10d Win / Avg</TableHead>
+                            <TableHead className="text-right">+15d Win / Avg</TableHead>
+                            <TableHead className="text-right">+30d Win / Avg</TableHead>
                           </TableRow>
                         </TableHeader>
                         <TableBody>
-                          {bt_result.rows.slice(0, 100).map((r, i) => (
-                            <TableRow key={i}>
-                              <TableCell className="text-xs">{r.trade_date}</TableCell>
-                              <TableCell className="font-medium">{r.ticker}</TableCell>
+                          {Object.entries(bt_result.by_signal).map(([sig, s]) => (
+                            <TableRow key={sig}>
                               <TableCell>
-                                <Badge variant="outline" className={signalColors[r.signal] || ""}>{r.signal}</Badge>
+                                <Badge variant="outline" className={signalColors[sig] || ""}>{sig}</Badge>
                               </TableCell>
-                              <TableCell className="text-right text-xs">{r.score}</TableCell>
-                              <TableCell className="text-right text-xs">₹{r.entry_price}</TableCell>
-                              <TableCell className="text-right text-xs"><PnLCell value={r.return_1d} /></TableCell>
-                              <TableCell className="text-right text-xs"><PnLCell value={r.return_3d} /></TableCell>
-                              <TableCell className="text-right text-xs"><PnLCell value={r.return_5d} /></TableCell>
-                              <TableCell className="text-right text-xs"><PnLCell value={r.return_10d} /></TableCell>
+                              <TableCell className="text-right">{s.count}</TableCell>
+                              {(["5d", "10d", "15d", "30d"] as const).map((hk) => {
+                                const h = s.horizons?.[hk] ?? (hk === "5d" ? { count: s.count, win_rate: s.win_rate, avg_return: s.avg_return } : undefined);
+                                if (!h || h.count === 0) {
+                                  return <TableCell key={hk} className="text-right text-xs text-muted-foreground">—</TableCell>;
+                                }
+                                return (
+                                  <TableCell key={hk} className="text-right text-xs">
+                                    <span className={`font-semibold ${h.win_rate >= 55 ? "text-green-600" : h.win_rate < 45 ? "text-red-600" : ""}`}>
+                                      {h.win_rate}%
+                                    </span>
+                                    <span className={`ml-1.5 ${h.avg_return >= 0 ? "text-green-600" : "text-red-600"}`}>
+                                      ({h.avg_return >= 0 ? "+" : ""}{h.avg_return}%)
+                                    </span>
+                                  </TableCell>
+                                );
+                              })}
                             </TableRow>
                           ))}
                         </TableBody>
                       </Table>
-                    </ScrollArea>
-                  </CardContent>
-                </Card>
-              )}
-            </>
-          )}
+                    </CardContent>
+                  </Card>
+                )}
+
+                {/* Per-date breakdown (click a date like Jan 1 to inspect its signals) */}
+                {bt_result.by_date && bt_result.by_date.length > 0 && (
+                  <Card>
+                    <CardHeader className="pb-2 flex flex-row items-center justify-between gap-2">
+                      <CardTitle className="text-sm flex items-center gap-2">
+                        <Calendar className="h-4 w-4" />
+                        By Signal Date ({bt_result.by_date.length} dates)
+                        <span className="text-xs font-normal text-muted-foreground">
+                          Click any date to inspect its signals at +15d & +30d
+                        </span>
+                      </CardTitle>
+                      {bt_selectedDate !== "ALL" && (
+                        <Button size="sm" variant="ghost" className="h-7 text-xs" onClick={() => setBtSelectedDate("ALL")}>
+                          Clear date ({bt_selectedDate})
+                        </Button>
+                      )}
+                    </CardHeader>
+                    <CardContent className="p-0">
+                      <ScrollArea className="max-h-[260px]">
+                        <Table>
+                          <TableHeader>
+                            <TableRow>
+                              <TableHead>Signal Date</TableHead>
+                              <TableHead className="text-right">Signals</TableHead>
+                              <TableHead className="text-right">Bull / Bear</TableHead>
+                              <TableHead className="text-right">+5d Win / Avg</TableHead>
+                              <TableHead className="text-right">+10d Win / Avg</TableHead>
+                              <TableHead className="text-right">+15d Win / Avg</TableHead>
+                              <TableHead className="text-right">+30d Win / Avg</TableHead>
+                            </TableRow>
+                          </TableHeader>
+                          <TableBody>
+                            {bt_result.by_date.map((d) => {
+                              const isSelected = bt_selectedDate === d.trade_date;
+                              return (
+                                <TableRow
+                                  key={d.trade_date}
+                                  className={`cursor-pointer hover:bg-muted/50 ${isSelected ? "bg-primary/10" : ""}`}
+                                  onClick={() => setBtSelectedDate(isSelected ? "ALL" : d.trade_date)}
+                                >
+                                  <TableCell className="font-mono text-xs font-medium">{d.trade_date}</TableCell>
+                                  <TableCell className="text-right text-xs">{d.signals}</TableCell>
+                                  <TableCell className="text-right text-xs">
+                                    <span className="text-green-600">{d.bullish}</span> /{" "}
+                                    <span className="text-red-600">{d.bearish}</span>
+                                  </TableCell>
+                                  {(
+                                    [
+                                      [d.win_rate_5d, d.avg_return_5d],
+                                      [d.win_rate_10d, d.avg_return_10d],
+                                      [d.win_rate_15d, d.avg_return_15d],
+                                      [d.win_rate_30d, d.avg_return_30d],
+                                    ] as Array<[number | null, number | null]>
+                                  ).map(([wr, avg], idx) => (
+                                    <TableCell key={idx} className="text-right text-xs">
+                                      {wr == null || avg == null ? (
+                                        <span className="text-muted-foreground">—</span>
+                                      ) : (
+                                        <>
+                                          <span className={`font-semibold ${wr >= 55 ? "text-green-600" : wr < 45 ? "text-red-600" : ""}`}>
+                                            {wr}%
+                                          </span>
+                                          <span className={`ml-1.5 ${avg >= 0 ? "text-green-600" : "text-red-600"}`}>
+                                            ({avg >= 0 ? "+" : ""}{avg}%)
+                                          </span>
+                                        </>
+                                      )}
+                                    </TableCell>
+                                  ))}
+                                </TableRow>
+                              );
+                            })}
+                          </TableBody>
+                        </Table>
+                      </ScrollArea>
+                    </CardContent>
+                  </Card>
+                )}
+
+                {/* Trade details */}
+                {bt_result.rows && (
+                  <Card>
+                    <CardHeader className="pb-2">
+                      <div className="flex items-center justify-between flex-wrap gap-2">
+                        <CardTitle className="text-sm">
+                          Signals ({filteredRows.length}{filteredRows.length !== allRows.length ? ` of ${allRows.length}` : ""})
+                        </CardTitle>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <select
+                            aria-label="Filter by signal date"
+                            value={bt_selectedDate}
+                            onChange={(e) => setBtSelectedDate(e.target.value)}
+                            className="h-8 rounded-md border border-input bg-background px-2 text-xs"
+                          >
+                            <option value="ALL">All dates ({availableDates.length})</option>
+                            {availableDates.map((dt) => (
+                              <option key={dt} value={dt}>{dt}</option>
+                            ))}
+                          </select>
+                          <select
+                            aria-label="Filter by signal type"
+                            value={bt_signalFilter}
+                            onChange={(e) => setBtSignalFilter(e.target.value)}
+                            className="h-8 rounded-md border border-input bg-background px-2 text-xs"
+                          >
+                            <option value="ALL">All signals</option>
+                            <option value="STRONG BUY">STRONG BUY</option>
+                            <option value="BUY">BUY</option>
+                            <option value="SELL">SELL</option>
+                            <option value="STRONG SELL">STRONG SELL</option>
+                          </select>
+                          <div className="relative">
+                            <Search className="h-3 w-3 absolute left-2 top-2.5 text-muted-foreground" />
+                            <Input
+                              value={bt_tickerSearch}
+                              onChange={(e) => setBtTickerSearch(e.target.value)}
+                              placeholder="Ticker..."
+                              className="h-8 w-28 pl-6 text-xs"
+                            />
+                          </div>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-8 text-xs"
+                            onClick={() => handleExportCsv(filteredRows)}
+                            disabled={filteredRows.length === 0}
+                          >
+                            <Download className="h-3 w-3 mr-1" />CSV
+                          </Button>
+                        </div>
+                      </div>
+                    </CardHeader>
+                    <CardContent className="p-0">
+                      <ScrollArea className="max-h-[440px]">
+                        <Table>
+                          <TableHeader>
+                            <TableRow>
+                              <TableHead>Date</TableHead>
+                              <TableHead>Ticker</TableHead>
+                              <TableHead>Signal</TableHead>
+                              <TableHead className="text-right">Score</TableHead>
+                              <TableHead className="text-right">Entry</TableHead>
+                              <TableHead className="text-right">+1d</TableHead>
+                              <TableHead className="text-right">+3d</TableHead>
+                              <TableHead className="text-right">+5d</TableHead>
+                              <TableHead className="text-right">+10d</TableHead>
+                              <TableHead className="text-right">+15d</TableHead>
+                              <TableHead className="text-right">+30d</TableHead>
+                            </TableRow>
+                          </TableHeader>
+                          <TableBody>
+                            {visibleRows.length === 0 ? (
+                              <TableRow>
+                                <TableCell colSpan={11} className="text-center py-6 text-xs text-muted-foreground">
+                                  No signals match the selected filters.
+                                </TableCell>
+                              </TableRow>
+                            ) : visibleRows.map((r, i) => (
+                              <TableRow key={`${r.trade_date}-${r.ticker}-${i}`}>
+                                <TableCell className="text-xs font-mono">{r.trade_date}</TableCell>
+                                <TableCell className="font-medium">{r.ticker}</TableCell>
+                                <TableCell>
+                                  <Badge variant="outline" className={signalColors[r.signal] || ""}>{r.signal}</Badge>
+                                </TableCell>
+                                <TableCell className="text-right text-xs">{r.score}</TableCell>
+                                <TableCell className="text-right text-xs">₹{r.entry_price}</TableCell>
+                                <TableCell className="text-right text-xs"><PnLCell value={r.return_1d} /></TableCell>
+                                <TableCell className="text-right text-xs"><PnLCell value={r.return_3d} /></TableCell>
+                                <TableCell className="text-right text-xs"><PnLCell value={r.return_5d} /></TableCell>
+                                <TableCell className="text-right text-xs"><PnLCell value={r.return_10d} /></TableCell>
+                                <TableCell className="text-right text-xs"><PnLCell value={r.return_15d} /></TableCell>
+                                <TableCell className="text-right text-xs"><PnLCell value={r.return_30d} /></TableCell>
+                              </TableRow>
+                            ))}
+                          </TableBody>
+                        </Table>
+                      </ScrollArea>
+                      {filteredRows.length > 200 && !bt_showAllRows && (
+                        <div className="p-2 text-center border-t">
+                          <Button size="sm" variant="ghost" className="h-7 text-xs" onClick={() => setBtShowAllRows(true)}>
+                            Show all {filteredRows.length} signals
+                          </Button>
+                        </div>
+                      )}
+                    </CardContent>
+                  </Card>
+                )}
+              </>
+            );
+          })()}
 
           {/* Past runs */}
           {bt_history.length > 0 && (
@@ -837,10 +1262,12 @@ export default function SimulationPage() {
                   <TableHeader>
                     <TableRow>
                       <TableHead>Run ID</TableHead>
-                      <TableHead>Date</TableHead>
+                      <TableHead>Signal Window</TableHead>
                       <TableHead className="text-right">Signals</TableHead>
-                      <TableHead className="text-right">Wins</TableHead>
-                      <TableHead className="text-right">Avg 5d Return</TableHead>
+                      <TableHead className="text-right">+5d Avg</TableHead>
+                      <TableHead className="text-right">+15d Avg</TableHead>
+                      <TableHead className="text-right">+30d Avg</TableHead>
+                      <TableHead>Created</TableHead>
                       <TableHead></TableHead>
                     </TableRow>
                   </TableHeader>
@@ -848,12 +1275,20 @@ export default function SimulationPage() {
                     {bt_history.map((h) => (
                       <TableRow key={h.run_id}>
                         <TableCell className="font-mono text-xs">{h.run_id}</TableCell>
-                        <TableCell className="text-xs">{h.created_at}</TableCell>
+                        <TableCell className="text-xs font-mono">
+                          {h.start_date && h.end_date ? `${h.start_date} → ${h.end_date}` : h.trade_date}
+                        </TableCell>
                         <TableCell className="text-right">{h.signals}</TableCell>
-                        <TableCell className="text-right">{h.wins}/{h.signals}</TableCell>
-                        <TableCell className={`text-right ${h.avg_return_5d == null ? "" : h.avg_return_5d >= 0 ? "text-green-600" : "text-red-600"}`}>
+                        <TableCell className={`text-right text-xs ${h.avg_return_5d == null ? "text-muted-foreground" : h.avg_return_5d >= 0 ? "text-green-600" : "text-red-600"}`}>
                           {h.avg_return_5d == null ? "—" : `${h.avg_return_5d >= 0 ? "+" : ""}${h.avg_return_5d.toFixed(2)}%`}
                         </TableCell>
+                        <TableCell className={`text-right text-xs ${h.avg_return_15d == null ? "text-muted-foreground" : h.avg_return_15d >= 0 ? "text-green-600" : "text-red-600"}`}>
+                          {h.avg_return_15d == null ? "—" : `${h.avg_return_15d >= 0 ? "+" : ""}${h.avg_return_15d.toFixed(2)}%`}
+                        </TableCell>
+                        <TableCell className={`text-right text-xs ${h.avg_return_30d == null ? "text-muted-foreground" : h.avg_return_30d >= 0 ? "text-green-600" : "text-red-600"}`}>
+                          {h.avg_return_30d == null ? "—" : `${h.avg_return_30d >= 0 ? "+" : ""}${h.avg_return_30d.toFixed(2)}%`}
+                        </TableCell>
+                        <TableCell className="text-xs text-muted-foreground">{h.created_at}</TableCell>
                         <TableCell>
                           <Button size="sm" variant="ghost" className="h-6" onClick={() => handleLoadHistoricalRun(h.run_id)}>
                             View
@@ -866,6 +1301,21 @@ export default function SimulationPage() {
               </CardContent>
             </Card>
           )}
+        </TabsContent>
+
+        {/* === LIVE AUTO-PAPER (FORWARD TESTING) === */}
+        <TabsContent value="forward" className="space-y-4">
+          <ForwardTestingPanel backtestResults={strategyResults} fallbackUniverse={strategyUniverse} />
+        </TabsContent>
+
+        {/* === 4-STRATEGY WIN RATES === */}
+        <TabsContent value="strategies" className="space-y-4">
+          <StrategyPerformancePanel
+            results={strategyResults}
+            onResults={setStrategyResults}
+            universe={strategyUniverse}
+            onUniverseChange={setStrategyUniverse}
+          />
         </TabsContent>
       </Tabs>
 

@@ -1,8 +1,6 @@
-"""AquaPro unified FastAPI router — Technicals, 8-Layer Guard, AI Council, Savings, Trading Floor."""
+"""AquaPro unified FastAPI router — Technicals, 8-Layer Guard, AI Council, Savings."""
 
 from __future__ import annotations
-
-from typing import Optional
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
@@ -10,7 +8,6 @@ from pydantic import BaseModel
 from aquapro.ai_council import AICouncil
 from aquapro.indicators import analyze_symbol_technicals
 from aquapro.protection import PositionIntel, SavingsLedger, evaluate_protection
-from aquapro.trading_floor import FloorAccount, list_floor_logs, run_floor_tick
 from backend.db import list_positions
 
 router = APIRouter(prefix="/api/aquapro", tags=["aquapro"])
@@ -25,30 +22,10 @@ class ProtectionEvalRequest(BaseModel):
     day_trades: int = 0
 
 
-class CouncilOutcomeRequest(BaseModel):
-    votes: dict
-    was_profitable: bool
-
-
 class SavingsSweepRequest(BaseModel):
     symbol: str
     realized_profit_inr: float
     notes: str = ""
-
-
-class FloorTradeRequest(BaseModel):
-    symbol: str
-    quantity: int
-    rationale: str = "Manual paper simulation trade"
-
-
-class FloorTickRequest(BaseModel):
-    market_open: Optional[bool] = None
-    candidate_symbols: Optional[list[str]] = None
-
-
-class FloorResetRequest(BaseModel):
-    strategy: Optional[str] = None
 
 
 def _get_regime_safe() -> dict:
@@ -154,11 +131,6 @@ def get_council_weights():
     }
 
 
-@router.post("/council/outcome")
-def record_council_outcome(req: CouncilOutcomeRequest):
-    return {"weights": AICouncil().record_outcome(req.votes, req.was_profitable)}
-
-
 @router.get("/savings")
 def get_savings_summary():
     return SavingsLedger().summary()
@@ -167,42 +139,3 @@ def get_savings_summary():
 @router.post("/savings/sweep")
 def sweep_savings(req: SavingsSweepRequest):
     return SavingsLedger().record_realized_profit(req.symbol, req.realized_profit_inr, req.notes)
-
-
-@router.get("/floor/accounts")
-def get_floor_accounts():
-    return {
-        "accounts": [a.summary() for a in FloorAccount.list_all()],
-        "logs": list_floor_logs(limit=40),
-    }
-
-
-@router.post("/floor/tick")
-def trigger_floor_tick(req: FloorTickRequest):
-    return run_floor_tick(market_open=req.market_open, candidate_symbols=req.candidate_symbols)
-
-
-@router.post("/floor/accounts/{name}/buy")
-def floor_buy(name: str, req: FloorTradeRequest):
-    try:
-        return FloorAccount.get(name).buy_shares(req.symbol, req.quantity, req.rationale)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-
-
-@router.post("/floor/accounts/{name}/sell")
-def floor_sell(name: str, req: FloorTradeRequest):
-    try:
-        return FloorAccount.get(name).sell_shares(req.symbol, req.quantity, req.rationale)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-
-
-@router.post("/floor/accounts/{name}/reset")
-def floor_reset(name: str, req: FloorResetRequest):
-    return FloorAccount.get(name).reset(strategy=req.strategy).summary()
-
-
-@router.get("/floor/logs")
-def get_floor_logs(account_name: Optional[str] = None, limit: int = 50):
-    return {"logs": list_floor_logs(account_name=account_name, limit=limit)}

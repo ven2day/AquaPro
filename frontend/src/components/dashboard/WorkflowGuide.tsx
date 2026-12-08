@@ -32,7 +32,7 @@ const steps = [
     title: "Track your trades",
     description: "After the trade closes, log your P&L to see your actual win rate over time",
     cta: "My Trades",
-    href: "/history",
+    href: "/analysis?tab=history",
     icon: History,
     color: iconBadge("bullish"),
     cost: "FREE",

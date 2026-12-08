@@ -233,7 +233,7 @@ def _normalize_daily_index(df: pd.DataFrame) -> pd.DataFrame:
 def _merge_incremental_tail(
     base_df: pd.DataFrame,
     delta_df: pd.DataFrame,
-    max_rows: int = 320,
+    max_rows: Optional[int] = 320,
 ) -> Optional[pd.DataFrame]:
     """Patch recent tail bars onto an existing base OHLCV DataFrame.
 
@@ -258,7 +258,7 @@ def _merge_incremental_tail(
     cols = ["Open", "High", "Low", "Close", "Volume"]
     combined = pd.concat([base[cols], delta[cols]])
     combined = combined[~combined.index.duplicated(keep="last")].sort_index()
-    if len(combined) > max_rows:
+    if max_rows is not None and len(combined) > max_rows:
         combined = combined.iloc[-max_rows:]
     return _sanitize_ohlcv_df(combined)
 
@@ -358,7 +358,7 @@ def overlay_dhan_live_quotes(frames: dict[str, pd.DataFrame]) -> dict[str, pd.Da
                     [{"Open": open_p, "High": high_p, "Low": low_p, "Close": ltp, "Volume": vol}],
                     index=pd.DatetimeIndex([quote_ts]),
                 )
-                merged = _merge_incremental_tail(base_df, patch)
+                merged = _merge_incremental_tail(base_df, patch, max_rows=None)
                 if merged is not None and not merged.empty:
                     updated[sym] = merged
             except Exception:

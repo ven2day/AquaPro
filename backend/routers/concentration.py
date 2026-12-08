@@ -6,7 +6,6 @@ from backend.concentration import (
     get_concentration_summary,
     check_new_trade_concentration,
     get_open_positions,
-    get_sector_for_ticker,
 )
 
 router = APIRouter(prefix="/api/concentration", tags=["concentration"])
@@ -35,9 +34,3 @@ def positions():
     """Get all current open positions across paper + real trades."""
     pos = get_open_positions()
     return {"positions": pos, "count": len(pos)}
-
-
-@router.get("/sector/{ticker}")
-def sector_for(ticker: str):
-    """Get the sector for a ticker."""
-    return {"ticker": ticker.upper(), "sector": get_sector_for_ticker(ticker)}

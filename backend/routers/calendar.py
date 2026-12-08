@@ -1,9 +1,8 @@
 """Calendar API — earnings + economic events."""
 
 from fastapi import APIRouter, Query
-from datetime import date, timedelta, datetime
+from datetime import date
 from backend.calendar_data import (
-    get_today_events,
     get_upcoming_events,
     get_event_filter_for_ticker,
     refresh_earnings_calendar,
@@ -48,17 +47,3 @@ def refresh(universe: str = Query("nifty100")):
 
     tickers = resolve_universe_tickers(universe, base_universes=UNIVERSES, default_key="nifty100")
     return refresh_earnings_calendar(tickers)
-
-
-@router.get("/market-events")
-def market_events_in_range(
-    start: str = Query(..., description="Start date YYYY-MM-DD"),
-    end: str = Query(..., description="End date YYYY-MM-DD"),
-):
-    """Get market-wide events between two dates."""
-    try:
-        start_d = datetime.strptime(start, "%Y-%m-%d").date()
-        end_d = datetime.strptime(end, "%Y-%m-%d").date()
-    except ValueError:
-        return {"error": "Invalid date. Use YYYY-MM-DD."}
-    return {"events": get_market_events_in_range(start_d, end_d)}

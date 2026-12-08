@@ -27,8 +27,6 @@ type Bin = {
   actual_win_rate: number | null;
   gap: number | null;
 };
-// GET /api/confidence-calibration/ → confidence_calibration.compute_calibration().
-// Its "no_valid_data" early return omits the baseline/overall/gap fields, hence the `?`s.
 type Calibration = {
   lookback_days: number;
   n: number;
@@ -45,29 +43,24 @@ type Calibration = {
 
 const helpItems = [
   {
-    question: "What does this page measure?",
+    question: "What does this measure?",
     answer:
-      "The recommender outputs a `success_probability` (e.g., 65%) for every pick. This page checks if that number is honest:\n\n  • If it says 65% and trades actually win 65% of the time → well-calibrated, trustworthy\n  • If it says 65% but trades only win 50% → overconfident, the number is inflated\n  • If it says 65% but trades win 75% → underconfident, you should size up\n\nWithout calibration data, the probability shown to you is just marketing.",
+      "The recommender outputs a `success_probability` (e.g., 65%) for every pick. This section checks if that number is honest:\n\n  • If it says 65% and trades actually win 65% of the time → well-calibrated, trustworthy\n  • If it says 65% but trades only win 50% → overconfident, the number is inflated\n  • If it says 65% but trades win 75% → underconfident, you should size up",
   },
   {
     question: "What is Brier score?",
     answer:
-      "A single number that measures how good your probability predictions are.\n\n  brier = mean((predicted_prob - actual_outcome)²)\n\nLower is better. Reference points:\n  • 0.00  = perfect\n  • 0.15  = excellent\n  • 0.20  = good\n  • 0.25  = fair (always-predict-50% baseline)\n  • >0.25 = worse than guessing\n\nThe % improvement vs baseline tells you how much real signal the model has — 25% improvement means the recommender is genuinely informative.",
+      "A single number that measures how good your probability predictions are.\n\n  brier = mean((predicted_prob - actual_outcome)²)\n\nLower is better. Reference points:\n  • 0.00  = perfect\n  • 0.15  = excellent\n  • 0.20  = good\n  • 0.25  = fair (always-predict-50% baseline)\n  • >0.25 = worse than guessing",
   },
   {
     question: "What is the reliability diagram?",
     answer:
-      "Bins trades by predicted probability (50-60%, 60-70%, etc.) and shows actual win rate per bucket.\n\nA perfectly calibrated system has bars equal to the bucket midpoint. Overconfidence shows as bars BELOW the midpoint (engine says 70%, reality is 55%). Underconfidence is the opposite.\n\nThe 'gap' column makes this concrete: positive = underconfident in that bucket, negative = overconfident.",
+      "Bins trades by predicted probability (50-60%, 60-70%, etc.) and shows actual win rate per bucket.\n\nA perfectly calibrated system has bars equal to the bucket midpoint. Overconfidence shows as bars BELOW the midpoint.",
   },
   {
     question: "How is the verdict computed?",
     answer:
-      "Compares the overall mean predicted probability to the overall actual win rate:\n\n  • |gap| ≤ 5%   → well-calibrated, trust the numbers\n  • gap < -5%   → overconfident, derate stated probabilities by the gap\n  • gap > +5%   → underconfident, the engine is conservative\n\nThis is per-window — a 30-day overconfidence streak doesn't mean the engine is broken forever, but it's a flag worth acting on.",
-  },
-  {
-    question: "How do I use this practically?",
-    answer:
-      "1. If overconfident: mentally subtract the gap from any displayed probability. e.g., engine says 70%, gap is -10%, treat it as 60%.\n\n2. If underconfident: trust the engine more, take larger positions on its high-conviction calls.\n\n3. Watch for bin-specific patterns: maybe 60-70% is honest but 80%+ is wildly overconfident. That tells you the engine is bad at extreme calls.\n\n4. After 50+ closed trades the picture stabilizes. Re-check monthly and re-tune the recommender's probability calibration if there's a persistent gap.",
+      "Compares the overall mean predicted probability to the overall actual win rate:\n\n  • |gap| ≤ 5%   → well-calibrated, trust the numbers\n  • gap < -5%   → overconfident, derate stated probabilities by the gap\n  • gap > +5%   → underconfident, the engine is conservative",
   },
 ];
 
@@ -77,7 +70,6 @@ const QUALITY_STYLES: Record<string, string> = {
   fair: "bg-amber-50 text-amber-700 border-amber-300 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800",
   poor: "bg-red-50 text-red-700 border-red-300 dark:bg-red-950/40 dark:text-red-300 dark:border-red-800",
   no_data: "bg-muted text-muted-foreground border",
-  // Closed trades exist, but every stated probability was 0% or 100%, so none could be scored
   no_valid_data: "bg-muted text-muted-foreground border",
 };
 
@@ -93,12 +85,11 @@ function pct(x: number | null | undefined, digits = 0): string {
   return `${(x * 100).toFixed(digits)}%`;
 }
 
-export default function ConfidenceCalibrationPage() {
+export function ConfidenceCalibrationPanel() {
   const [data, setData] = useState<Calibration | null>(null);
   const [loading, setLoading] = useState(true);
   const [windowDays, setWindowDays] = useState(180);
 
-  // Fetches data; callers that need the spinner set `loading` first.
   const fetchData = useCallback(
     () =>
       getConfidenceCalibration(windowDays)
@@ -119,19 +110,17 @@ export default function ConfidenceCalibrationPage() {
 
   const verdict = data ? VERDICT_STYLES[data.verdict] || VERDICT_STYLES.no_data : VERDICT_STYLES.no_data;
   const VerdictIcon = verdict.icon;
-
-  // Reliability diagram data — plot active bins only
   const activeBins = data?.bins.filter((b) => b.n > 0) ?? [];
 
   return (
-    <div className="p-4 sm:p-6 space-y-5 max-w-6xl mx-auto">
+    <div className="space-y-5">
       <div className="flex items-center justify-between flex-wrap gap-3">
         <div>
-          <h1 className="text-2xl font-bold flex items-center gap-2">
-            <Gauge className="h-6 w-6 text-cyan-600" />
+          <h2 className="text-lg font-semibold flex items-center gap-2">
+            <Gauge className="h-5 w-5 text-cyan-600" />
             Confidence Calibration
-          </h1>
-          <p className="text-sm text-muted-foreground mt-1">
+          </h2>
+          <p className="text-sm text-muted-foreground mt-0.5">
             Is the recommender&apos;s stated probability honest? Brier score + reliability diagram from your closed trades.
           </p>
         </div>
@@ -157,7 +146,6 @@ export default function ConfidenceCalibrationPage() {
         </div>
       </div>
 
-      {/* How to use callout */}
       <Card className="border-cyan-200 bg-cyan-50/30 dark:border-cyan-800 dark:bg-cyan-950/20">
         <CardContent className="p-4">
           <div className="flex items-start gap-3">
@@ -165,21 +153,18 @@ export default function ConfidenceCalibrationPage() {
               <Gauge className="h-5 w-5 text-cyan-700 dark:text-cyan-300" />
             </div>
             <div className="flex-1 min-w-0">
-              <h3 className="font-semibold text-sm mb-2">How to use this page</h3>
+              <h3 className="font-semibold text-sm mb-2">How to use Confidence Calibration</h3>
               <ol className="text-sm text-muted-foreground space-y-1.5 list-decimal list-inside">
-                <li><span className="text-foreground font-medium">Read the verdict pill:</span> &quot;Overconfident&quot; means the recommender&apos;s % is inflated — derate it. &quot;Underconfident&quot; means trust the engine more on high-prob calls.</li>
-                <li><span className="text-foreground font-medium">Check Brier improvement:</span> 20%+ improvement over the 50% baseline means the engine has real signal. &lt;5% means you may as well guess.</li>
-                <li><span className="text-foreground font-medium">Scan the bin table:</span> Maybe 60-70% bin is honest but 80%+ is wildly overconfident — only trust the bucket where actual ≈ predicted.</li>
-                <li><span className="text-foreground font-medium">Adjust your sizing:</span> If the engine claims 70% but reality is 55%, treat displayed probabilities as `actual = stated × 0.79` for position sizing decisions.</li>
-                <li><span className="text-foreground font-medium">Re-check monthly:</span> Calibration drifts. Persistent overconfidence means the recommender&apos;s probability formula needs retuning.</li>
-                <li><span className="text-foreground font-medium">Need data:</span> Stable picture after ~50 closed trades. Below 20 trades, the gap is mostly noise.</li>
+                <li><span className="text-foreground font-medium">Read the verdict pill:</span> &quot;Overconfident&quot; means the recommender&apos;s % is inflated — derate it.</li>
+                <li><span className="text-foreground font-medium">Check Brier improvement:</span> 20%+ improvement over the 50% baseline means the engine has real signal.</li>
+                <li><span className="text-foreground font-medium">Scan the bin table:</span> Only trust the bucket where actual ≈ predicted.</li>
+                <li><span className="text-foreground font-medium">Need data:</span> Stable picture after ~50 closed trades.</li>
               </ol>
             </div>
           </div>
         </CardContent>
       </Card>
 
-      {/* Headline metrics */}
       <Card>
         <CardContent className="p-5">
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
@@ -233,13 +218,11 @@ export default function ConfidenceCalibrationPage() {
         </CardContent>
       </Card>
 
-      {/* Reliability diagram */}
       <Card>
         <CardHeader>
           <CardTitle className="text-base">Reliability Diagram</CardTitle>
           <p className="text-xs text-muted-foreground">
-            For each predicted-probability bin, blue = what the engine claimed, gold = actual win rate.
-            Perfect calibration = bars match.
+            For each predicted-probability bin, blue = what the engine claimed, gold = actual win rate. Perfect calibration = bars match.
           </p>
         </CardHeader>
         <CardContent>
@@ -289,7 +272,6 @@ export default function ConfidenceCalibrationPage() {
         </CardContent>
       </Card>
 
-      {/* Bin table — full breakdown */}
       <Card>
         <CardHeader>
           <CardTitle className="text-base">Per-Bin Breakdown</CardTitle>

@@ -58,19 +58,17 @@ type Calibration = {
   by_verdict: Record<string, VerdictBucket>;
   recent: RecentRow[];
 };
-// POST /api/verdict-calibration/snapshot → verdict_calibration.snapshot_today(force=True)
 type SnapshotResult =
   | { status: "ok"; date: string; verdict: string; nifty_close: number | null }
   | { status: "skipped"; reason: string; date: string }
   | { status: "error"; reason: string };
-// POST /api/verdict-calibration/backfill → verdict_calibration.backfill_outcomes()
 type BackfillResult = { status: string; snapshots_updated: number; scanned: number };
 
 const helpItems = [
   {
-    question: "What does this page measure?",
+    question: "What does this measure?",
     answer:
-      "Every day the dashboard's Daily Verdict makes a directional call:\n  • GREEN = market should rise → take trades\n  • RED = market is risky → stand down\n  • YELLOW = quiet day, no edge → trade selectively\n\nThis page checks if those calls actually came true. Each morning we snapshot the verdict + Nifty close. After 1, 3, and 5 trading days we record what Nifty actually did and grade the call.",
+      "Every day the dashboard's Daily Verdict makes a directional call:\n  • GREEN = market should rise → take trades\n  • RED = market is risky → stand down\n  • YELLOW = quiet day, no edge → trade selectively\n\nThis section checks if those calls actually came true. Each morning we snapshot the verdict + Nifty close. After 1, 3, and 5 trading days we record what Nifty actually did and grade the call.",
   },
   {
     question: "How is accuracy calculated?",
@@ -80,12 +78,12 @@ const helpItems = [
   {
     question: "What does this tell me?",
     answer:
-      "If GREEN days have 65% accuracy and avg return +0.4%, the verdict is genuinely predictive on bullish days — trust it.\n\nIf RED days have 51% accuracy and avg return +0.1%, the verdict is calling RED too aggressively — the filter thresholds are too conservative, and you'd actually do better trading on RED days.\n\nIf YELLOW days have 70% 'quiet' accuracy, the system correctly identifies low-edge days you can skip without missing much.\n\nThe calibration evolves as you accumulate snapshots. After ~30 days of data you'll have honest verdict performance.",
+      "If GREEN days have 65% accuracy and avg return +0.4%, the verdict is genuinely predictive on bullish days — trust it.\n\nIf RED days have 51% accuracy and avg return +0.1%, the verdict is calling RED too aggressively — the filter thresholds are too conservative, and you'd actually do better trading on RED days.\n\nIf YELLOW days have 70% 'quiet' accuracy, the system correctly identifies low-edge days you can skip without missing much.",
   },
   {
     question: "When does data populate?",
     answer:
-      "Snapshots happen automatically the first time you load the Dashboard each day (the /api/daily-verdict/ call has a hook).\n\nForward Nifty closes backfill on every visit to this page (1d ripens after 1 trading day, etc.).\n\nClick 'Force Snapshot' to overwrite today's snapshot if the verdict changed mid-day. Click 'Backfill Now' to manually fill any missing forward returns.",
+      "Snapshots happen automatically the first time you load the Dashboard each day.\n\nForward Nifty closes backfill on every visit here.\n\nClick 'Force Snapshot' to overwrite today's snapshot if the verdict changed mid-day. Click 'Backfill Outcomes' to manually fill any missing forward returns.",
   },
 ];
 
@@ -116,13 +114,12 @@ function formatAccuracy(acc: number | null, outcomes: Outcomes): string {
   return `${(acc * 100).toFixed(0)}%`;
 }
 
-export default function VerdictCalibrationPage() {
+export function VerdictCalibrationPanel() {
   const [data, setData] = useState<Calibration | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [windowDays, setWindowDays] = useState(90);
 
-  // Fetches data; callers that need the spinner set `loading` first.
   const fetchData = useCallback(
     () =>
       getVerdictCalibration(windowDays)
@@ -170,14 +167,14 @@ export default function VerdictCalibrationPage() {
   };
 
   return (
-    <div className="p-4 sm:p-6 space-y-5 max-w-6xl mx-auto">
+    <div className="space-y-5">
       <div className="flex items-center justify-between flex-wrap gap-3">
         <div>
-          <h1 className="text-2xl font-bold flex items-center gap-2">
-            <Target className="h-6 w-6 text-blue-600" />
+          <h2 className="text-lg font-semibold flex items-center gap-2">
+            <Target className="h-5 w-5 text-blue-600" />
             Verdict Calibration
-          </h1>
-          <p className="text-sm text-muted-foreground mt-1">
+          </h2>
+          <p className="text-sm text-muted-foreground mt-0.5">
             Does the Daily Verdict actually predict Nifty&apos;s move? Every day&apos;s call gets graded.
           </p>
         </div>
@@ -203,7 +200,6 @@ export default function VerdictCalibrationPage() {
         </div>
       </div>
 
-      {/* How to use this callout */}
       <Card className="border-blue-200 bg-blue-50/30 dark:border-blue-800 dark:bg-blue-950/20">
         <CardContent className="p-4">
           <div className="flex items-start gap-3">
@@ -211,21 +207,18 @@ export default function VerdictCalibrationPage() {
               <Target className="h-5 w-5 text-blue-700 dark:text-blue-300" />
             </div>
             <div className="flex-1 min-w-0">
-              <h3 className="font-semibold text-sm mb-2">How to use this page</h3>
+              <h3 className="font-semibold text-sm mb-2">How to use Verdict Calibration</h3>
               <ol className="text-sm text-muted-foreground space-y-1.5 list-decimal list-inside">
-                <li><span className="text-foreground font-medium">Let it run:</span> Just load the Dashboard daily — snapshots happen automatically. No action needed for the first ~30 days.</li>
-                <li><span className="text-foreground font-medium">Check accuracy weekly:</span> After 30 days you&apos;ll have ~22 ripe snapshots. Look at the 5d Acc column for each verdict.</li>
-                <li><span className="text-foreground font-medium">Trust the verdicts that work:</span> If GREEN has 60%+ accuracy and positive avg return — trade with confidence on GREEN days at full size.</li>
-                <li><span className="text-foreground font-medium">Override the ones that don&apos;t:</span> If RED has &lt;50% accuracy and positive avg return — the filter is over-cautious. Loosen the daily verdict thresholds or simply trade selectively on RED days.</li>
-                <li><span className="text-foreground font-medium">Watch YELLOW carefully:</span> If YELLOW&apos;s &quot;quiet day&quot; accuracy is high, you&apos;re correctly skipping noise. If low, the verdict is missing real opportunities — tighten its triggers.</li>
-                <li><span className="text-foreground font-medium">Sanity check via Recent Snapshots:</span> Scan the table for ✗ patterns — if RED days keep getting wrong calls during a specific period, look for what regime change happened then.</li>
+                <li><span className="text-foreground font-medium">Let it run:</span> Just load the Dashboard daily — snapshots happen automatically.</li>
+                <li><span className="text-foreground font-medium">Check accuracy weekly:</span> After 30 days look at the 5d Acc column for each verdict.</li>
+                <li><span className="text-foreground font-medium">Trust the verdicts that work:</span> If GREEN has 60%+ accuracy and positive avg return — trade with confidence on GREEN days.</li>
+                <li><span className="text-foreground font-medium">Override the ones that don&apos;t:</span> If RED has &lt;50% accuracy and positive avg return — the filter is over-cautious.</li>
               </ol>
             </div>
           </div>
         </CardContent>
       </Card>
 
-      {/* Top row: snapshot count + actions */}
       <Card>
         <CardContent className="p-5">
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
@@ -250,7 +243,7 @@ export default function VerdictCalibrationPage() {
             })}
           </div>
 
-          <div className="flex items-center gap-2 mt-4 pt-4 border-t">
+          <div className="flex items-center gap-2 mt-4 pt-4 border-t flex-wrap">
             <Button onClick={snapshot} disabled={busy} size="sm" variant="outline">
               <Camera className="h-3 w-3 mr-1" />
               Force Snapshot Now
@@ -266,7 +259,6 @@ export default function VerdictCalibrationPage() {
         </CardContent>
       </Card>
 
-      {/* Per-verdict accuracy table */}
       <Card>
         <CardHeader>
           <CardTitle className="text-base">Accuracy by Verdict</CardTitle>
@@ -328,7 +320,6 @@ export default function VerdictCalibrationPage() {
         </CardContent>
       </Card>
 
-      {/* Recent snapshots */}
       <Card>
         <CardHeader>
           <CardTitle className="text-base">Recent Snapshots</CardTitle>
@@ -352,9 +343,11 @@ export default function VerdictCalibrationPage() {
               </thead>
               <tbody>
                 {(!data || data.recent.length === 0) && (
-                  <tr><td colSpan={10} className="text-center py-8 text-muted-foreground">
-                    {loading ? <Loader2 className="h-5 w-5 animate-spin inline" /> : "No snapshots yet — load the Dashboard to take one."}
-                  </td></tr>
+                  <tr>
+                    <td colSpan={10} className="text-center py-8 text-muted-foreground">
+                      {loading ? <Loader2 className="h-5 w-5 animate-spin inline" /> : "No snapshots yet — load the Dashboard to take one."}
+                    </td>
+                  </tr>
                 )}
                 {data?.recent.map((row) => (
                   <tr key={row.date} className="border-b hover:bg-muted/30">
