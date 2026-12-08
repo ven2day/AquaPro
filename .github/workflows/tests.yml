@@ -28,7 +28,7 @@ jobs:
           cache: pip
           cache-dependency-path: requirements.txt
       - name: Install dependencies
-        run: pip install -r requirements.txt pytest
+        run: pip install -r requirements.txt mcp pytest && pip install -e . --no-deps
       - name: Run tests
         run: python -m pytest -q
 
