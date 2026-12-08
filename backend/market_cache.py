@@ -1,0 +1,1532 @@
+"""Shared thread-safe TTL cache & batched OHLCV fetcher for AquaPro.
+
+Eliminates redundant Yahoo Finance network calls across the Scanner,
+Recommender, Daily Verdict, Technical Analyzer, and Trading Floor.
+"""
+
+from __future__ import annotations
+
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import date, datetime, time as dtime, timezone
+import json
+import math
+import os
+import threading
+import time
+from typing import Any, Dict, Iterable, Optional
+
+import pandas as pd
+import yfinance as yf
+
+try:
+    from tradingagents.utils.market_calendar import (
+        IST,
+        is_market_open as is_nse_open,
+        is_trading_day,
+        previous_trading_day,
+    )
+except Exception:
+    import pytz
+
+    IST = pytz.timezone("Asia/Kolkata")
+
+    def is_nse_open() -> bool:
+        return True
+
+    def is_trading_day(d: Optional[date] = None) -> bool:
+        d = d or datetime.now(IST).date()
+        return d.weekday() < 5
+
+    def previous_trading_day(d: Optional[date] = None) -> date:
+        from datetime import timedelta
+
+        d = d or datetime.now(IST).date()
+        cand = d - timedelta(days=1)
+        while cand.weekday() >= 5:
+            cand -= timedelta(days=1)
+        return cand
+
+
+MAX_CACHE_ENTRIES = 512
+_CACHE_LOCK = threading.Lock()
+_HYDRATE_LOCK = threading.Lock()
+_KEY_LOCKS: Dict[tuple, threading.Lock] = {}
+_HISTORY_CACHE: OrderedDict[tuple, tuple[float, pd.DataFrame]] = OrderedDict()
+_HISTORY_META: Dict[tuple, Dict[str, Any]] = {}
+_LAST_BULK_REFRESH: Dict[str, Dict[str, Any]] = {}
+_GLOBAL_LAST_REFRESH: Optional[Dict[str, Any]] = None
+_HYDRATED_DB_PATH: Optional[str] = None
+_UNAVAILABLE_COOLDOWN: Dict[str, float] = {}
+_STATS = {"hits": 0, "misses": 0, "evictions": 0}
+_BULK_SETTINGS_KEY = "market_bulk_refresh_report"
+
+_LIVE_LOCK = threading.Lock()
+_LIVE_STOP = threading.Event()
+_LIVE_WAKE = threading.Event()
+_LIVE_THREAD: Optional[threading.Thread] = None
+
+
+def _df_to_json(df: pd.DataFrame) -> str:
+    rows = []
+    for idx, row in df.iterrows():
+        ts = idx.isoformat() if hasattr(idx, "isoformat") else str(idx)
+        rows.append([
+            ts,
+            None if pd.isna(row.get("Open")) else float(row["Open"]),
+            None if pd.isna(row.get("High")) else float(row["High"]),
+            None if pd.isna(row.get("Low")) else float(row["Low"]),
+            None if pd.isna(row.get("Close")) else float(row["Close"]),
+            0.0 if pd.isna(row.get("Volume")) else float(row["Volume"]),
+        ])
+    return json.dumps(rows, separators=(",", ":"))
+
+
+def _json_to_df(raw: str) -> pd.DataFrame:
+    rows = json.loads(raw)
+    if not rows:
+        return pd.DataFrame()
+    idx = pd.to_datetime([r[0] for r in rows], errors="coerce")
+    df = pd.DataFrame(
+        {
+            "Open": [r[1] for r in rows],
+            "High": [r[2] for r in rows],
+            "Low": [r[3] for r in rows],
+            "Close": [r[4] for r in rows],
+            "Volume": [r[5] for r in rows],
+        },
+        index=idx,
+    )
+    df = df[~df.index.isna()]
+    for col in ("Open", "High", "Low", "Close", "Volume"):
+        df[col] = pd.to_numeric(df[col], errors="coerce")
+    return df.dropna(subset=["Close"])
+
+
+def _persist_batch_to_db(items: list[tuple[tuple, pd.DataFrame, Dict[str, Any]]]) -> None:
+    """Persist multiple cached OHLCV frames in a single SQLite transaction."""
+    if not items:
+        return
+    try:
+        from backend.db import ensure_db, get_db
+
+        ensure_db()
+        rows = []
+        for key, df, meta in items:
+            symbol, period, interval = key
+            rows.append(
+                (
+                    f"{symbol}|{period}|{interval}",
+                    symbol,
+                    period,
+                    interval,
+                    meta.get("source") or "yfinance",
+                    meta.get("fetched_at"),
+                    meta.get("fetched_at_ist"),
+                    meta.get("latest_bar"),
+                    int(meta.get("bars") or len(df)),
+                    _df_to_json(df),
+                )
+            )
+        with get_db() as conn:
+            conn.executemany(
+                """INSERT INTO market_ohlcv_cache
+                   (cache_key, symbol, period, interval, source, fetched_at, fetched_at_ist, latest_bar, bars, ohlcv_json, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+                   ON CONFLICT(cache_key) DO UPDATE SET
+                       source = excluded.source,
+                       fetched_at = excluded.fetched_at,
+                       fetched_at_ist = excluded.fetched_at_ist,
+                       latest_bar = excluded.latest_bar,
+                       bars = excluded.bars,
+                       ohlcv_json = excluded.ohlcv_json,
+                       updated_at = datetime('now')""",
+                rows,
+            )
+    except Exception:
+        pass
+
+
+def _persist_entry_to_db(key: tuple, df: pd.DataFrame, meta: Dict[str, Any]) -> None:
+    _persist_batch_to_db([(key, df, meta)])
+
+
+def _persist_bulk_reports() -> None:
+    try:
+        from backend.db import set_setting
+
+        set_setting(
+            _BULK_SETTINGS_KEY,
+            json.dumps({"by_universe": _LAST_BULK_REFRESH, "global": _GLOBAL_LAST_REFRESH}),
+        )
+    except Exception:
+        pass
+
+
+def _sanitize_ohlcv_df(df: pd.DataFrame) -> pd.DataFrame:
+    """Drop rows with NaN/Inf OHLC prices and fill missing volume cleanly."""
+    if df is None or df.empty:
+        return pd.DataFrame()
+    out = df.copy()
+    for col in ("Open", "High", "Low", "Close"):
+        if col not in out.columns:
+            return pd.DataFrame()
+        out[col] = pd.to_numeric(out[col], errors="coerce")
+    if "Volume" in out.columns:
+        out["Volume"] = pd.to_numeric(out["Volume"], errors="coerce").fillna(0.0)
+    else:
+        out["Volume"] = 0.0
+    out = out.replace([float("inf"), float("-inf")], float("nan"))
+    return out.dropna(subset=["Open", "High", "Low", "Close"])
+
+
+def _is_unavailable_cooled(symbol: str, now_mono: Optional[float] = None) -> bool:
+    """Check L1 memory + L2/L3 fast_store for recent delisted/unavailable cooldown."""
+    now = now_mono if now_mono is not None else time.monotonic()
+    if _UNAVAILABLE_COOLDOWN.get(symbol, 0.0) > now:
+        return True
+    try:
+        from backend.fast_store import fast_get
+
+        if fast_get(f"unavail:{symbol}"):
+            _UNAVAILABLE_COOLDOWN[symbol] = now + 21600.0
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _mark_unavailable(symbol: str, ttl_sec: float = 21600.0) -> None:
+    """Record unavailable/delisted cooldown in L1 + persistent fast_store."""
+    _UNAVAILABLE_COOLDOWN[symbol] = time.monotonic() + ttl_sec
+    try:
+        from backend.fast_store import fast_set
+
+        fast_set(f"unavail:{symbol}", True, ttl_seconds=int(ttl_sec))
+    except Exception:
+        pass
+
+
+def _clear_unavailable(symbol: str) -> None:
+    _UNAVAILABLE_COOLDOWN.pop(symbol, None)
+    try:
+        from backend.fast_store import fast_invalidate
+
+        fast_invalidate(f"unavail:{symbol}")
+    except Exception:
+        pass
+
+
+def _normalize_daily_index(df: pd.DataFrame) -> pd.DataFrame:
+    """Normalize index to tz-naive midnight timestamps sorted & deduplicated."""
+    if df is None or df.empty:
+        return pd.DataFrame()
+    out = df.copy()
+    idx = pd.to_datetime(out.index, errors="coerce")
+    if getattr(idx, "tz", None) is not None:
+        idx = idx.tz_convert(IST).tz_localize(None)
+    out.index = idx.normalize()
+    out = out[~out.index.isna()]
+    return out[~out.index.duplicated(keep="last")].sort_index()
+
+
+def _merge_incremental_tail(
+    base_df: pd.DataFrame,
+    delta_df: pd.DataFrame,
+    max_rows: int = 320,
+) -> Optional[pd.DataFrame]:
+    """Patch recent tail bars onto an existing base OHLCV DataFrame.
+
+    Returns None when overlapping dates diverge by > 25% (corporate split/bonus),
+    signaling the caller to perform a full-period re-download.
+    """
+    base = _normalize_daily_index(_sanitize_ohlcv_df(base_df))
+    delta = _normalize_daily_index(_sanitize_ohlcv_df(delta_df))
+    if base.empty or delta.empty:
+        return base if not base.empty else delta
+
+    overlap = base.index.intersection(delta.index)
+    for dt in overlap:
+        try:
+            b_close = float(base.loc[dt, "Close"])
+            d_close = float(delta.loc[dt, "Close"])
+            if b_close > 0 and abs(d_close - b_close) / b_close > 0.25:
+                return None
+        except Exception:
+            continue
+
+    cols = ["Open", "High", "Low", "Close", "Volume"]
+    combined = pd.concat([base[cols], delta[cols]])
+    combined = combined[~combined.index.duplicated(keep="last")].sort_index()
+    if len(combined) > max_rows:
+        combined = combined.iloc[-max_rows:]
+    return _sanitize_ohlcv_df(combined)
+
+
+def _parse_dhan_quote_date(raw_time: Any) -> pd.Timestamp:
+    """Parse Dhan last_trade_time ('07/12/2026 15:59:56') or ISO string into daily Timestamp."""
+    if raw_time:
+        text = str(raw_time).strip()
+        for fmt in ("%d/%m/%Y %H:%M:%S", "%d/%m/%Y", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
+            try:
+                return pd.Timestamp(datetime.strptime(text[:19], fmt).date())
+            except Exception:
+                continue
+    return pd.Timestamp(datetime.now(IST).date())
+
+
+def overlay_dhan_live_quotes(frames: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
+    """Batch-patch latest session candle via DhanHQ /marketfeed/quote (<=50 syms/call).
+
+    Works during market hours and post-close (includes IDX_I indices such as ^NSEI/^NSEBANK).
+    Returns dict of symbols successfully updated with Dhan quote bars.
+    """
+    if not frames:
+        return {}
+    try:
+        from backend.brokers.dhan import dhan_ready, get_dhan_client
+
+        if not dhan_ready():
+            return {}
+        client = get_dhan_client()
+    except Exception:
+        return {}
+
+    resolved: dict[str, tuple[str, str]] = {}
+    for sym in list(frames.keys()):
+        if not sym:
+            continue
+        try:
+            inst = client._resolve(sym)
+            resolved[sym] = (str(inst.exchange_segment), str(inst.security_id))
+        except Exception:
+            continue
+
+    if not resolved:
+        return {}
+
+    updated: dict[str, pd.DataFrame] = {}
+    syms_list = list(resolved.keys())
+
+    for idx_start in range(0, len(syms_list), 50):
+        batch_syms = syms_list[idx_start : idx_start + 50]
+        try:
+            resp = client.get_quote(batch_syms)
+        except Exception:
+            continue
+        if not isinstance(resp, dict):
+            continue
+        data = resp.get("data") if isinstance(resp.get("data"), dict) else resp
+        if not isinstance(data, dict):
+            continue
+
+        for sym in batch_syms:
+            seg, sec_id = resolved[sym]
+            seg_map = data.get(seg)
+            if not isinstance(seg_map, dict):
+                continue
+            q = seg_map.get(sec_id)
+            if q is None and sec_id.isdigit():
+                q = seg_map.get(int(sec_id))  # type: ignore[arg-type]
+            if not isinstance(q, dict):
+                continue
+
+            ohlc = q.get("ohlc") if isinstance(q.get("ohlc"), dict) else {}
+            try:
+                ltp = float(q.get("last_price") or ohlc.get("close") or 0.0)
+            except Exception:
+                ltp = 0.0
+            if ltp <= 0:
+                continue
+
+            base_df = _normalize_daily_index(_sanitize_ohlcv_df(frames[sym]))
+            if base_df.empty:
+                continue
+
+            try:
+                prev_close = float(base_df["Close"].iloc[-1])
+                open_p = float(ohlc.get("open") or ltp)
+                high_p = max(float(ohlc.get("high") or ltp), ltp)
+                low_p = min(float(ohlc.get("low") or ltp), ltp)
+                vol_raw = q.get("volume")
+                vol = float(vol_raw) if vol_raw is not None else float(base_df["Volume"].iloc[-1])
+                # Guard against split/outlier ticks corrupting historical base
+                if prev_close > 0 and abs(ltp - prev_close) / prev_close > 0.25:
+                    continue
+                quote_ts = _parse_dhan_quote_date(q.get("last_trade_time"))
+                patch = pd.DataFrame(
+                    [{"Open": open_p, "High": high_p, "Low": low_p, "Close": ltp, "Volume": vol}],
+                    index=pd.DatetimeIndex([quote_ts]),
+                )
+                merged = _merge_incremental_tail(base_df, patch)
+                if merged is not None and not merged.empty:
+                    updated[sym] = merged
+            except Exception:
+                continue
+
+    return updated
+
+
+def _ensure_hydrated() -> None:
+    """Hydrate lightweight cache metadata (<10ms) from SQLite; decode frames lazily."""
+    global _HYDRATED_DB_PATH, _GLOBAL_LAST_REFRESH
+    try:
+        from backend.db import ensure_db, get_db, get_db_path, get_setting
+
+        cur_path = os.path.abspath(get_db_path())
+    except Exception:
+        return
+
+    if _HYDRATED_DB_PATH == cur_path:
+        return
+
+    with _HYDRATE_LOCK:
+        if _HYDRATED_DB_PATH == cur_path:
+            return
+        try:
+            ensure_db()
+            with get_db() as conn:
+                rows = conn.execute(
+                    """SELECT symbol, period, interval, source, fetched_at, fetched_at_ist, latest_bar, bars
+                       FROM market_ohlcv_cache
+                       ORDER BY updated_at DESC
+                       LIMIT ?""",
+                    (MAX_CACHE_ENTRIES,),
+                ).fetchall()
+            raw_bulk = get_setting(_BULK_SETTINGS_KEY)
+        except Exception:
+            _HYDRATED_DB_PATH = cur_path
+            return
+
+        now_utc = datetime.now(timezone.utc)
+        now_mono = time.monotonic()
+
+        with _CACHE_LOCK:
+            _HISTORY_CACHE.clear()
+            _HISTORY_META.clear()
+            _LAST_BULK_REFRESH.clear()
+            _GLOBAL_LAST_REFRESH = None
+
+            if raw_bulk:
+                try:
+                    parsed = json.loads(raw_bulk)
+                    if isinstance(parsed.get("by_universe"), dict):
+                        _LAST_BULK_REFRESH.update(parsed["by_universe"])
+                    if isinstance(parsed.get("global"), dict):
+                        _GLOBAL_LAST_REFRESH = parsed["global"]
+                except Exception:
+                    pass
+
+            for r in reversed(rows):
+                fetched_iso = r["fetched_at"]
+                age = 0.0
+                if fetched_iso:
+                    try:
+                        dt = datetime.fromisoformat(str(fetched_iso))
+                        if dt.tzinfo is None:
+                            dt = dt.replace(tzinfo=timezone.utc)
+                        age = max(0.0, (now_utc - dt).total_seconds())
+                    except Exception:
+                        age = 0.0
+                mono_ts = now_mono - age
+                key = (r["symbol"], r["period"], r["interval"])
+                latest_bar = r["latest_bar"]
+                _HISTORY_META[key] = {
+                    "source": r["source"],
+                    "fetched_at": fetched_iso,
+                    "fetched_at_ist": r["fetched_at_ist"],
+                    "latest_bar": latest_bar,
+                    "bars": int(r["bars"] or 0),
+                    "mono_ts": mono_ts,
+                    "is_stale_bar": is_bar_date_stale(latest_bar),
+                }
+
+        _HYDRATED_DB_PATH = cur_path
+
+
+def _load_df_from_db(key: tuple) -> Optional[pd.DataFrame]:
+    """Lazily decode a single symbol's cached OHLCV frame from SQLite."""
+    symbol, period, interval = key
+    try:
+        from backend.db import get_db
+
+        with get_db() as conn:
+            row = conn.execute(
+                "SELECT ohlcv_json FROM market_ohlcv_cache WHERE cache_key = ?",
+                (f"{symbol}|{period}|{interval}",),
+            ).fetchone()
+        if not row:
+            return None
+        df = _sanitize_ohlcv_df(_json_to_df(row["ohlcv_json"]))
+        return df if not df.empty else None
+    except Exception:
+        return None
+
+
+def _load_batch_from_db(keys: list[tuple]) -> dict[tuple, pd.DataFrame]:
+    """Decode a batch of SQLite-cached OHLCV frames in a single query."""
+    if not keys:
+        return {}
+    out: dict[tuple, pd.DataFrame] = {}
+    try:
+        from backend.db import get_db
+
+        cache_keys = [f"{s}|{p}|{i}" for (s, p, i) in keys]
+        placeholders = ",".join("?" for _ in cache_keys)
+        with get_db() as conn:
+            rows = conn.execute(
+                f"SELECT symbol, period, interval, ohlcv_json FROM market_ohlcv_cache WHERE cache_key IN ({placeholders})",
+                cache_keys,
+            ).fetchall()
+        for r in rows:
+            try:
+                df = _sanitize_ohlcv_df(_json_to_df(r["ohlcv_json"]))
+                if not df.empty:
+                    out[(r["symbol"], r["period"], r["interval"])] = df
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return out
+
+
+def _extract_latest_bar(df: pd.DataFrame) -> Optional[str]:
+    if df is None or df.empty:
+        return None
+    try:
+        idx_val = df.index[-1]
+        if hasattr(idx_val, "strftime"):
+            # Include time if non-midnight (intraday), else YYYY-MM-DD
+            if getattr(idx_val, "hour", 0) or getattr(idx_val, "minute", 0):
+                return idx_val.strftime("%Y-%m-%d %H:%M")
+            return idx_val.strftime("%Y-%m-%d")
+        return str(idx_val)[:19]
+    except Exception:
+        return None
+
+
+def expected_latest_trading_day() -> date:
+    """Most recent trading day expected to have completed or active candle data."""
+    now_ist = datetime.now(IST)
+    today_d = now_ist.date()
+    if is_trading_day(today_d):
+        if now_ist.time() >= dtime(16, 0):
+            return today_d
+        return previous_trading_day(today_d)
+    return previous_trading_day(today_d)
+
+
+def is_bar_date_stale(latest_bar: Optional[str]) -> bool:
+    """Return True if latest_bar is missing or older than the expected trading day."""
+    if not latest_bar:
+        return True
+    try:
+        bar_date = date.fromisoformat(str(latest_bar)[:10])
+        return bar_date < expected_latest_trading_day()
+    except Exception:
+        return False
+
+
+def _store_cached(
+    key: tuple,
+    ts: float,
+    df: pd.DataFrame,
+    source: str = "yfinance",
+    persist: bool = True,
+) -> Dict[str, Any]:
+    """Insert frame + wall-clock freshness metadata into bounded LRU cache."""
+    now_utc = datetime.now(timezone.utc)
+    now_ist = now_utc.astimezone(IST)
+    latest_bar = _extract_latest_bar(df)
+    meta = {
+        "source": source,
+        "fetched_at": now_utc.isoformat(),
+        "fetched_at_ist": now_ist.strftime("%Y-%m-%d %H:%M:%S IST"),
+        "latest_bar": latest_bar,
+        "bars": int(len(df)),
+        "mono_ts": ts,
+        "is_stale_bar": is_bar_date_stale(latest_bar),
+    }
+    with _CACHE_LOCK:
+        if key in _HISTORY_CACHE:
+            _HISTORY_CACHE.move_to_end(key)
+        _HISTORY_CACHE[key] = (ts, df.copy())
+        _HISTORY_META[key] = meta
+        while len(_HISTORY_CACHE) > MAX_CACHE_ENTRIES:
+            evicted_key, _ = _HISTORY_CACHE.popitem(last=False)
+            _HISTORY_META.pop(evicted_key, None)
+            _STATS["evictions"] += 1
+    if persist:
+        _persist_entry_to_db(key, df, meta)
+    return dict(meta)
+
+
+def _ttl_seconds() -> int:
+    try:
+        return 300 if is_nse_open() else 1800
+    except Exception:
+        return 600
+
+
+def _get_key_lock(key: tuple) -> threading.Lock:
+    with _CACHE_LOCK:
+        if len(_KEY_LOCKS) > MAX_CACHE_ENTRIES * 2:
+            # Prune unheld locks to bound auxiliary lock table size
+            stale = [k for k, lk in _KEY_LOCKS.items() if k != key and not lk.locked()]
+            for k in stale[: len(stale) // 2 + 1]:
+                _KEY_LOCKS.pop(k, None)
+        lock = _KEY_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _KEY_LOCKS[key] = lock
+        return lock
+
+
+def normalize_yf_symbol(ticker: str) -> str:
+    """Normalize plain NSE symbols or prefixed symbols to Yahoo Finance format."""
+    s = (ticker or "").strip().upper()
+    if not s:
+        return s
+    if s.startswith("^") or "." in s:
+        return s
+    if s.startswith("NSE:") or s.startswith("NSE/"):
+        s = s[4:]
+    elif s.startswith("BSE:") or s.startswith("BSE/"):
+        return f"{s[4:]}.BO"
+    return f"{s}.NS"
+
+
+def get_history_meta(
+    ticker: str,
+    period: str = "6mo",
+    interval: str = "1d",
+    ttl_seconds: Optional[int] = None,
+    force_refresh: bool = False,
+) -> tuple[pd.DataFrame, Dict[str, Any]]:
+    """Fetch OHLCV history plus wall-clock freshness & provenance metadata."""
+    _ensure_hydrated()
+    symbol = normalize_yf_symbol(ticker)
+    if not symbol:
+        return pd.DataFrame(), {
+            "symbol": "",
+            "source": "none",
+            "fetched_at": None,
+            "fetched_at_ist": None,
+            "latest_bar": None,
+            "bars": 0,
+            "cache_hit": False,
+            "age_seconds": None,
+            "is_stale_bar": True,
+        }
+
+    ttl = ttl_seconds if ttl_seconds is not None else _ttl_seconds()
+    key = (symbol, period, interval)
+    now = time.monotonic()
+
+    if not force_refresh:
+        # Keep short daily charts (1mo/3mo/6mo) aligned with fresher 1y daily data so
+        # Recommendations (1y) and Charts (6mo) never display stale mismatched prices.
+        if interval == "1d" and period in ("1mo", "3mo", "6mo"):
+            days_map = {"1mo": 31, "3mo": 92, "6mo": 184}
+            key_1y = (symbol, "1y", "1d")
+            df_1y = None
+            meta_1y = None
+            with _CACHE_LOCK:
+                c1y = _HISTORY_CACHE.get(key_1y)
+                m1y = _HISTORY_META.get(key_1y)
+                mcur = _HISTORY_META.get(key)
+                if c1y and (now - c1y[0]) < ttl:
+                    bar_1y = str((m1y or {}).get("latest_bar") or "")
+                    bar_cur = str((mcur or {}).get("latest_bar") or "")
+                    if not mcur or (now - float(mcur.get("mono_ts") or 0)) >= ttl or bar_1y > bar_cur:
+                        df_1y = c1y[1].copy()
+                        meta_1y = dict(m1y or {})
+            if df_1y is not None and not df_1y.empty:
+                cutoff = df_1y.index[-1] - pd.Timedelta(days=days_map[period])
+                sliced = df_1y[df_1y.index >= cutoff]
+                if not sliced.empty:
+                    stored_meta = _store_cached(
+                        key,
+                        float(meta_1y.get("mono_ts") or now),
+                        sliced,
+                        source=str(meta_1y.get("source") or "yfinance"),
+                    )
+                    stored_meta["symbol"] = symbol
+                    stored_meta["cache_hit"] = True
+                    stored_meta["age_seconds"] = round(max(0.0, now - float(stored_meta.get("mono_ts") or now)), 1)
+                    return sliced.copy(), stored_meta
+
+        with _CACHE_LOCK:
+            cached = _HISTORY_CACHE.get(key)
+            if cached and (now - cached[0]) < ttl:
+                _HISTORY_CACHE.move_to_end(key)
+                _STATS["hits"] += 1
+                meta = dict(_HISTORY_META.get(key) or {})
+                meta["symbol"] = symbol
+                meta["cache_hit"] = True
+                meta["age_seconds"] = round(now - cached[0], 1)
+                return cached[1].copy(), meta
+
+            meta_row = _HISTORY_META.get(key)
+            if meta_row and (now - float(meta_row.get("mono_ts") or 0)) < ttl:
+                lazy_df = _load_df_from_db(key)
+                if lazy_df is not None and not lazy_df.empty:
+                    _HISTORY_CACHE[key] = (float(meta_row["mono_ts"]), lazy_df)
+                    _STATS["hits"] += 1
+                    meta = dict(meta_row)
+                    meta["symbol"] = symbol
+                    meta["cache_hit"] = True
+                    meta["age_seconds"] = round(now - float(meta_row["mono_ts"]), 1)
+                    return lazy_df.copy(), meta
+
+        # Short-circuit recently unavailable/delisted tickers (e.g. TATAMOTORS.NS)
+        if _is_unavailable_cooled(symbol, now):
+            return pd.DataFrame(), {
+                "symbol": symbol,
+                "source": "unavailable_cached",
+                "fetched_at": datetime.now(timezone.utc).isoformat(),
+                "fetched_at_ist": datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S IST"),
+                "latest_bar": None,
+                "bars": 0,
+                "cache_hit": True,
+                "age_seconds": None,
+                "is_stale_bar": True,
+            }
+
+    key_lock = _get_key_lock(key)
+    with key_lock:
+        now = time.monotonic()
+        if not force_refresh:
+            with _CACHE_LOCK:
+                cached = _HISTORY_CACHE.get(key)
+                if cached and (now - cached[0]) < ttl:
+                    _HISTORY_CACHE.move_to_end(key)
+                    _STATS["hits"] += 1
+                    meta = dict(_HISTORY_META.get(key) or {})
+                    meta["symbol"] = symbol
+                    meta["cache_hit"] = True
+                    meta["age_seconds"] = round(now - cached[0], 1)
+                    return cached[1].copy(), meta
+        with _CACHE_LOCK:
+            _STATS["misses"] += 1
+
+        # Incremental 5d tail merge when >= 180 daily bars already cached for 6mo/1y
+        base_df = pd.DataFrame()
+        if force_refresh and interval == "1d" and period in ("6mo", "1y"):
+            with _CACHE_LOCK:
+                cached_entry = _HISTORY_CACHE.get(key)
+                if cached_entry:
+                    base_df = cached_entry[1].copy()
+            if base_df.empty:
+                loaded_db = _load_df_from_db(key)
+                if loaded_db is not None:
+                    base_df = loaded_db
+            base_df = _sanitize_ohlcv_df(base_df)
+
+        use_incremental = (
+            force_refresh
+            and interval == "1d"
+            and period in ("6mo", "1y")
+            and len(base_df) >= 180
+        )
+
+        df = pd.DataFrame()
+        source = "yfinance"
+        if use_incremental:
+            # Prefer sub-second Dhan quote patch (live or last-close session) before pulling 5d bars
+            try:
+                patched = overlay_dhan_live_quotes({symbol: base_df})
+                if symbol in patched:
+                    df = patched[symbol]
+                    source = "dhan_quote"
+            except Exception:
+                df = pd.DataFrame()
+
+            if df.empty:
+                delta_df = pd.DataFrame()
+                delta_src = "yfinance"
+                try:
+                    from backend.brokers.dhan import dhan_ready, get_dhan_client
+
+                    if dhan_ready():
+                        delta_df = get_dhan_client().fetch_ohlcv_dataframe(symbol, period="5d", interval=interval)
+                        if delta_df is not None and not delta_df.empty:
+                            delta_src = "dhan"
+                except Exception:
+                    delta_df = pd.DataFrame()
+
+                if delta_df is None or delta_df.empty:
+                    delta_src = "yfinance"
+                    try:
+                        delta_df = yf.Ticker(symbol).history(period="5d", interval=interval)
+                        if delta_df is None:
+                            delta_df = pd.DataFrame()
+                    except Exception:
+                        delta_df = pd.DataFrame()
+
+                delta_df = _sanitize_ohlcv_df(delta_df)
+                if not delta_df.empty:
+                    merged = _merge_incremental_tail(base_df, delta_df)
+                    if merged is not None and not merged.empty:
+                        df = merged
+                        source = f"{delta_src}_incremental"
+                    # If merged is None -> >25% split divergence detected -> fall through to full pull
+
+        if df.empty:
+            # Full period pull (Prefer DhanHQ v2 when configured, else yfinance)
+            try:
+                from backend.brokers.dhan import dhan_ready, get_dhan_client
+
+                if dhan_ready():
+                    df = get_dhan_client().fetch_ohlcv_dataframe(symbol, period=period, interval=interval)
+                    if df is not None and not df.empty:
+                        source = "dhan"
+            except Exception:
+                df = pd.DataFrame()
+
+            if df is None or df.empty:
+                source = "yfinance"
+                try:
+                    df = yf.Ticker(symbol).history(period=period, interval=interval)
+                    if df is None:
+                        df = pd.DataFrame()
+                except Exception:
+                    df = pd.DataFrame()
+
+            # Append today's/latest session candle from Dhan quote if historical daily EOD stops at D-1
+            if df is not None and not df.empty and interval == "1d":
+                try:
+                    patched_full = overlay_dhan_live_quotes({symbol: df})
+                    if symbol in patched_full and not patched_full[symbol].empty:
+                        df = patched_full[symbol]
+                        source = "dhan_quote"
+                except Exception:
+                    pass
+
+        df = _sanitize_ohlcv_df(df)
+        if not df.empty:
+            _clear_unavailable(symbol)
+            stored_meta = _store_cached(key, time.monotonic(), df, source=source)
+            stored_meta["symbol"] = symbol
+            stored_meta["cache_hit"] = False
+            stored_meta["age_seconds"] = 0.0
+            return df, stored_meta
+
+        # Cache negative result briefly (6h) across L1 + fast_store
+        _mark_unavailable(symbol, 21600.0)
+        return df, {
+            "symbol": symbol,
+            "source": "missing",
+            "fetched_at": datetime.now(timezone.utc).isoformat(),
+            "fetched_at_ist": datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S IST"),
+            "latest_bar": None,
+            "bars": 0,
+            "cache_hit": False,
+            "age_seconds": None,
+            "is_stale_bar": True,
+        }
+
+
+def get_history(
+    ticker: str,
+    period: str = "6mo",
+    interval: str = "1d",
+    ttl_seconds: Optional[int] = None,
+    force_refresh: bool = False,
+) -> pd.DataFrame:
+    """Fetch OHLCV history with thread-safe TTL caching (optional force_refresh)."""
+    df, _ = get_history_meta(
+        ticker,
+        period=period,
+        interval=interval,
+        ttl_seconds=ttl_seconds,
+        force_refresh=force_refresh,
+    )
+    return df
+
+
+def peek_history_meta(
+    ticker: str,
+    period: str = "6mo",
+    interval: str = "1d",
+) -> Optional[Dict[str, Any]]:
+    """Read metadata for a cached history entry without decoding frames or network calls."""
+    _ensure_hydrated()
+    symbol = normalize_yf_symbol(ticker)
+    key = (symbol, period, interval)
+    now = time.monotonic()
+    ttl = _ttl_seconds()
+    with _CACHE_LOCK:
+        meta = _HISTORY_META.get(key)
+        cached = _HISTORY_CACHE.get(key)
+        if not meta:
+            return None
+        mono_ts = cached[0] if cached else float(meta.get("mono_ts") or now)
+        age = round(max(0.0, now - mono_ts), 1)
+        out = dict(meta)
+        out["symbol"] = symbol
+        out["age_seconds"] = age
+        out["within_ttl"] = age < ttl
+        out["is_stale_bar"] = is_bar_date_stale(out.get("latest_bar"))
+        return out
+
+
+def prefetch_histories(
+    tickers: Iterable[str],
+    period: str = "6mo",
+    interval: str = "1d",
+    ttl_seconds: Optional[int] = None,
+    max_workers: Optional[int] = None,
+    force_refresh: bool = False,
+) -> dict[str, pd.DataFrame]:
+    """Batch-load SQLite L2/L3 first, then incrementally update tails or download missing tickers."""
+    _ensure_hydrated()
+    ttl = ttl_seconds if ttl_seconds is not None else _ttl_seconds()
+    now = time.monotonic()
+    symbols = [normalize_yf_symbol(t) for t in tickers if t]
+    symbols = list(dict.fromkeys(symbols))
+    results: dict[str, pd.DataFrame] = {}
+    need_db_keys: list[tuple] = []
+    missing: list[str] = []
+
+    with _CACHE_LOCK:
+        for sym in symbols:
+            key = (sym, period, interval)
+            cached = _HISTORY_CACHE.get(key)
+            if not force_refresh and cached and (now - cached[0]) < ttl:
+                _HISTORY_CACHE.move_to_end(key)
+                _STATS["hits"] += 1
+                results[sym] = cached[1].copy()
+            elif not force_refresh and (meta := _HISTORY_META.get(key)) and (now - float(meta.get("mono_ts") or 0)) < ttl:
+                need_db_keys.append(key)
+            elif not force_refresh and _is_unavailable_cooled(sym, now):
+                continue
+            else:
+                _STATS["misses"] += 1
+                missing.append(sym)
+
+    if need_db_keys:
+        db_frames = _load_batch_from_db(need_db_keys)
+        with _CACHE_LOCK:
+            for k in need_db_keys:
+                df = db_frames.get(k)
+                meta = _HISTORY_META.get(k)
+                if df is not None and not df.empty and meta:
+                    _HISTORY_CACHE[k] = (float(meta["mono_ts"]), df)
+                    _STATS["hits"] += 1
+                    results[k[0]] = df.copy()
+                else:
+                    missing.append(k[0])
+
+    if not missing:
+        return results
+
+    # Partition missing symbols when force_refresh=True on daily 6mo/1y:
+    # symbols with >= 180 cached bars only need an incremental 5d tail merge (+ Dhan quote overlay).
+    base_frames: dict[str, pd.DataFrame] = {}
+    if force_refresh and interval == "1d" and period in ("6mo", "1y"):
+        need_base_db: list[tuple] = []
+        with _CACHE_LOCK:
+            for sym in missing:
+                k = (sym, period, interval)
+                cached = _HISTORY_CACHE.get(k)
+                if cached and len(cached[1]) >= 180:
+                    base_frames[sym] = cached[1].copy()
+                else:
+                    meta = _HISTORY_META.get(k)
+                    if meta and int(meta.get("bars") or 0) >= 180:
+                        need_base_db.append(k)
+        if need_base_db:
+            loaded_bases = _load_batch_from_db(need_base_db)
+            for k, bdf in loaded_bases.items():
+                if len(bdf) >= 180:
+                    base_frames[k[0]] = bdf
+
+    incremental_syms = [s for s in missing if s in base_frames]
+    full_syms = [s for s in missing if s not in base_frames]
+
+    dhan_enabled = False
+    try:
+        from backend.brokers.dhan import dhan_ready
+
+        dhan_enabled = bool(dhan_ready())
+    except Exception:
+        dhan_enabled = False
+
+    pending_db: list[tuple[tuple, pd.DataFrame, Dict[str, Any]]] = []
+    ts = time.monotonic()
+
+    # Step 1: Ultra-fast incremental update for cached >=180-bar symbols
+    if incremental_syms:
+        unpatched_inc = list(incremental_syms)
+        if dhan_enabled:
+            patched = overlay_dhan_live_quotes({s: base_frames[s] for s in incremental_syms})
+            for sym, patched_df in patched.items():
+                k = (sym, period, interval)
+                m = _store_cached(k, ts, patched_df, source="dhan_quote", persist=False)
+                pending_db.append((k, patched_df, m))
+                results[sym] = patched_df
+                _clear_unavailable(sym)
+            unpatched_inc = [s for s in incremental_syms if s not in results]
+
+        if unpatched_inc:
+            try:
+                threads_opt: Any = int(max_workers) if max_workers and max_workers > 0 else True
+                delta_dl = yf.download(
+                    tickers=unpatched_inc,
+                    period="5d",
+                    interval=interval,
+                    group_by="ticker",
+                    threads=threads_opt,
+                    progress=False,
+                )
+                if delta_dl is not None and not delta_dl.empty:
+                    if len(unpatched_inc) == 1:
+                        sym = unpatched_inc[0]
+                        sub = _sanitize_ohlcv_df(delta_dl.dropna(how="all"))
+                        if not sub.empty:
+                            merged = _merge_incremental_tail(base_frames[sym], sub)
+                            if merged is None:
+                                full_syms.append(sym)
+                            elif not merged.empty:
+                                k = (sym, period, interval)
+                                m = _store_cached(k, ts, merged, source="yfinance_incremental", persist=False)
+                                pending_db.append((k, merged, m))
+                                results[sym] = merged
+                                _clear_unavailable(sym)
+                    else:
+                        lvl0 = set(delta_dl.columns.get_level_values(0)) if hasattr(delta_dl.columns, "get_level_values") else set()
+                        for sym in unpatched_inc:
+                            if sym in lvl0:
+                                sub = _sanitize_ohlcv_df(delta_dl[sym].dropna(how="all"))
+                                if not sub.empty:
+                                    merged = _merge_incremental_tail(base_frames[sym], sub)
+                                    if merged is None:
+                                        full_syms.append(sym)
+                                    elif not merged.empty:
+                                        k = (sym, period, interval)
+                                        m = _store_cached(k, ts, merged, source="yfinance_incremental", persist=False)
+                                        pending_db.append((k, merged, m))
+                                        results[sym] = merged
+                                        _clear_unavailable(sym)
+            except Exception:
+                pass
+
+    # Step 2: Full-period download for cold symbols or symbols flagged for >25% split divergence
+    if full_syms:
+        if dhan_enabled:
+            workers = min(4, max(1, int(max_workers or 4)))
+            with ThreadPoolExecutor(max_workers=workers) as ex:
+                futs = {
+                    ex.submit(
+                        get_history,
+                        sym,
+                        period=period,
+                        interval=interval,
+                        ttl_seconds=ttl,
+                        force_refresh=True,
+                    ): sym
+                    for sym in full_syms
+                }
+                for fut in as_completed(futs):
+                    sym = futs[fut]
+                    try:
+                        df = fut.result()
+                        if df is not None and not df.empty:
+                            results[sym] = df
+                    except Exception:
+                        pass
+        else:
+            try:
+                threads_opt_full: Any = int(max_workers) if max_workers and max_workers > 0 else True
+                downloaded = yf.download(
+                    tickers=full_syms,
+                    period=period,
+                    interval=interval,
+                    group_by="ticker",
+                    threads=threads_opt_full,
+                    progress=False,
+                )
+                ts_full = time.monotonic()
+                if downloaded is not None and not downloaded.empty:
+                    if len(full_syms) == 1:
+                        sym = full_syms[0]
+                        sub = _sanitize_ohlcv_df(downloaded.dropna(how="all"))
+                        if not sub.empty:
+                            k = (sym, period, interval)
+                            m = _store_cached(k, ts_full, sub, source="yfinance", persist=False)
+                            pending_db.append((k, sub, m))
+                            results[sym] = sub
+                            _clear_unavailable(sym)
+                    else:
+                        lvl0 = set(downloaded.columns.get_level_values(0)) if hasattr(downloaded.columns, "get_level_values") else set()
+                        for sym in full_syms:
+                            if sym in lvl0:
+                                sub = _sanitize_ohlcv_df(downloaded[sym].dropna(how="all"))
+                                if not sub.empty:
+                                    k = (sym, period, interval)
+                                    m = _store_cached(k, ts_full, sub, source="yfinance", persist=False)
+                                    pending_db.append((k, sub, m))
+                                    results[sym] = sub
+                                    _clear_unavailable(sym)
+            except Exception:
+                pass
+
+    # Overlay latest Dhan quotes on newly fetched/merged frames whenever Dhan is configured
+    if dhan_enabled and results and interval == "1d":
+        need_live_overlay = {
+            sym: df
+            for sym, df in results.items()
+            if (_HISTORY_META.get((sym, period, interval), {}).get("source") != "dhan_quote")
+        }
+        if need_live_overlay:
+            patched_live = overlay_dhan_live_quotes(need_live_overlay)
+            ts_live = time.monotonic()
+            for sym, p_df in patched_live.items():
+                k = (sym, period, interval)
+                m = _store_cached(k, ts_live, p_df, source="dhan_quote", persist=False)
+                pending_db.append((k, p_df, m))
+                results[sym] = p_df
+
+    _persist_batch_to_db(pending_db)
+
+    # Fallback individual fetch for any symbols still missing (skipping persisted unavailable ones unless forced)
+    still_missing = [sym for sym in missing if sym not in results]
+    if still_missing:
+        with ThreadPoolExecutor(max_workers=min(8, len(still_missing))) as ex:
+            futs = {
+                ex.submit(
+                    get_history,
+                    sym,
+                    period=period,
+                    interval=interval,
+                    ttl_seconds=ttl,
+                    force_refresh=True,
+                ): sym
+                for sym in still_missing
+            }
+            for fut in as_completed(futs):
+                sym = futs[fut]
+                try:
+                    df = fut.result()
+                    if df is not None and not df.empty:
+                        results[sym] = df
+                    elif sym in base_frames and not base_frames[sym].empty:
+                        # Preserve last known valid historical frame if incremental delta failed transiently
+                        results[sym] = base_frames[sym]
+                except Exception:
+                    pass
+
+    return results
+
+
+def refresh_universe_data(
+    universe: str = "nifty100",
+    period: str = "1y",
+    force_refresh: bool = True,
+    include_indices: bool = True,
+) -> Dict[str, Any]:
+    """Pull fresh OHLCV data for ALL symbols in a universe and return coverage audit."""
+    global _GLOBAL_LAST_REFRESH
+    _ensure_hydrated()
+    from backend.scanner import UNIVERSES
+    from backend.universe_store import resolve_universe_tickers
+
+    tickers = list(resolve_universe_tickers(universe, base_universes=UNIVERSES, default_key="nifty100"))
+    if include_indices:
+        for idx in ("^NSEI", "^NSEBANK"):
+            if idx not in tickers:
+                tickers.append(idx)
+
+    # Clear target period/universe keys if force_refresh so zero stale cache lingers
+    prefetch_histories(tickers, period=period, interval="1d", max_workers=8, force_refresh=force_refresh)
+
+    now_utc = datetime.now(timezone.utc)
+    now_ist = now_utc.astimezone(IST)
+    expected_date = expected_latest_trading_day().isoformat()
+
+    symbol_rows: list[Dict[str, Any]] = []
+    failed_symbols: list[str] = []
+    stale_symbols: list[str] = []
+    sources: Dict[str, int] = {}
+
+    for t in tickers:
+        sym = normalize_yf_symbol(t)
+        meta = peek_history_meta(sym, period=period, interval="1d")
+        if not meta or meta.get("bars", 0) == 0:
+            failed_symbols.append(t)
+            symbol_rows.append(
+                {
+                    "ticker": t,
+                    "symbol": sym,
+                    "status": "missing",
+                    "source": "none",
+                    "fetched_at": None,
+                    "fetched_at_ist": None,
+                    "latest_bar": None,
+                    "age_seconds": None,
+                }
+            )
+            continue
+
+        src = str(meta.get("source") or "yfinance")
+        sources[src] = sources.get(src, 0) + 1
+        stale = bool(meta.get("is_stale_bar"))
+        if stale:
+            stale_symbols.append(t)
+        symbol_rows.append(
+            {
+                "ticker": t,
+                "symbol": sym,
+                "status": "stale" if stale else "fresh",
+                "source": src,
+                "fetched_at": meta.get("fetched_at"),
+                "fetched_at_ist": meta.get("fetched_at_ist"),
+                "latest_bar": meta.get("latest_bar"),
+                "bars": meta.get("bars", 0),
+                "age_seconds": meta.get("age_seconds"),
+            }
+        )
+
+    report = {
+        "universe": universe,
+        "period": period,
+        "force_refresh": force_refresh,
+        "refreshed_at": now_utc.isoformat(),
+        "refreshed_at_ist": now_ist.strftime("%Y-%m-%d %H:%M:%S IST"),
+        "market_open": bool(is_nse_open()),
+        "expected_trading_date": expected_date,
+        "total_symbols": len(tickers),
+        "refreshed_ok": len(tickers) - len(failed_symbols),
+        "failed_count": len(failed_symbols),
+        "failed_symbols": failed_symbols,
+        "stale_count": len(stale_symbols),
+        "stale_symbols": stale_symbols,
+        "sources": sources,
+        "symbols": symbol_rows,
+    }
+    _LAST_BULK_REFRESH[universe] = {
+        k: v for k, v in report.items() if k != "symbols"
+    }
+    _GLOBAL_LAST_REFRESH = dict(_LAST_BULK_REFRESH[universe])
+    _persist_bulk_reports()
+    if force_refresh:
+        try:
+            from backend.fast_store import fast_invalidate
+
+            fast_invalidate("recommend:")
+            fast_invalidate("daily_verdict")
+        except Exception:
+            pass
+    return report
+
+
+def get_data_freshness_report(
+    universe: str = "nifty100",
+    period: str = "1y",
+) -> Dict[str, Any]:
+    """Return full transparency report: timestamps, cache stats, and per-symbol coverage."""
+    _ensure_hydrated()
+    from backend.scanner import UNIVERSES
+    from backend.universe_store import resolve_universe_tickers
+
+    tickers = list(resolve_universe_tickers(universe, base_universes=UNIVERSES, default_key="nifty100"))
+    now_utc = datetime.now(timezone.utc)
+    now_ist = now_utc.astimezone(IST)
+    expected_date = expected_latest_trading_day().isoformat()
+
+    symbol_rows: list[Dict[str, Any]] = []
+    fresh_count = 0
+    stale_count = 0
+    missing_count = 0
+    expired_ttl_count = 0
+    stale_list: list[str] = []
+    missing_list: list[str] = []
+    sources: Dict[str, int] = {}
+    fetched_times: list[str] = []
+    bar_dates: list[str] = []
+
+    for t in tickers:
+        sym = normalize_yf_symbol(t)
+        meta = peek_history_meta(sym, period=period, interval="1d")
+        if not meta or meta.get("bars", 0) == 0:
+            missing_count += 1
+            missing_list.append(t)
+            symbol_rows.append(
+                {
+                    "ticker": t,
+                    "symbol": sym,
+                    "status": "missing",
+                    "source": "none",
+                    "fetched_at": None,
+                    "fetched_at_ist": None,
+                    "latest_bar": None,
+                    "age_seconds": None,
+                    "within_ttl": False,
+                }
+            )
+            continue
+
+        src = str(meta.get("source") or "yfinance")
+        sources[src] = sources.get(src, 0) + 1
+        if meta.get("fetched_at"):
+            fetched_times.append(str(meta["fetched_at"]))
+        if meta.get("latest_bar"):
+            bar_dates.append(str(meta["latest_bar"])[:10])
+
+        within_ttl = bool(meta.get("within_ttl", True))
+        if not within_ttl:
+            expired_ttl_count += 1
+        bar_stale = bool(meta.get("is_stale_bar"))
+        if bar_stale:
+            stale_count += 1
+            stale_list.append(t)
+            status = "stale"
+        elif not within_ttl:
+            stale_count += 1
+            stale_list.append(t)
+            status = "ttl_expired"
+        else:
+            fresh_count += 1
+            status = "fresh"
+
+        symbol_rows.append(
+            {
+                "ticker": t,
+                "symbol": sym,
+                "status": status,
+                "source": src,
+                "fetched_at": meta.get("fetched_at"),
+                "fetched_at_ist": meta.get("fetched_at_ist"),
+                "latest_bar": meta.get("latest_bar"),
+                "bars": meta.get("bars", 0),
+                "age_seconds": meta.get("age_seconds"),
+                "within_ttl": within_ttl,
+            }
+        )
+
+    all_fetched = [
+        str(m.get("fetched_at"))
+        for m in _HISTORY_META.values()
+        if m.get("fetched_at")
+    ]
+    return {
+        "server_time_utc": now_utc.isoformat(),
+        "server_time_ist": now_ist.strftime("%Y-%m-%d %H:%M:%S IST"),
+        "market_open": bool(is_nse_open()),
+        "ttl_seconds": _ttl_seconds(),
+        "expected_trading_date": expected_date,
+        "cache_stats": {
+            **cache_stats(),
+            "oldest_fetched_at": min(all_fetched) if all_fetched else None,
+            "newest_fetched_at": max(all_fetched) if all_fetched else None,
+        },
+        "last_bulk_refresh": _LAST_BULK_REFRESH.get(universe) or _GLOBAL_LAST_REFRESH,
+        "universe_coverage": {
+            "universe": universe,
+            "period": period,
+            "total_symbols": len(tickers),
+            "cached_symbols": len(tickers) - missing_count,
+            "fresh_symbols": fresh_count,
+            "stale_symbols": stale_count,
+            "expired_ttl_symbols": expired_ttl_count,
+            "missing_symbols": missing_count,
+            "oldest_fetched_at": min(fetched_times) if fetched_times else None,
+            "newest_fetched_at": max(fetched_times) if fetched_times else None,
+            "oldest_bar_date": min(bar_dates) if bar_dates else None,
+            "newest_bar_date": max(bar_dates) if bar_dates else None,
+            "sources": sources,
+            "stale_list": stale_list[:30],
+            "missing_list": missing_list[:30],
+            "symbols": symbol_rows,
+        },
+    }
+
+
+def get_latest_price(ticker: str, force_refresh: bool = False) -> float:
+    """Return latest close/market price from cache or 5d bar fetch."""
+    df = get_history(ticker, period="5d", interval="1d", force_refresh=force_refresh)
+    if df.empty:
+        return 0.0
+    try:
+        val = float(df["Close"].iloc[-1])
+        return val if math.isfinite(val) and val > 0 else 0.0
+    except Exception:
+        return 0.0
+
+
+def cache_stats() -> dict[str, Any]:
+    """Return bounded cache occupancy, hit/miss counters, and fast-store backend info."""
+    fast_info: dict[str, Any] = {}
+    try:
+        from backend.fast_store import fast_backend_info
+
+        fast_info = fast_backend_info()
+    except Exception:
+        pass
+    with _CACHE_LOCK:
+        total = _STATS["hits"] + _STATS["misses"]
+        return {
+            "entries": len(_HISTORY_CACHE),
+            "meta_entries": len(_HISTORY_META),
+            "max_entries": MAX_CACHE_ENTRIES,
+            "hits": _STATS["hits"],
+            "misses": _STATS["misses"],
+            "evictions": _STATS["evictions"],
+            "hit_rate_pct": round(_STATS["hits"] / total * 100, 1) if total else 0.0,
+            "fast_store": fast_info,
+        }
+
+
+def clear_cache(clear_db: bool = False) -> None:
+    """Clear all cached OHLCV frames and metadata (plus DB rows if clear_db=True)."""
+    global _GLOBAL_LAST_REFRESH, _HYDRATED_DB_PATH
+    with _CACHE_LOCK:
+        _HISTORY_CACHE.clear()
+        _HISTORY_META.clear()
+        _LAST_BULK_REFRESH.clear()
+        _UNAVAILABLE_COOLDOWN.clear()
+        _GLOBAL_LAST_REFRESH = None
+        _HYDRATED_DB_PATH = None
+        _STATS["hits"] = 0
+        _STATS["misses"] = 0
+        _STATS["evictions"] = 0
+    try:
+        from backend.fast_store import fast_invalidate
+
+        fast_invalidate("")
+    except Exception:
+        pass
+    if clear_db:
+        try:
+            from backend.db import ensure_db, get_db
+
+            ensure_db()
+            with get_db() as conn:
+                conn.execute("DELETE FROM market_ohlcv_cache")
+                conn.execute("DELETE FROM settings WHERE key = ?", (_BULK_SETTINGS_KEY,))
+        except Exception:
+            pass
+
+
+def _live_cache_worker() -> None:
+    """Keep active universe OHLCV data + computed analytics pre-warmed for <10ms UI loads."""
+    # Give uvicorn a few seconds after startup before doing background pulls
+    if _LIVE_STOP.wait(timeout=5):
+        return
+
+    while not _LIVE_STOP.is_set():
+        try:
+            from backend.auto_scanner import get_auto_scan_config
+
+            cfg = get_auto_scan_config()
+            active_universe = cfg.get("universe") or "nifty100"
+            cov = get_data_freshness_report(universe=active_universe, period="1y").get("universe_coverage", {})
+            now_mono = time.monotonic()
+            missing_list = [
+                s["ticker"]
+                for s in (cov.get("symbols") or [])
+                if s.get("status") in ("missing", "ttl_expired")
+                and not _is_unavailable_cooled(normalize_yf_symbol(s.get("ticker", "")), now_mono)
+            ]
+            dhan_active = False
+            try:
+                from backend.brokers.dhan import dhan_ready
+
+                dhan_active = bool(dhan_ready())
+            except Exception:
+                dhan_active = False
+
+            stale_count = int(cov.get("stale_symbols") or 0)
+            if is_nse_open() or (dhan_active and stale_count > 0):
+                refresh_universe_data(
+                    universe=active_universe,
+                    period="1y",
+                    force_refresh=True,
+                    include_indices=True,
+                )
+            elif missing_list:
+                fetched = prefetch_histories(missing_list, period="1y", interval="1d", max_workers=6, force_refresh=False)
+                for t in missing_list:
+                    sym = normalize_yf_symbol(t)
+                    if sym not in fetched:
+                        _mark_unavailable(sym, 21600.0)
+                get_history("^NSEI", period="5d")
+                get_history("^NSEBANK", period="5d")
+            else:
+                nifty_m = peek_history_meta("^NSEI", period="5d")
+                bank_m = peek_history_meta("^NSEBANK", period="5d")
+                force_idx = bool(
+                    dhan_active
+                    and (
+                        not nifty_m
+                        or nifty_m.get("is_stale_bar")
+                        or not bank_m
+                        or bank_m.get("is_stale_bar")
+                    )
+                )
+                get_history("^NSEI", period="5d", force_refresh=force_idx)
+                get_history("^NSEBANK", period="5d", force_refresh=force_idx)
+
+            # Pre-warm fast computed store so Today / Recommendations / Verdict load in <10ms
+            if not _LIVE_STOP.is_set():
+                try:
+                    from backend.fast_store import fast_invalidate
+                    from backend.recommender import recommend
+                    from backend.daily_verdict import compute_daily_verdict
+
+                    if is_nse_open() or (dhan_active and stale_count > 0):
+                        fast_invalidate("recommend:")
+                        fast_invalidate("daily_verdict")
+                    recommend(active_universe, 2, force_refresh=False)
+                    if active_universe != "nifty50":
+                        recommend("nifty50", 2, force_refresh=False)
+                    compute_daily_verdict()
+                except Exception:
+                    pass
+
+            # Run ₹0-AI strategy forward-test cycle automatically during live sessions when enabled
+            if not _LIVE_STOP.is_set() and is_nse_open():
+                try:
+                    from backend.forward_tester import get_forward_test_config, run_forward_test_cycle
+
+                    if get_forward_test_config().get("enabled"):
+                        run_forward_test_cycle(force_refresh=False)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+        wait_sec = 60 if is_nse_open() else 900
+        _LIVE_WAKE.clear()
+        waited = 0
+        while waited < wait_sec and not _LIVE_STOP.is_set() and not _LIVE_WAKE.is_set():
+            step = min(5, wait_sec - waited)
+            if _LIVE_STOP.wait(timeout=step):
+                break
+            waited += step
+
+
+def start_live_cache_refresher() -> None:
+    """Start non-blocking background live-cache refresher (skipped under pytest)."""
+    global _LIVE_THREAD
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return
+    with _LIVE_LOCK:
+        if _LIVE_THREAD and _LIVE_THREAD.is_alive():
+            return
+        _LIVE_STOP.clear()
+        _LIVE_WAKE.clear()
+        _LIVE_THREAD = threading.Thread(
+            target=_live_cache_worker,
+            name="aquapro-live-cache",
+            daemon=True,
+        )
+        _LIVE_THREAD.start()
+
+
+def stop_live_cache_refresher() -> None:
+    """Signal background live-cache worker to exit cleanly."""
+    with _LIVE_LOCK:
+        _LIVE_STOP.set()
+        _LIVE_WAKE.set()

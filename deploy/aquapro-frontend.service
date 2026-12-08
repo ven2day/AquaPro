@@ -1,0 +1,39 @@
+# AquaPro Frontend (Next.js production server, loopback-only behind Nginx)
+# Install to: /etc/systemd/system/aquapro-frontend.service
+
+[Unit]
+Description=AquaPro Frontend (Next.js)
+After=network-online.target aquapro-backend.service
+Wants=aquapro-backend.service
+
+[Service]
+Type=simple
+User=aquapro
+Group=aquapro
+WorkingDirectory=/opt/aquapro/frontend
+Environment=NODE_ENV=production
+Environment=PORT=3000
+Environment=HOSTNAME=127.0.0.1
+ExecStart=/usr/bin/npm run start -- --hostname 127.0.0.1 --port 3000
+Restart=always
+RestartSec=5
+TimeoutStopSec=20
+
+# --- Security Hardening ---
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/aquapro/frontend/.next
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictRealtime=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

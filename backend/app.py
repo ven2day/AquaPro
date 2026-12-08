@@ -1,0 +1,200 @@
+"""FastAPI application for the Indian Market Trading Agent."""
+
+import logging
+import os
+import re
+import sys
+import time
+import uuid
+
+# Add project root to path
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from dotenv import load_dotenv
+load_dotenv(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env"), override=True)
+
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from contextlib import asynccontextmanager
+from backend.db import ensure_db, get_db
+from backend.auth import AuthMiddleware, allowed_origins
+from backend.routers import market_data, analysis, watchlist, backtest, strategies, scanner, performance, recommender, settings as settings_router, news as news_router, simulation as simulation_router, insights as insights_router, fii_dii as fii_dii_router, calendar as calendar_router, concentration as concentration_router, daily_verdict as daily_verdict_router, signal_performance as signal_performance_router, verdict_calibration as verdict_calibration_router, regime as regime_router, confidence_calibration as confidence_calibration_router, shadow_trades as shadow_trades_router, memory as memory_router, auth as auth_router, kite as kite_router, equity_portfolio as equity_portfolio_router, positions as positions_router, telegram as telegram_router, aquapro as aquapro_router, dhan as dhan_router, auto_scanner as auto_scanner_router
+from backend.auto_scanner import start_auto_scanner_loop, stop_auto_scanner_loop
+from backend.market_cache import start_live_cache_refresher, stop_live_cache_refresher
+from backend.settings_manager import load_api_keys_into_env, apply_llm_config_to_default
+from tradingagents.utils.ticker import InvalidTickerError
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    ensure_db()
+    # Load API keys from DB (UI takes priority over .env)
+    load_api_keys_into_env()
+    # Apply saved LLM config to DEFAULT_CONFIG
+    apply_llm_config_to_default()
+    start_live_cache_refresher()
+    start_auto_scanner_loop()
+    try:
+        yield
+    finally:
+        stop_auto_scanner_loop()
+        stop_live_cache_refresher()
+
+
+app = FastAPI(
+    title="AquaPro Trading Suite",
+    description="Unified Multi-Agent AI Trading, 20+ Technicals, 8-Layer Protection & Trading Floor for NSE/BSE",
+    version="1.0.0",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=allowed_origins(),
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization", "X-CSRF-Token"],
+)
+
+# This middleware covers every /api HTTP route and every /api WebSocket route.
+# WebSocket failures are sent as a close frame before endpoint code can accept
+# the connection, so analysis/backtest/scanner streams cannot bypass auth.
+app.add_middleware(AuthMiddleware)
+
+_logger = logging.getLogger("aquapro.api")
+_SAFE_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+_SECURITY_HEADERS: tuple[tuple[bytes, bytes], ...] = (
+    (b"x-content-type-options", b"nosniff"),
+    (b"x-frame-options", b"SAMEORIGIN"),
+    (b"referrer-policy", b"strict-origin-when-cross-origin"),
+    (b"permissions-policy", b"camera=(), microphone=(), geolocation=()"),
+)
+
+
+class ObservabilityAndSecurityHeadersMiddleware:
+    """Attach X-Request-ID, X-Process-Time-Ms, and OWASP security headers to HTTP responses."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        req_id = None
+        for k, v in scope.get("headers") or ():
+            if k.lower() == b"x-request-id":
+                candidate = v.decode("latin1").strip()
+                if _SAFE_REQUEST_ID_RE.match(candidate):
+                    req_id = candidate
+                break
+        if not req_id:
+            req_id = uuid.uuid4().hex[:12]
+
+        start = time.perf_counter()
+
+        async def send_with_headers(message):
+            if message["type"] == "http.response.start":
+                elapsed_ms = (time.perf_counter() - start) * 1000.0
+                headers = list(message.get("headers") or [])
+                existing_keys = {k.lower() for k, _ in headers}
+                if b"x-request-id" not in existing_keys:
+                    headers.append((b"x-request-id", req_id.encode("ascii")))
+                headers.append((b"x-process-time-ms", f"{elapsed_ms:.2f}".encode("ascii")))
+                for hk, hv in _SECURITY_HEADERS:
+                    if hk not in existing_keys:
+                        headers.append((hk, hv))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
+
+
+app.add_middleware(ObservabilityAndSecurityHeadersMiddleware)
+
+
+@app.exception_handler(InvalidTickerError)
+async def invalid_ticker(request: Request, exc: InvalidTickerError):
+    # normalize_ticker is the single gate for user-supplied symbols; a bad one
+    # is the caller's mistake, not a server error.
+    return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception(request: Request, exc: Exception):
+    req_id = request.headers.get("x-request-id", "-")
+    _logger.exception("Unhandled API error path=%s request_id=%s", request.url.path, req_id)
+    return JSONResponse(status_code=500, content={"detail": "Internal server error"})
+
+
+app.include_router(auth_router.router)
+app.include_router(market_data.router)
+app.include_router(analysis.router)
+app.include_router(watchlist.router)
+app.include_router(backtest.router)
+app.include_router(strategies.router)
+app.include_router(scanner.router)
+app.include_router(performance.router)
+app.include_router(recommender.router)
+app.include_router(settings_router.router)
+app.include_router(news_router.router)
+app.include_router(simulation_router.router)
+app.include_router(insights_router.router)
+app.include_router(fii_dii_router.router)
+app.include_router(calendar_router.router)
+app.include_router(concentration_router.router)
+app.include_router(daily_verdict_router.router)
+app.include_router(signal_performance_router.router)
+app.include_router(verdict_calibration_router.router)
+app.include_router(regime_router.router)
+app.include_router(confidence_calibration_router.router)
+app.include_router(shadow_trades_router.router)
+app.include_router(memory_router.router)
+app.include_router(kite_router.router)
+app.include_router(equity_portfolio_router.router)
+app.include_router(positions_router.router)
+app.include_router(telegram_router.router)
+app.include_router(aquapro_router.router)
+app.include_router(dhan_router.router)
+app.include_router(auto_scanner_router.router)
+
+
+@app.get("/api/health")
+def health(deep: bool = False):
+    payload: dict = {"status": "ok", "service": "aquapro"}
+    if not deep:
+        return payload
+
+    from backend.market_cache import cache_stats
+    from backend.brokers.dhan import dhan_ready
+
+    db_status: dict = {"ok": False}
+    try:
+        with get_db() as conn:
+            conn.execute("SELECT 1").fetchone()
+            mode_row = conn.execute("PRAGMA journal_mode").fetchone()
+            db_status = {"ok": True, "journal_mode": mode_row[0] if mode_row else "unknown"}
+    except Exception:
+        db_status = {"ok": False}
+
+    payload["status"] = "ok" if db_status["ok"] else "degraded"
+    payload["database"] = db_status
+    payload["cache"] = cache_stats()
+    payload["dhan_configured"] = bool(dhan_ready())
+    return payload
+
+
+@app.get("/api/config")
+def get_config():
+    from tradingagents.default_config import DEFAULT_CONFIG
+    safe_keys = [
+        "llm_provider", "deep_think_llm", "quick_think_llm",
+        "market", "default_exchange", "trading_style",
+        "max_debate_rounds", "max_risk_discuss_rounds",
+        "dry_run", "order_execution_enabled",
+        "max_position_value", "max_loss_per_trade", "max_daily_loss",
+        "max_open_positions",
+    ]
+    return {k: DEFAULT_CONFIG.get(k) for k in safe_keys}

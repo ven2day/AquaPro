@@ -1,0 +1,307 @@
+"""Persistent custom stock universes (CSV / symbol lists) merged with built-in NSE/BSE universes."""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+import re
+from typing import Any
+
+from backend.db import ensure_db, get_db
+
+BUILTIN_LABELS: dict[str, str] = {
+    "nifty50": "NIFTY 50",
+    "nifty100": "NIFTY 100",
+}
+_RESERVED_BUILTIN_SLUGS = {"nifty50", "nifty100", "bse250"}
+
+_SYMBOL_RE = re.compile(r"^[A-Z0-9&_-]{1,20}$")
+_SKIP_HEADER_WORDS = {
+    "SYMBOL",
+    "TICKER",
+    "TRADINGSYMBOL",
+    "TRADING_SYMBOL",
+    "NSE",
+    "NSE_SYMBOL",
+    "STOCK",
+    "COMPANY",
+    "COMPANY NAME",
+    "NAME",
+    "SERIES",
+    "ISIN",
+    "INDEX",
+}
+_PREFERRED_HEADERS = ("symbol", "ticker", "tradingsymbol", "trading_symbol", "nse_symbol", "stock")
+
+
+def _slugify(name: str) -> str:
+    raw = re.sub(r"[^a-z0-9_-]+", "_", (name or "").strip().lower()).strip("_")
+    if not raw:
+        raw = "custom_watchlist"
+    if raw in _RESERVED_BUILTIN_SLUGS:
+        raw = f"custom_{raw}"
+    return raw[:48]
+
+
+def _clean_symbol_token(raw: str) -> str | None:
+    s = (raw or "").strip().upper()
+    if not s or s in _SKIP_HEADER_WORDS:
+        return None
+    if s.startswith("NSE:") or s.startswith("NSE/"):
+        s = s[4:]
+    elif s.startswith("BSE:") or s.startswith("BSE/"):
+        s = s[4:]
+    if s.endswith(".NS") or s.endswith(".BO"):
+        s = s[:-3]
+    s = s.strip()
+    if not s or s in _SKIP_HEADER_WORDS:
+        return None
+    if not _SYMBOL_RE.match(s):
+        return None
+    return s
+
+
+def parse_csv_symbols(csv_text: str, max_symbols: int = 500) -> list[str]:
+    """Parse NSE/BSE ticker symbols from CSV content or plain newline/comma lists.
+
+    Supports Screener.in, NSE India, TradingView, Kite/Dhan exports, or simple
+    newline/comma separated ticker files.
+    """
+    text = (csv_text or "").replace("\ufeff", "").strip()
+    if not text:
+        return []
+
+    symbols: list[str] = []
+    seen: set[str] = set()
+
+    def _add(tok: str) -> None:
+        cleaned = _clean_symbol_token(tok)
+        if cleaned and cleaned not in seen and len(symbols) < max_symbols:
+            seen.add(cleaned)
+            symbols.append(cleaned)
+
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    if not lines:
+        return []
+
+    sample = "\n".join(lines[:5])
+    # Try DictReader when a structured header row exists
+    if "," in sample or "\t" in sample:
+        delimiter = "\t" if ("\t" in lines[0] and "," not in lines[0]) else ","
+        rows = list(csv.reader(io.StringIO(text), delimiter=delimiter))
+        if rows:
+            headers = [h.strip().lower().replace(" ", "_") for h in rows[0]]
+            col_idx = None
+            for pref in _PREFERRED_HEADERS:
+                if pref in headers:
+                    col_idx = headers.index(pref)
+                    break
+            if col_idx is not None and len(rows) > 1:
+                for row in rows[1:]:
+                    if col_idx < len(row):
+                        _add(row[col_idx])
+                if symbols:
+                    return symbols
+
+            # No named Symbol header: scan cells (prefer first valid ticker per row or all comma tokens)
+            for row in rows:
+                for cell in row:
+                    _add(cell)
+            if symbols:
+                return symbols
+
+    # Plain whitespace/newline/semicolon/comma separated
+    for token in re.split(r"[\s,;]+", text):
+        _add(token)
+    return symbols
+
+
+def list_custom_universes() -> list[dict[str, Any]]:
+    ensure_db()
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT slug, label, symbols_json, symbol_count, created_at, updated_at FROM custom_universes ORDER BY updated_at DESC, slug ASC"
+        ).fetchall()
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        try:
+            syms = json.loads(r["symbols_json"])
+        except Exception:
+            syms = []
+        out.append(
+            {
+                "slug": r["slug"],
+                "label": r["label"],
+                "symbols": syms,
+                "count": len(syms),
+                "sample": syms[:5],
+                "is_custom": True,
+                "created_at": r["created_at"],
+                "updated_at": r["updated_at"],
+            }
+        )
+    return out
+
+
+def validate_csv_symbols(csv_text: str) -> dict[str, Any]:
+    """Parse CSV symbols and verify each against DhanHQ instrument master."""
+    parsed = parse_csv_symbols(csv_text)
+    if not parsed:
+        return {"symbols": [], "count": 0, "valid_count": 0, "invalid": [], "items": []}
+
+    items: list[dict[str, Any]] = []
+    invalid: list[str] = []
+    valid_count = 0
+    try:
+        from backend.brokers.dhan_instruments import resolve_instrument
+    except Exception:
+        resolve_instrument = None  # type: ignore[assignment]
+
+    for sym in parsed:
+        inst = None
+        if resolve_instrument is not None:
+            try:
+                inst = resolve_instrument(sym)
+            except Exception:
+                inst = None
+        matched = inst is not None
+        if matched:
+            valid_count += 1
+        else:
+            invalid.append(sym)
+        items.append(
+            {
+                "symbol": sym,
+                "valid": matched,
+                "dhan_symbol": getattr(inst, "symbol", sym) if inst else None,
+                "name": getattr(inst, "display_name", None) if inst else None,
+            }
+        )
+
+    return {
+        "symbols": parsed,
+        "count": len(parsed),
+        "valid_count": valid_count,
+        "invalid": invalid,
+        "items": items,
+    }
+
+
+def save_custom_universe(
+    name: str,
+    csv_text: str | None = None,
+    symbols: list[str] | None = None,
+    slug: str | None = None,
+) -> dict[str, Any]:
+    ensure_db()
+    clean_label = (name or "").strip() or "My CSV Universe"
+    target_slug = _slugify(slug) if slug and slug.strip() else _slugify(clean_label)
+
+    parsed: list[str] = []
+    if symbols:
+        parsed = parse_csv_symbols(",".join(symbols))
+    elif csv_text:
+        parsed = parse_csv_symbols(csv_text)
+
+    if not parsed:
+        raise ValueError("No valid NSE/BSE ticker symbols found in CSV. Include a 'Symbol' column or comma/newline tickers like RELIANCE, TCS.")
+
+    with get_db() as conn:
+        conn.execute(
+            """INSERT INTO custom_universes (slug, label, symbols_json, symbol_count, updated_at)
+               VALUES (?, ?, ?, ?, datetime('now'))
+               ON CONFLICT(slug) DO UPDATE SET
+                   label = excluded.label,
+                   symbols_json = excluded.symbols_json,
+                   symbol_count = excluded.symbol_count,
+                   updated_at = datetime('now')""",
+            (target_slug, clean_label, json.dumps(parsed), len(parsed)),
+        )
+
+    try:
+        from backend.fast_store import fast_invalidate
+
+        fast_invalidate(f"recommend:{target_slug}")
+    except Exception:
+        pass
+    return {
+        "ok": True,
+        "slug": target_slug,
+        "label": clean_label,
+        "count": len(parsed),
+        "sample": parsed[:5],
+        "symbols": parsed,
+        "is_custom": True,
+    }
+
+
+def delete_custom_universe(slug: str) -> dict[str, Any]:
+    ensure_db()
+    key = (slug or "").strip().lower()
+    if key in _RESERVED_BUILTIN_SLUGS:
+        raise ValueError("Built-in universes cannot be deleted")
+    with get_db() as conn:
+        cur = conn.execute("DELETE FROM custom_universes WHERE slug = ?", (key,))
+        if cur.rowcount == 0:
+            return {"ok": False, "error": "Custom universe not found"}
+    try:
+        from backend.fast_store import fast_invalidate
+
+        fast_invalidate(f"recommend:{key}")
+    except Exception:
+        pass
+    return {"ok": True, "slug": key}
+
+
+def get_all_universes(base_universes: dict[str, list[str]] | None = None) -> dict[str, list[str]]:
+    if base_universes is None:
+        from backend.scanner import UNIVERSES as _BUILTIN_MAP
+
+        merged = {k: list(v) for k, v in _BUILTIN_MAP.items()}
+    else:
+        merged = {k: list(v) for k, v in base_universes.items()}
+
+    for item in list_custom_universes():
+        if item["symbols"]:
+            merged[item["slug"]] = list(item["symbols"])
+    return merged
+
+
+def resolve_universe_tickers(
+    universe: str,
+    base_universes: dict[str, list[str]] | None = None,
+    default_key: str = "nifty100",
+) -> list[str]:
+    merged = get_all_universes(base_universes=base_universes)
+    key = (universe or default_key).strip().lower()
+    if key in merged:
+        return merged[key]
+    return merged.get(default_key, merged.get("nifty50", []))
+
+
+def list_universe_metadata(base_universes: dict[str, list[str]] | None = None) -> dict[str, Any]:
+    merged = get_all_universes(base_universes=base_universes)
+    custom_map = {c["slug"]: c for c in list_custom_universes()}
+
+    legacy_dict: dict[str, Any] = {}
+    items: list[dict[str, Any]] = []
+    for slug, stocks in merged.items():
+        if slug == "bse250":
+            continue
+        c = custom_map.get(slug)
+        label = c["label"] if c else BUILTIN_LABELS.get(slug, slug.upper())
+        entry: dict[str, Any] = {
+            "slug": slug,
+            "label": label,
+            "count": len(stocks),
+            "sample": stocks[:5],
+            "is_custom": bool(c),
+            "updated_at": c.get("updated_at") if c else None,
+        }
+        if c:
+            entry["symbols"] = list(stocks)
+        legacy_dict[slug] = entry
+        items.append(entry)
+
+    return {**legacy_dict, "items": items}

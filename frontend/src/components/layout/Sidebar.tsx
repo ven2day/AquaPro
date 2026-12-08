@@ -1,0 +1,435 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
+import { ThemeToggle } from "@/components/theme/ThemeToggle";
+import { Button } from "@/components/ui/button";
+import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { logout, getAIOpsSummary } from "@/lib/api";
+import { toast } from "sonner";
+import {
+  Home,
+  Sparkles,
+  Radar,
+  Target,
+  Search,
+  CandlestickChart,
+  Award,
+  FlaskConical,
+  History,
+  Settings,
+  TrendingUp,
+  Newspaper,
+  Brain,
+  PieChart,
+  LogOut,
+  ShieldCheck,
+  Bot,
+  Zap,
+  Menu,
+  ChevronDown,
+  type LucideIcon,
+} from "lucide-react";
+
+type NavItem = {
+  href: string;
+  label: string;
+  icon: LucideIcon;
+  hint?: string;
+};
+
+type NavSection = {
+  heading?: string;
+  items: NavItem[];
+};
+
+type NavMenuGroup = {
+  id: string;
+  label: string;
+  icon: LucideIcon;
+  sections: NavSection[];
+};
+
+const DISCOVER_ITEMS: NavItem[] = [
+  { href: "/recommendations", label: "Top Picks", icon: Sparkles, hint: "AI-free ranked trade ideas" },
+  { href: "/dhan", label: "DhanHQ v2 Hub", icon: Zap, hint: "5 Data APIs & CAS Live Feed" },
+  { href: "/scanner", label: "Market Scan", icon: Radar, hint: "Gap / Volume / Breakout" },
+  { href: "/strategies", label: "Strategies", icon: Target, hint: "S/R & cyclical patterns" },
+  { href: "/news", label: "News Feed", icon: Newspaper, hint: "RSS + sentiment feed" },
+];
+
+const ANALYZE_ITEMS: NavItem[] = [
+  { href: "/technicals", label: "Technicals & Guard", icon: ShieldCheck, hint: "40+ indicators & 8-layer shield" },
+  { href: "/analysis", label: "Deep Analysis", icon: Search, hint: "Google Gemini 10-agent pipeline" },
+  { href: "/equity-portfolio-analysis", label: "Equity Portfolio", icon: PieChart, hint: "Holdings & sector review" },
+  { href: "/charts", label: "Charts", icon: CandlestickChart, hint: "StockSahi candlestick charts" },
+];
+
+const VALIDATE_SECTIONS: NavSection[] = [
+  {
+    heading: "Trade & Backtest",
+    items: [
+      { href: "/trading-floor", label: "Trading Floor", icon: Bot, hint: "4 autonomous personas" },
+      { href: "/simulation", label: "Simulation", icon: FlaskConical, hint: "Paper trade + backtest" },
+      { href: "/performance", label: "Performance", icon: Award, hint: "Strategy win rates" },
+      { href: "/backtest", label: "AI Backtest", icon: FlaskConical, hint: "Gemini on historical dates" },
+      { href: "/history", label: "My Trades", icon: History, hint: "Paper journal & P&L" },
+    ],
+  },
+  {
+    heading: "Calibration & Memory",
+    items: [
+      { href: "/insights", label: "Learning Insights", icon: Brain, hint: "Pattern takeaways" },
+      { href: "/signals", label: "Signal Performance", icon: TrendingUp, hint: "Auto-tune weights" },
+      { href: "/verdict-calibration", label: "Verdict Calibration", icon: Target, hint: "Verdict accuracy" },
+      { href: "/confidence-calibration", label: "Confidence Calibration", icon: Award, hint: "Brier score audit" },
+      { href: "/shadow-trades", label: "Shadow Trades", icon: Search, hint: "Counterfactual skipped picks" },
+      { href: "/memory-admin", label: "Memory Admin", icon: Brain, hint: "BM25 agent memories" },
+    ],
+  },
+];
+
+const TOP_GROUPS: NavMenuGroup[] = [
+  {
+    id: "discover",
+    label: "Discover",
+    icon: Sparkles,
+    sections: [{ items: DISCOVER_ITEMS }],
+  },
+  {
+    id: "analyze",
+    label: "Analyze",
+    icon: ShieldCheck,
+    sections: [{ items: ANALYZE_ITEMS }],
+  },
+  {
+    id: "validate",
+    label: "Validate",
+    icon: Bot,
+    sections: VALIDATE_SECTIONS,
+  },
+];
+
+const ALL_MOBILE_GROUPS: { title?: string; items: NavItem[] }[] = [
+  { items: [{ href: "/", label: "Today · Trader's Desk", icon: Home }] },
+  { title: "DISCOVER", items: DISCOVER_ITEMS },
+  { title: "ANALYZE", items: ANALYZE_ITEMS },
+  { title: "TRADE & BACKTEST", items: VALIDATE_SECTIONS[0].items },
+  { title: "CALIBRATION & MEMORY", items: VALIDATE_SECTIONS[1].items },
+  { items: [{ href: "/settings", label: "Settings", icon: Settings }] },
+];
+
+function isPathActive(pathname: string, href: string) {
+  return href === "/" ? pathname === "/" : pathname === href || pathname.startsWith(`${href}/`);
+}
+
+function BrandMark({ onClick }: { onClick?: () => void }) {
+  return (
+    <Link
+      href="/"
+      onClick={onClick}
+      className="flex items-center gap-2 rounded-lg shrink-0 focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"
+    >
+      <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-primary shadow-xs" aria-hidden="true">
+        <TrendingUp className="h-4 w-4 text-primary-foreground" />
+      </div>
+      <span className="font-semibold text-base tracking-tight leading-none">
+        Aqua<span className="text-primary">Pro</span>
+      </span>
+    </Link>
+  );
+}
+
+type BudgetPill = { remaining_usd: number; limit_usd: number; status: string };
+let cachedAiBudget: BudgetPill | null = null;
+
+export function Sidebar() {
+  const pathname = usePathname();
+  const router = useRouter();
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [openMenu, setOpenMenu] = useState<string | null>(null);
+  const [aiBudget, setAiBudget] = useState<BudgetPill | null>(cachedAiBudget);
+  const navRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadBudget = () => {
+      getAIOpsSummary(5)
+        .then((res) => {
+          if (cancelled) return;
+          const b = (res as { budget?: BudgetPill })?.budget;
+          if (b) {
+            cachedAiBudget = b;
+            setAiBudget(b);
+          }
+        })
+        .catch(() => {});
+    };
+    loadBudget();
+    const id = setInterval(loadBudget, 30_000);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, [pathname]);
+
+  useEffect(() => {
+    const onMouseDown = (e: MouseEvent) => {
+      if (navRef.current && !navRef.current.contains(e.target as Node)) {
+        setOpenMenu(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpenMenu(null);
+    };
+    document.addEventListener("mousedown", onMouseDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onMouseDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, []);
+
+  const signOut = async () => {
+    setMobileOpen(false);
+    setOpenMenu(null);
+    try {
+      await logout();
+      router.replace("/login");
+      router.refresh();
+    } catch {
+      toast.error("Unable to sign out. Please try again.");
+    }
+  };
+
+  return (
+    <>
+      <header className="fixed top-0 inset-x-0 z-50 h-14 bg-sidebar/95 backdrop-blur-md border-b border-sidebar-border">
+        <div
+          ref={navRef}
+          className="h-full max-w-[1440px] mx-auto px-3 sm:px-5 flex items-center justify-between gap-3"
+        >
+          {/* Left: Mobile Drawer Trigger + Brand */}
+          <div className="flex items-center gap-2.5 shrink-0">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              className="lg:hidden"
+              onClick={() => setMobileOpen(true)}
+              aria-label="Open navigation menu"
+              aria-expanded={mobileOpen}
+            >
+              <Menu className="h-5 w-5" aria-hidden="true" />
+            </Button>
+            <BrandMark onClick={() => setOpenMenu(null)} />
+          </div>
+
+          {/* Top Middle: Grouped Navigation (Desktop >= lg) */}
+          <nav
+            aria-label="Primary navigation"
+            className="hidden lg:flex flex-1 items-center justify-center gap-1 min-w-0"
+          >
+            <Link
+              href="/"
+              onClick={() => setOpenMenu(null)}
+              aria-current={pathname === "/" ? "page" : undefined}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium transition-smooth ${
+                pathname === "/"
+                  ? "bg-accent text-accent-foreground border border-primary/25 shadow-xs"
+                  : "text-muted-foreground hover:text-foreground hover:bg-secondary/70"
+              }`}
+            >
+              <Home className={`h-3.5 w-3.5 ${pathname === "/" ? "text-primary" : ""}`} aria-hidden="true" />
+              Today
+            </Link>
+
+            {TOP_GROUPS.map((group) => {
+              const allGroupItems = group.sections.flatMap((s) => s.items);
+              const groupActive = allGroupItems.some((item) => isPathActive(pathname, item.href));
+              const isOpen = openMenu === group.id;
+              const isWide = group.sections.length > 1;
+              const GroupIcon = group.icon;
+
+              return (
+                <div key={group.id} className="relative">
+                  <button
+                    type="button"
+                    aria-expanded={isOpen}
+                    aria-haspopup="true"
+                    onClick={() => setOpenMenu((cur) => (cur === group.id ? null : group.id))}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium transition-smooth ${
+                      groupActive || isOpen
+                        ? "bg-accent text-accent-foreground border border-primary/25 shadow-xs"
+                        : "text-muted-foreground hover:text-foreground hover:bg-secondary/70"
+                    }`}
+                  >
+                    <GroupIcon className={`h-3.5 w-3.5 ${groupActive ? "text-primary" : ""}`} aria-hidden="true" />
+                    {group.label}
+                    <ChevronDown
+                      className={`h-3.5 w-3.5 opacity-70 transition-transform duration-150 ${isOpen ? "rotate-180" : ""}`}
+                      aria-hidden="true"
+                    />
+                  </button>
+
+                  {isOpen && (
+                    <div
+                      className={`absolute left-1/2 -translate-x-1/2 top-full mt-2 rounded-xl border border-border bg-popover p-3 shadow-xl z-50 ${
+                        isWide ? "w-[540px] grid grid-cols-2 gap-3" : "w-[290px]"
+                      }`}
+                    >
+                      {group.sections.map((section, si) => (
+                        <div key={si} className="space-y-1">
+                          {section.heading && (
+                            <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/80 px-2.5 pb-1">
+                              {section.heading}
+                            </p>
+                          )}
+                          {section.items.map((item) => {
+                            const active = isPathActive(pathname, item.href);
+                            return (
+                              <Link
+                                key={item.href}
+                                href={item.href}
+                                onClick={() => setOpenMenu(null)}
+                                aria-current={active ? "page" : undefined}
+                                className={`flex items-start gap-2.5 rounded-lg px-2.5 py-2 text-sm transition-smooth ${
+                                  active
+                                    ? "bg-accent text-accent-foreground font-medium border border-primary/25"
+                                    : "text-foreground/90 hover:bg-secondary/70"
+                                }`}
+                              >
+                                <item.icon
+                                  className={`h-4 w-4 mt-0.5 shrink-0 ${active ? "text-primary" : "text-muted-foreground"}`}
+                                  aria-hidden="true"
+                                />
+                                <div className="min-w-0">
+                                  <div className="leading-snug">{item.label}</div>
+                                  {item.hint && (
+                                    <div className="text-[11px] text-muted-foreground truncate">
+                                      {item.hint}
+                                    </div>
+                                  )}
+                                </div>
+                              </Link>
+                            );
+                          })}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+
+            <Link
+              href="/settings"
+              onClick={() => setOpenMenu(null)}
+              aria-current={isPathActive(pathname, "/settings") ? "page" : undefined}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium transition-smooth ${
+                isPathActive(pathname, "/settings")
+                  ? "bg-accent text-accent-foreground border border-primary/25 shadow-xs"
+                  : "text-muted-foreground hover:text-foreground hover:bg-secondary/70"
+              }`}
+            >
+              <Settings
+                className={`h-3.5 w-3.5 ${isPathActive(pathname, "/settings") ? "text-primary" : ""}`}
+                aria-hidden="true"
+              />
+              Settings
+            </Link>
+          </nav>
+
+          {/* Right: Live AI Budget pill, Theme Toggle & Sign Out */}
+          <div className="flex items-center gap-2 shrink-0">
+            <Link
+              href="/settings#ai-ops"
+              className="hidden xl:inline-flex items-center gap-1.5 rounded-full bg-secondary hover:bg-secondary/80 px-2.5 py-1 text-[10px] font-medium text-secondary-foreground transition-smooth"
+              title="View AI Ops per-call cost & $30 spending limit"
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  aiBudget?.status === "exhausted"
+                    ? "bg-red-500"
+                    : aiBudget?.status === "warning"
+                      ? "bg-amber-500"
+                      : "bg-emerald-500"
+                }`}
+                aria-hidden="true"
+              />
+              {aiBudget
+                ? `AI $${aiBudget.remaining_usd.toFixed(2)}/$${aiBudget.limit_usd.toFixed(0)} · DhanHQ`
+                : "AI Budget · DhanHQ"}
+            </Link>
+            <div className="w-24 sm:w-28">
+              <ThemeToggle />
+            </div>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              onClick={signOut}
+              title="Sign out"
+              aria-label="Sign out"
+              className="hidden sm:inline-flex text-muted-foreground hover:text-foreground"
+            >
+              <LogOut className="h-4 w-4" aria-hidden="true" />
+            </Button>
+          </div>
+        </div>
+      </header>
+
+      {/* Mobile Navigation Drawer (< lg) */}
+      <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
+        <SheetContent side="left" className="w-72 p-0 bg-sidebar text-sidebar-foreground flex flex-col">
+          <SheetHeader className="px-5 py-4 border-b border-sidebar-border text-left">
+            <SheetTitle className="sr-only">AquaPro Navigation</SheetTitle>
+            <BrandMark onClick={() => setMobileOpen(false)} />
+          </SheetHeader>
+          <nav aria-label="Mobile navigation" className="flex-1 p-3 space-y-4 overflow-y-auto custom-scrollbar">
+            {ALL_MOBILE_GROUPS.map((group, gi) => (
+              <div key={gi}>
+                {group.title && (
+                  <p className="text-[10px] font-semibold text-muted-foreground/80 uppercase tracking-wider px-3 mb-1.5">
+                    {group.title}
+                  </p>
+                )}
+                <div className="space-y-0.5">
+                  {group.items.map((item) => {
+                    const active = isPathActive(pathname, item.href);
+                    return (
+                      <Link
+                        key={item.href}
+                        href={item.href}
+                        onClick={() => setMobileOpen(false)}
+                        aria-current={active ? "page" : undefined}
+                        className={`flex items-center gap-3 px-3 py-2 rounded-lg text-sm transition-smooth ${
+                          active
+                            ? "bg-accent text-accent-foreground font-medium border border-primary/25 shadow-xs"
+                            : "text-muted-foreground hover:text-foreground hover:bg-secondary/70"
+                        }`}
+                      >
+                        <item.icon className={`h-4 w-4 shrink-0 ${active ? "text-primary" : ""}`} aria-hidden="true" />
+                        <span>{item.label}</span>
+                      </Link>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </nav>
+          <div className="p-4 border-t border-sidebar-border space-y-3">
+            <button
+              type="button"
+              onClick={signOut}
+              className="flex items-center gap-2 text-xs text-muted-foreground hover:text-foreground transition-colors"
+            >
+              <LogOut className="h-3.5 w-3.5" aria-hidden="true" /> Sign out
+            </button>
+          </div>
+        </SheetContent>
+      </Sheet>
+    </>
+  );
+}

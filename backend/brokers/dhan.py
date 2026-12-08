@@ -1,0 +1,428 @@
+"""DhanHQ v2 REST Client — Candles, Quotes, Read-Only Portfolio, and the 5 New Data APIs.
+
+Implements:
+- Historical Daily (/charts/historical) & Intraday (/charts/intraday) Candles with window chunking
+- Market Feed Quotes (/marketfeed/ltp, /ohlc, /quote)
+- Company Info API (/data/companyinfo)
+- Technical Indicator API (/data/technical — 24 indicators)
+- Market Movers API (/data/marketmovers)
+- News Headlines API (/data/newsheadline — 19 categories + sentiment)
+- Read-only Holdings & Positions (/holdings, /positions)
+
+Enforces per-process token-bucket pacing & concurrency limits from DhanConfig.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from datetime import date, datetime, timedelta
+from typing import Any, Iterable, Optional
+
+import pandas as pd
+import requests
+
+from backend.brokers.dhan_config import DhanConfig, is_dhan_configured, load_dhan_config
+from backend.brokers.dhan_instruments import DhanInstrument, resolve_instrument
+
+ALL_24_DHAN_INDICATORS: list[str] = [
+    "SMA_5", "SMA_10", "SMA_20", "SMA_50", "SMA_100", "SMA_200",
+    "EMA_5", "EMA_10", "EMA_20", "EMA_50", "EMA_100", "EMA_200",
+    "RSI_14", "MACD_HIST", "STOCH", "STOCHRSI_14",
+    "ATR_14", "ADX_14", "UO", "ROC", "WILLR",
+    "PIVOT_CLASSIC", "PIVOT_FIBONACCI", "PIVOT_CAMARILLA",
+]
+
+DHAN_NEWS_CATEGORIES: list[str] = [
+    "ALL", "MARKETS", "COMPANIES", "ECONOMY", "IPO", "EARNINGS",
+    "BANKING", "IT", "AUTO", "PHARMA", "ENERGY", "METALS",
+    "COMMODITIES", "GLOBAL", "FII_DII", "RBI", "REGULATORY",
+    "DIVIDENDS", "CORPORATE_ACTIONS",
+]
+
+
+class DhanApiError(RuntimeError):
+    """Raised when a DhanHQ v2 Data/Portfolio API request fails."""
+
+
+class _RateLimiter:
+    """Thread-safe pacing & concurrency limiter respecting Dhan's 5 req/s ceiling."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._last_ts = 0.0
+        self._sem_limit = 2
+        self._sem = threading.Semaphore(2)
+
+    def acquire(self, max_rps: float, max_concurrent: int):
+        with self._lock:
+            if max_concurrent != self._sem_limit:
+                self._sem_limit = max(1, max_concurrent)
+                self._sem = threading.Semaphore(self._sem_limit)
+        self._sem.acquire()
+        try:
+            min_interval = 1.0 / max(0.5, max_rps)
+            with self._lock:
+                now = time.monotonic()
+                wait = min_interval - (now - self._last_ts)
+                if wait > 0:
+                    time.sleep(wait)
+                self._last_ts = time.monotonic()
+        except Exception:
+            self._sem.release()
+            raise
+
+    def release(self) -> None:
+        self._sem.release()
+
+
+_LIMITER = _RateLimiter()
+
+
+def _period_to_days(period: str) -> int:
+    p = (period or "6mo").strip().lower()
+    mapping = {
+        "1d": 2, "5d": 7, "1mo": 32, "3mo": 95,
+        "6mo": 186, "1y": 366, "2y": 732, "5y": 1825, "max": 1830,
+    }
+    return mapping.get(p, 186)
+
+
+def _interval_to_dhan_minutes(interval: str) -> Optional[int]:
+    i = (interval or "1d").strip().lower()
+    mapping = {"1m": 1, "5m": 5, "15m": 15, "25m": 25, "60m": 60, "1h": 60}
+    return mapping.get(i)
+
+
+class DhanClient:
+    """HTTP client for DhanHQ v2 REST & Data APIs."""
+
+    def __init__(self, cfg: Optional[DhanConfig] = None) -> None:
+        self.cfg = cfg or load_dhan_config()
+        self.session = requests.Session()
+
+    def _headers(self) -> dict[str, str]:
+        return {
+            "access-token": self.cfg.access_token,
+            "client-id": self.cfg.client_id,
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+
+    def _require_auth(self) -> None:
+        if not (self.cfg.client_id and self.cfg.access_token):
+            raise DhanApiError(
+                "DhanHQ v2 credentials are not configured (ATLASPRO_DHAN_CLIENT_ID + ATLASPRO_DHAN_ACCESS_TOKEN)."
+            )
+
+    def request(self, method: str, endpoint: str, payload: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+        self._require_auth()
+        url = f"{self.cfg.api_base_url}{endpoint}"
+        body = dict(payload) if payload is not None else None
+        if body is not None:
+            body.setdefault("dhanClientId", self.cfg.client_id)
+
+        last_err: Optional[Exception] = None
+        for attempt in range(self.cfg.max_attempts):
+            _LIMITER.acquire(self.cfg.max_requests_per_second, self.cfg.max_concurrent_requests)
+            try:
+                resp = self.session.request(
+                    method=method.upper(),
+                    url=url,
+                    json=body,
+                    headers=self._headers(),
+                    timeout=(self.cfg.connect_timeout_seconds, self.cfg.timeout_seconds),
+                )
+            except Exception as exc:
+                last_err = exc
+                if attempt + 1 < self.cfg.max_attempts:
+                    time.sleep(0.4 * (2 ** attempt))
+                    continue
+                raise DhanApiError(f"Dhan request failed ({endpoint}): {exc}") from exc
+            finally:
+                _LIMITER.release()
+
+            try:
+                data = resp.json()
+            except Exception:
+                data = {"raw": resp.text}
+
+            if 200 <= resp.status_code < 300:
+                return data if isinstance(data, dict) else {"data": data}
+
+            if resp.status_code in (429, 500, 502, 503, 504) and attempt + 1 < self.cfg.max_attempts:
+                time.sleep(0.5 * (2 ** attempt))
+                continue
+
+            msg = data.get("errorMessage") or data.get("message") or str(data)
+            raise DhanApiError(f"Dhan API error {resp.status_code} ({endpoint}): {msg}")
+
+        raise DhanApiError(f"Dhan request exhausted retries ({endpoint}): {last_err}")
+
+    def _resolve(self, symbol_or_id: str, exchange_segment: Optional[str] = None) -> DhanInstrument:
+        inst = resolve_instrument(symbol_or_id, exchange_segment=exchange_segment)
+        if not inst:
+            raise DhanApiError(f"Could not resolve symbol '{symbol_or_id}' in Dhan instrument master.")
+        return inst
+
+    # --- Historical & Intraday Candles ---
+
+    def fetch_historical_daily(
+        self,
+        symbol: str,
+        from_date: str,
+        to_date: str,
+        oi: bool = False,
+        exchange_segment: Optional[str] = None,
+    ) -> dict[str, Any]:
+        inst = self._resolve(symbol, exchange_segment=exchange_segment)
+        return self.request(
+            "POST",
+            "/charts/historical",
+            {
+                "securityId": inst.security_id,
+                "exchangeSegment": inst.exchange_segment,
+                "instrument": inst.instrument,
+                "expiryCode": 0,
+                "oi": oi,
+                "fromDate": from_date,
+                "toDate": to_date,
+            },
+        )
+
+    def fetch_intraday_candles(
+        self,
+        symbol: str,
+        from_date: str,
+        to_date: str,
+        interval: int = 15,
+        oi: bool = False,
+        exchange_segment: Optional[str] = None,
+    ) -> dict[str, Any]:
+        inst = self._resolve(symbol, exchange_segment=exchange_segment)
+        return self.request(
+            "POST",
+            "/charts/intraday",
+            {
+                "securityId": inst.security_id,
+                "exchangeSegment": inst.exchange_segment,
+                "instrument": inst.instrument,
+                "interval": str(interval),
+                "oi": oi,
+                "fromDate": from_date,
+                "toDate": to_date,
+            },
+        )
+
+    def fetch_ohlcv_dataframe(
+        self,
+        symbol: str,
+        period: str = "6mo",
+        interval: str = "1d",
+        exchange_segment: Optional[str] = None,
+    ) -> pd.DataFrame:
+        """Fetch OHLCV candles from DhanHQ v2 formatted identically to yfinance DataFrames."""
+        days = _period_to_days(period)
+        end_d = date.today()
+        start_d = end_d - timedelta(days=days)
+        intraday_mins = _interval_to_dhan_minutes(interval)
+
+        frames: list[pd.DataFrame] = []
+        deadline = time.monotonic() + self.cfg.candle_request_deadline_seconds
+
+        if intraday_mins is None:
+            # Daily candles in chunks up to daily_window_days
+            win = self.cfg.daily_window_days
+            cur_start = start_d
+            windows_used = 0
+            while cur_start <= end_d and windows_used < self.cfg.candle_max_windows_per_request:
+                if time.monotonic() > deadline:
+                    break
+                cur_end = min(end_d, cur_start + timedelta(days=win - 1))
+                raw = self.fetch_historical_daily(
+                    symbol,
+                    from_date=cur_start.isoformat(),
+                    to_date=(cur_end + timedelta(days=1)).isoformat(),
+                    exchange_segment=exchange_segment,
+                )
+                df = self._raw_candles_to_df(raw)
+                if not df.empty:
+                    frames.append(df)
+                cur_start = cur_end + timedelta(days=1)
+                windows_used += 1
+        else:
+            # Intraday candles in chunks up to intraday_window_days (90d)
+            max_hist = min(days, self.cfg.intraday_history_days)
+            cur_start = end_d - timedelta(days=max_hist)
+            win = self.cfg.intraday_window_days
+            windows_used = 0
+            while cur_start <= end_d and windows_used < self.cfg.candle_max_windows_per_request:
+                if time.monotonic() > deadline:
+                    break
+                cur_end = min(end_d, cur_start + timedelta(days=win - 1))
+                raw = self.fetch_intraday_candles(
+                    symbol,
+                    from_date=f"{cur_start.isoformat()} 09:00:00",
+                    to_date=f"{cur_end.isoformat()} 15:30:00",
+                    interval=intraday_mins,
+                    exchange_segment=exchange_segment,
+                )
+                df = self._raw_candles_to_df(raw)
+                if not df.empty:
+                    frames.append(df)
+                cur_start = cur_end + timedelta(days=1)
+                windows_used += 1
+
+        if not frames:
+            return pd.DataFrame()
+        merged = pd.concat(frames).sort_index()
+        return merged[~merged.index.duplicated(keep="last")]
+
+    @staticmethod
+    def _raw_candles_to_df(raw: dict[str, Any]) -> pd.DataFrame:
+        ts_list = raw.get("timestamp") or []
+        if not ts_list:
+            return pd.DataFrame()
+        idx = pd.to_datetime(ts_list, unit="s", utc=True).tz_convert("Asia/Kolkata")
+        df = pd.DataFrame(
+            {
+                "Open": raw.get("open", []),
+                "High": raw.get("high", []),
+                "Low": raw.get("low", []),
+                "Close": raw.get("close", []),
+                "Volume": raw.get("volume", [0] * len(ts_list)),
+            },
+            index=idx,
+        )
+        for col in ("Open", "High", "Low", "Close", "Volume"):
+            df[col] = pd.to_numeric(df[col], errors="coerce")
+        return df.dropna(subset=["Close"])
+
+    # --- Market Quotes ---
+
+    def get_ltp(self, symbols: Iterable[str], exchange_segment: Optional[str] = None) -> dict[str, Any]:
+        sec_map: dict[str, list[int]] = {}
+        for sym in symbols:
+            inst = self._resolve(sym, exchange_segment=exchange_segment)
+            sec_map.setdefault(inst.exchange_segment, []).append(int(inst.security_id))
+        return self.request("POST", "/marketfeed/ltp", sec_map)
+
+    def get_quote(self, symbols: Iterable[str], exchange_segment: Optional[str] = None) -> dict[str, Any]:
+        sec_map: dict[str, list[int]] = {}
+        for sym in symbols:
+            inst = self._resolve(sym, exchange_segment=exchange_segment)
+            sec_map.setdefault(inst.exchange_segment, []).append(int(inst.security_id))
+        return self.request("POST", "/marketfeed/quote", sec_map)
+
+    # --- 1. Company Info API ---
+
+    def get_company_info(
+        self,
+        symbol: str,
+        metrics: Optional[list[str]] = None,
+        exchange_segment: Optional[str] = None,
+    ) -> dict[str, Any]:
+        inst = self._resolve(symbol, exchange_segment=exchange_segment)
+        return self.request(
+            "POST",
+            "/data/companyinfo",
+            {
+                "securityId": inst.security_id,
+                "exchangeSegment": inst.exchange_segment,
+                "instrument": "EQUITY",
+                "metrics": metrics or ["CO", "RATIOS", "SHP"],
+            },
+        )
+
+    # --- 2. Technical Indicator API (24 Indicators) ---
+
+    def get_technical_indicators(
+        self,
+        symbol: str,
+        timeframe: str = "D",
+        indicators: Optional[list[str]] = None,
+        exchange_segment: Optional[str] = None,
+    ) -> dict[str, Any]:
+        inst = self._resolve(symbol, exchange_segment=exchange_segment)
+        tf = str(timeframe).upper()
+        if tf not in {"1", "5", "15", "D"}:
+            tf = "D"
+        return self.request(
+            "POST",
+            "/data/technical",
+            {
+                "securityId": inst.security_id,
+                "exchangeSegment": inst.exchange_segment,
+                "instrument": inst.instrument if inst.instrument in {"EQUITY", "INDEX"} else "EQUITY",
+                "timeframe": tf,
+                "indicators": indicators or ALL_24_DHAN_INDICATORS,
+            },
+        )
+
+    # --- 3. Market Movers API ---
+
+    def get_market_movers(
+        self,
+        exchange_segment: str = "NSE_EQ",
+        instrument: str | list[str] = "EQUITY",
+        category: str = "PRICE_GAINERS",
+        expiry: Optional[str] = None,
+        universe: Optional[str] = "NIFTY_50",
+        limit: Optional[int] = 20,
+    ) -> dict[str, Any]:
+        inst_list = [instrument] if isinstance(instrument, str) else list(instrument)
+        payload: dict[str, Any] = {
+            "exchangeSegment": exchange_segment,
+            "instrument": inst_list,
+            "category": category,
+        }
+        if expiry:
+            payload["expiry"] = expiry
+        if universe and exchange_segment in ("NSE_EQ", "BSE_EQ"):
+            payload["universe"] = universe
+        if limit is not None:
+            payload["limit"] = max(1, min(100, int(limit)))
+        return self.request("POST", "/data/marketmovers", payload)
+
+    # --- 4. News Headlines API (19 Categories + Sentiment) ---
+
+    def get_news_headlines(
+        self,
+        categories: Optional[list[str]] = None,
+        limit: int = 20,
+        universe: Optional[str] = None,
+        stock_symbols: Optional[list[str]] = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "categories": categories or ["ALL"],
+            "limit": max(1, min(50, int(limit))),
+        }
+        if universe in ("PORTFOLIO", "WATCHLIST"):
+            payload["universe"] = universe
+        if stock_symbols:
+            sec_ids: list[str] = []
+            for s in stock_symbols:
+                inst = resolve_instrument(s)
+                sec_ids.append(inst.security_id if inst else str(s))
+            payload["stockList"] = sec_ids
+        return self.request("POST", "/data/newsheadline", payload)
+
+    # --- Read-Only Portfolio Sync (Holdings & Positions) ---
+
+    def get_holdings(self) -> list[dict[str, Any]]:
+        raw = self.request("GET", "/holdings")
+        rows = raw.get("data", raw) if isinstance(raw, dict) else raw
+        return rows if isinstance(rows, list) else []
+
+    def get_positions(self) -> list[dict[str, Any]]:
+        raw = self.request("GET", "/positions")
+        rows = raw.get("data", raw) if isinstance(raw, dict) else raw
+        return rows if isinstance(rows, list) else []
+
+
+def get_dhan_client() -> DhanClient:
+    return DhanClient(load_dhan_config())
+
+
+def dhan_ready() -> bool:
+    return is_dhan_configured()

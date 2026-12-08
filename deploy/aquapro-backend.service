@@ -1,0 +1,39 @@
+# AquaPro Backend (FastAPI + Uvicorn, single worker for in-memory cache/loops/WS state)
+# Install to: /etc/systemd/system/aquapro-backend.service
+
+[Unit]
+Description=AquaPro Backend API & Autonomous Trading Engine
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=aquapro
+Group=aquapro
+WorkingDirectory=/opt/aquapro
+EnvironmentFile=/opt/aquapro/.env
+Environment=PYTHONUNBUFFERED=1
+Environment=AQUAPRO_HOME=/var/lib/aquapro
+ExecStart=/opt/aquapro/.venv/bin/uvicorn backend.app:app --host 127.0.0.1 --port 8000 --workers 1 --proxy-headers --forwarded-allow-ips=127.0.0.1
+Restart=always
+RestartSec=5
+TimeoutStopSec=30
+
+# --- Security Hardening ---
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/aquapro
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictRealtime=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

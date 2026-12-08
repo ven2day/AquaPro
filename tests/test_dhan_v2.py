@@ -1,0 +1,201 @@
+"""Unit and API tests for DhanHQ v2 integration in AquaPro."""
+
+from __future__ import annotations
+
+import struct
+import tempfile
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+
+@pytest.fixture()
+def dhan_env(monkeypatch):
+    with tempfile.TemporaryDirectory() as tmp:
+        monkeypatch.setenv("AQUAPRO_HOME", tmp)
+        monkeypatch.setenv("TRADINGAGENTS_HOME", tmp)
+        monkeypatch.setenv("ATLASPRO_DHAN_CLIENT_ID", "1000001234")
+        monkeypatch.setenv("ATLASPRO_DHAN_ACCESS_TOKEN", "jwt-secret-token-9999")
+        monkeypatch.setenv("ATLASPRO_DHAN_PIN", "123456")
+        monkeypatch.setenv("ATLASPRO_DHAN_TOTP_SECRET", "JBSWY3DPEHPK3PXP")
+        monkeypatch.setenv("ATLASPRO_DHAN_API_KEY", "app-key-1234")
+        monkeypatch.setenv("ATLASPRO_DHAN_API_SECRET", "app-secret-5678")
+
+        from backend.db import ensure_db
+        from backend.market_cache import clear_cache
+        from backend.brokers.dhan_instruments import DhanInstrument, register_instruments
+
+        clear_cache()
+        ensure_db()
+        register_instruments([
+            DhanInstrument("RELIANCE", "2885", "NSE_EQ", "EQUITY", "Reliance Industries"),
+            DhanInstrument("NHPC", "17400", "NSE_EQ", "EQUITY", "NHPC Limited"),
+            DhanInstrument("TCS", "11536", "NSE_EQ", "EQUITY", "Tata Consultancy Services"),
+        ])
+        yield tmp
+
+
+def test_dhan_config_and_masked_status(dhan_env):
+    from backend.brokers.dhan_config import get_dhan_status, load_dhan_config
+
+    cfg = load_dhan_config()
+    assert cfg.client_id == "1000001234"
+    assert cfg.max_requests_per_second == 4.0
+    assert cfg.intraday_window_days == 90
+
+    st = get_dhan_status()
+    assert st["token_active"] is True
+    assert "jwt-secret-token-9999" not in str(st)
+    assert "123456" not in str(st)
+    assert "app-secret-5678" not in str(st)
+
+
+def test_dhan_totp_and_auth_flows(dhan_env):
+    from backend.brokers.dhan_auth import (
+        consume_consent_token,
+        generate_consent_url,
+        generate_token_with_totp,
+        generate_totp,
+        renew_access_token,
+    )
+
+    # RFC 6238 known vector for JBSWY3DPEHPK3PXP at t=0 -> 6-digit numeric string
+    code = generate_totp("JBSWY3DPEHPK3PXP", for_time=59)
+    assert len(code) == 6 and code.isdigit()
+
+    mock_resp = MagicMock()
+    mock_resp.status_code = 200
+    mock_resp.json.return_value = {"accessToken": "new-totp-jwt-token", "dhanClientName": "Trader"}
+    with patch("backend.brokers.dhan_auth.requests.post", return_value=mock_resp) as mpost:
+        res = generate_token_with_totp()
+        assert res["status"] == "authenticated"
+        assert mpost.call_args.kwargs["params"]["dhanClientId"] == "1000001234"
+
+    consent_resp = MagicMock()
+    consent_resp.status_code = 200
+    consent_resp.json.return_value = {"status": "success", "consentAppId": "cid-abc"}
+    with patch("backend.brokers.dhan_auth.requests.post", return_value=consent_resp):
+        c = generate_consent_url()
+        assert "consentAppId=cid-abc" in c["login_url"]
+
+    consume_resp = MagicMock()
+    consume_resp.status_code = 200
+    consume_resp.json.return_value = {"accessToken": "consent-jwt", "dhanClientId": "1000001234"}
+    with patch("backend.brokers.dhan_auth.requests.get", return_value=consume_resp):
+        out = consume_consent_token("tok-1")
+        assert out["mode"] == "api_key_consent"
+
+    renew_resp = MagicMock()
+    renew_resp.status_code = 200
+    renew_resp.json.return_value = {"accessToken": "renewed-jwt"}
+    with patch("backend.brokers.dhan_auth.requests.get", return_value=renew_resp):
+        rn = renew_access_token()
+        assert rn["status"] == "renewed"
+
+
+def test_dhan_five_data_apis_and_market_cache_preference(dhan_env):
+    from backend.brokers.dhan import ALL_24_DHAN_INDICATORS, DhanClient
+    from backend.market_cache import get_history
+
+    client = DhanClient()
+
+    def fake_request(method, endpoint, payload=None):
+        if endpoint == "/charts/historical":
+            return {
+                "timestamp": [1767225600 + i * 86400 for i in range(60)],
+                "open": [100 + i * 0.2 for i in range(60)],
+                "high": [102 + i * 0.2 for i in range(60)],
+                "low": [99 + i * 0.2 for i in range(60)],
+                "close": [101 + i * 0.2 for i in range(60)],
+                "volume": [100000 for _ in range(60)],
+            }
+        if endpoint == "/data/companyinfo":
+            return {"CO": {"name": "Reliance"}, "RATIOS": {"pe": 25.1}, "SHP": {"promoters": 50.3}}
+        if endpoint == "/data/technical":
+            assert len(payload["indicators"]) == 24
+            return {"RSI_14": {"value": 58.2}, "SMA": [{"period": 20, "value": 110.0}]}
+        if endpoint == "/data/marketmovers":
+            return {"data": [{"symbol": "RELIANCE", "changePct": 3.4}]}
+        if endpoint == "/data/newsheadline":
+            return {"data": {"latestNews": [{"headline": "Reliance rallies", "sentiment": "POSITIVE"}]}}
+        return {}
+
+    with patch.object(DhanClient, "request", side_effect=fake_request):
+        # Market cache should resolve OHLCV via Dhan v2 without calling yfinance
+        with patch("backend.market_cache.yf.Ticker", side_effect=AssertionError("yfinance should not be called")):
+            df = get_history("RELIANCE", period="3mo")
+            assert len(df) == 60
+            assert "Close" in df.columns
+
+        ci = client.get_company_info("RELIANCE")
+        assert ci["RATIOS"]["pe"] == 25.1
+
+        ti = client.get_technical_indicators("RELIANCE")
+        assert ti["RSI_14"]["value"] == 58.2
+        assert len(ALL_24_DHAN_INDICATORS) == 24
+
+        mv = client.get_market_movers()
+        assert mv["data"][0]["symbol"] == "RELIANCE"
+
+        nw = client.get_news_headlines(stock_symbols=["RELIANCE"])
+        assert nw["data"]["latestNews"][0]["sentiment"] == "POSITIVE"
+
+
+def test_cas_binary_packet_parser():
+    from backend.brokers.dhan_feeds import parse_cas_message
+
+    header = struct.pack("<BHBI", 9, 128, 1, 2885)
+    core = struct.pack("<fii", 2950.5, 12000, 9500)
+    depth_bytes = b"".join(
+        struct.pack("<iihhff", 100 + i, 90 + i, 5, 4, 2950.0 - i, 2951.0 + i)
+        for i in range(5)
+    )
+    tail = struct.pack("<if", 2500, 2945.0)
+    pkt = header + core + depth_bytes + tail
+    assert len(pkt) == 128
+
+    parsed = parse_cas_message(pkt)
+    assert len(parsed) == 1
+    assert parsed[0]["type"] == "CAS"
+    assert parsed[0]["exchange_segment"] == "NSE_EQ"
+    assert parsed[0]["security_id"] == "2885"
+    assert parsed[0]["iep"] == pytest.approx(2950.5, abs=0.01)
+    assert parsed[0]["imbalance_quantity"] == 2500
+    assert len(parsed[0]["depth"]) == 5
+
+
+def test_dhan_sync_positions_and_api_routes(dhan_env, monkeypatch):
+    from backend.positions import save_manual_position, sync_positions_from_dhan
+    from tests._support import csrf_headers, fresh_test_client, login
+
+    save_manual_position({"tradingsymbol": "NHPC", "exchange": "NSE", "quantity": 10, "average_price": 80})
+
+    with patch(
+        "backend.brokers.dhan.DhanClient.get_holdings",
+        return_value=[{"tradingSymbol": "TCS", "exchange": "NSE_EQ", "totalQty": 5, "avgCostPrice": 3800, "lastTradedPrice": 4000}],
+    ):
+        sync_res = sync_positions_from_dhan()
+        assert sync_res["synced_count"] == 1
+        assert sync_res["summary"]["manual_count"] == 1
+
+    import backend.app  # noqa: F401 - ensure load_dotenv runs before test env override
+    monkeypatch.setenv("ATLASPRO_DHAN_CLIENT_ID", "1000001234")
+    monkeypatch.setenv("ATLASPRO_DHAN_ACCESS_TOKEN", "jwt-secret-token-9999")
+    monkeypatch.delenv("TRADINGAGENTS_AUTH_PASSWORD", raising=False)
+    monkeypatch.delenv("TRADINGAGENTS_LOCAL_AUTH_SECRET", raising=False)
+    monkeypatch.setenv("TRADINGAGENTS_ENV", "local")
+    monkeypatch.setenv("TRADINGAGENTS_AUTH_MODE", "local")
+    monkeypatch.setenv("TRADINGAGENTS_AUTH_SECRET", "test-auth-secret-not-for-production")
+    monkeypatch.setenv("TRADINGAGENTS_AUTH_USERNAME", "test-user")
+
+    with fresh_test_client() as client:
+        login(client)
+        headers = csrf_headers(client)
+        st = client.get("/api/dhan/status", headers=headers)
+        assert st.status_code == 200
+        assert st.json()["token_active"] is True
+
+        with patch("backend.brokers.dhan.DhanClient.get_market_movers", return_value={"data": [{"symbol": "TCS"}]}):
+            mv = client.post("/api/dhan/market-movers", json={"category": "PRICE_GAINERS"}, headers=headers)
+            assert mv.status_code == 200
+            assert mv.json()["data"][0]["symbol"] == "TCS"

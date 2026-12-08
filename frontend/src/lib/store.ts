@@ -1,0 +1,395 @@
+"use client";
+
+import { create } from "zustand";
+import { persist, createJSONStorage } from "zustand/middleware";
+import {
+  runAnalysis,
+  connectAnalysisWS,
+  getScannerUniverses,
+  upsertCustomUniverse,
+  deleteCustomUniverse,
+} from "@/lib/api";
+import type { WSEvent } from "@/lib/types";
+
+export interface RecommendationSignal {
+  type: string;
+  direction: "BULLISH" | "BEARISH" | "FADE" | "NEUTRAL";
+  value: string;
+  weight: number;
+}
+
+export interface RecommendationItem {
+  ticker: string;
+  symbol: string;
+  price: number;
+  change_pct: number;
+  rsi: number | null;
+  score: number;
+  direction: "STRONG BUY" | "BUY" | "NEUTRAL" | "SELL" | "STRONG SELL";
+  confidence: "HIGH" | "MEDIUM" | "LOW";
+  success_probability: number;
+  signals: RecommendationSignal[];
+  bullish_signal_count: number;
+  bearish_signal_count: number;
+  near_support: number;
+  near_resistance: number;
+  market_bias_applied?: string;
+  sector?: string;
+  concentration_warning?: string | null;
+  concentration_breach?: boolean;
+  event_warning?: string;
+  upcoming_events?: unknown[];
+  horizon?: "SHORT_TERM" | "LONG_TERM" | "BOTH";
+  short_term_score?: number;
+  long_term_score?: number;
+  setup_type?: string;
+  trade_plan?: {
+    entry_limit: number;
+    stop_loss: number;
+    target_1: number;
+    atr_14: number;
+    rr_ratio: number;
+  };
+  data_fetched_at?: string;
+  data_fetched_at_ist?: string;
+  latest_bar_date?: string;
+  data_source?: string;
+  cache_hit?: boolean;
+  is_stale_bar?: boolean;
+}
+
+export interface DataFreshnessSummary {
+  refreshed_at: string;
+  refreshed_at_ist: string;
+  expected_trading_date: string;
+  force_refresh?: boolean;
+  total_symbols: number;
+  analyzed_ok: number;
+  failed_count: number;
+  failed_symbols?: string[];
+  stale_count: number;
+  stale_symbols?: string[];
+  live_fetches?: number;
+  cache_hits?: number;
+  oldest_bar_date?: string | null;
+  newest_bar_date?: string | null;
+  sources?: Record<string, number>;
+}
+
+export interface RecommendationsPayload {
+  universe: string;
+  total_analyzed: number;
+  total_with_signals: number;
+  market_bias: unknown;
+  today_market_events: unknown[];
+  concentration_summary: unknown;
+  active_regime: string | null;
+  regime_weight_overrides_active: number;
+  data_freshness?: DataFreshnessSummary;
+  strong_buys: RecommendationItem[];
+  buys: RecommendationItem[];
+  sells: RecommendationItem[];
+  strong_sells: RecommendationItem[];
+  short_term_buys?: RecommendationItem[];
+  long_term_buys?: RecommendationItem[];
+}
+
+interface RecommendationWorkflowState {
+  data: RecommendationsPayload | null;
+  picks: RecommendationItem[];
+  universe: string;
+  minSignals: number;
+  selectedTicker: string;
+  source: "recommendations" | "dashboard" | null;
+  updatedAt: string | null;
+
+  setRecommendations: (
+    data: RecommendationsPayload,
+    opts?: { universe?: string; minSignals?: number; source?: "recommendations" | "dashboard"; force?: boolean },
+  ) => void;
+  setUniverse: (universe: string) => void;
+  setMinSignals: (minSignals: number) => void;
+  setSelectedTicker: (ticker: string) => void;
+  clearRecommendations: () => void;
+}
+
+function flattenRankedPicks(data: RecommendationsPayload): RecommendationItem[] {
+  return [
+    ...(data.strong_buys || []),
+    ...(data.buys || []),
+    ...(data.strong_sells || []),
+    ...(data.sells || []),
+  ];
+}
+
+export const useRecommendationWorkflowStore = create<RecommendationWorkflowState>()(
+  persist(
+    (set, get) => ({
+      data: null,
+      picks: [],
+      universe: "nifty100",
+      minSignals: 2,
+      selectedTicker: "",
+      source: null,
+      updatedAt: null,
+
+      setRecommendations: (data, opts = {}) => {
+        const cur = get();
+        // Dashboard TodayPicks should not overwrite an explicit Recommendations scan unless forced.
+        if (opts.source === "dashboard" && cur.source === "recommendations" && cur.picks.length > 0 && !opts.force) {
+          return;
+        }
+        const picks = flattenRankedPicks(data);
+        set({
+          data,
+          picks,
+          universe: opts.universe ?? data.universe ?? cur.universe,
+          minSignals: opts.minSignals ?? cur.minSignals,
+          selectedTicker: picks[0]?.ticker || "",
+          source: opts.source ?? "recommendations",
+          updatedAt: new Date().toISOString(),
+        });
+      },
+
+      setUniverse: (universe) => set({ universe }),
+      setMinSignals: (minSignals) => set({ minSignals }),
+      setSelectedTicker: (ticker) => set({ selectedTicker: ticker }),
+      clearRecommendations: () =>
+        set({ data: null, picks: [], selectedTicker: "", source: null, updatedAt: null }),
+    }),
+    {
+      name: "aquapro-recommendation-workflow",
+      storage: createJSONStorage(() => sessionStorage),
+    },
+  ),
+);
+
+interface AnalysisOptions {
+  analysts?: string[];
+  max_debate_rounds?: number;
+  max_risk_discuss_rounds?: number;
+  output_language?: string;
+}
+
+interface AnalysisStats {
+  llm_calls: number;
+  tool_calls: number;
+  tokens_in: number;
+  tokens_out: number;
+  total_tokens: number;
+  cost_usd: number;
+  cost_inr: number;
+  per_model?: Record<string, { input: number; output: number }>;
+}
+
+// POST /api/analysis/run → backend/models.AnalysisResponse
+type AnalysisStartResponse = { task_id: string; status: string; ticker: string; trade_date: string };
+
+interface AnalysisState {
+  taskId: string | null;
+  ticker: string;
+  tradeDate: string;
+  status: "idle" | "running" | "completed" | "error";
+  reports: Record<string, string>;
+  debates: { bull: string; bear: string };
+  riskDebates: { aggressive: string; conservative: string; neutral: string };
+  signal: string | null;
+  error: string | null;
+  duration: number | null;
+  ws: WebSocket | null;
+  heartbeat: string;
+  lastUpdateAt: number;
+  stats: AnalysisStats | null;
+
+  start: (ticker: string, tradeDate: string, options?: AnalysisOptions) => Promise<void>;
+  reset: () => void;
+}
+
+export const useAnalysisStore = create<AnalysisState>((set, get) => ({
+  taskId: null,
+  ticker: "",
+  tradeDate: "",
+  status: "idle",
+  reports: {},
+  debates: { bull: "", bear: "" },
+  riskDebates: { aggressive: "", conservative: "", neutral: "" },
+  signal: null,
+  error: null,
+  duration: null,
+  ws: null,
+  heartbeat: "",
+  lastUpdateAt: 0,
+  stats: null,
+
+  start: async (ticker: string, tradeDate: string, options: AnalysisOptions = {}) => {
+    // Close existing WS if any
+    const existingWs = get().ws;
+    if (existingWs) {
+      try { existingWs.close(); } catch {}
+    }
+
+    set({
+      taskId: null,
+      ticker,
+      tradeDate,
+      status: "running",
+      reports: {},
+      debates: { bull: "", bear: "" },
+      riskDebates: { aggressive: "", conservative: "", neutral: "" },
+      signal: null,
+      error: null,
+      duration: null,
+      ws: null,
+      heartbeat: "Initializing pipeline...",
+      lastUpdateAt: Date.now(),
+      stats: null,
+    });
+
+    try {
+      const result = (await runAnalysis({
+        ticker,
+        trade_date: tradeDate,
+        analysts: options.analysts,
+        max_debate_rounds: options.max_debate_rounds,
+        max_risk_discuss_rounds: options.max_risk_discuss_rounds,
+        output_language: options.output_language,
+      })) as AnalysisStartResponse;
+      const taskId = result.task_id;
+
+      const ws = connectAnalysisWS(taskId, (event: WSEvent) => {
+        const state = get();
+        switch (event.type) {
+          case "heartbeat":
+            set({ heartbeat: event.last_activity || `Processing chunk #${event.chunk}`, lastUpdateAt: Date.now() });
+            break;
+          case "report":
+            set({ reports: { ...state.reports, [event.section!]: event.content! }, lastUpdateAt: Date.now() });
+            break;
+          case "debate":
+            set({ debates: { ...state.debates, [event.side!]: event.content! }, lastUpdateAt: Date.now() });
+            break;
+          case "risk_debate":
+            set({ riskDebates: { ...state.riskDebates, [event.side!]: event.content! }, lastUpdateAt: Date.now() });
+            break;
+          case "signal":
+            set({ signal: event.decision!, lastUpdateAt: Date.now() });
+            break;
+          case "stats":
+            set({
+              stats: {
+                llm_calls: event.llm_calls || 0,
+                tool_calls: event.tool_calls || 0,
+                tokens_in: event.tokens_in || 0,
+                tokens_out: event.tokens_out || 0,
+                total_tokens: event.total_tokens || 0,
+                cost_usd: event.cost_usd || 0,
+                cost_inr: event.cost_inr || 0,
+                per_model: event.per_model,
+              },
+              lastUpdateAt: Date.now(),
+            });
+            break;
+          case "complete":
+            ws.close();
+            set({
+              status: "completed",
+              duration: event.duration_seconds ?? null,
+              ws: null,
+              heartbeat: "Complete",
+              stats: event.stats
+                ? {
+                    llm_calls: event.stats.llm_calls || 0,
+                    tool_calls: event.stats.tool_calls || 0,
+                    tokens_in: event.stats.tokens_in || 0,
+                    tokens_out: event.stats.tokens_out || 0,
+                    total_tokens: event.stats.total_tokens || 0,
+                    cost_usd: event.stats.cost_usd || 0,
+                    cost_inr: event.stats.cost_inr || 0,
+                    per_model: event.stats.per_model,
+                  }
+                : get().stats,
+            });
+            break;
+          case "error":
+            ws.close();
+            set({ status: "error", error: event.message ?? "Unknown error", ws: null });
+            break;
+        }
+      });
+
+      set({ taskId, ws });
+    } catch (e) {
+      set({ status: "error", error: (e as Error).message });
+    }
+  },
+
+  reset: () => {
+    const ws = get().ws;
+    if (ws) {
+      try { ws.close(); } catch {}
+    }
+    set({
+      taskId: null,
+      ticker: "",
+      tradeDate: "",
+      status: "idle",
+      reports: {},
+      debates: { bull: "", bear: "" },
+      riskDebates: { aggressive: "", conservative: "", neutral: "" },
+      signal: null,
+      error: null,
+      duration: null,
+      ws: null,
+      heartbeat: "",
+      lastUpdateAt: 0,
+      stats: null,
+    });
+  },
+}));
+
+export interface UniverseOption {
+  slug: string;
+  label: string;
+  count: number;
+  sample?: string[];
+  symbols?: string[];
+  is_custom: boolean;
+}
+
+const DEFAULT_UNIVERSES: UniverseOption[] = [
+  { slug: "nifty50", label: "NIFTY 50", count: 50, is_custom: false },
+  { slug: "nifty100", label: "NIFTY 100", count: 100, is_custom: false },
+];
+
+interface UniverseStoreState {
+  items: UniverseOption[];
+  loaded: boolean;
+  fetchUniverses: (force?: boolean) => Promise<void>;
+  saveCsvUniverse: (name: string, csvText: string, slug?: string) => Promise<UniverseOption>;
+  removeCustomUniverse: (slug: string) => Promise<void>;
+}
+
+export const useUniverseStore = create<UniverseStoreState>((set, get) => ({
+  items: DEFAULT_UNIVERSES,
+  loaded: false,
+  fetchUniverses: async (force = false) => {
+    if (get().loaded && !force) return;
+    try {
+      const res = (await getScannerUniverses()) as { items?: UniverseOption[] };
+      if (Array.isArray(res?.items) && res.items.length > 0) {
+        set({ items: res.items, loaded: true });
+      }
+    } catch {
+      // keep defaults cleanly
+    }
+  },
+  saveCsvUniverse: async (name: string, csvText: string, slug?: string) => {
+    const res = (await upsertCustomUniverse({ name, csv_text: csvText, slug })) as UniverseOption;
+    await get().fetchUniverses(true);
+    return res;
+  },
+  removeCustomUniverse: async (slug: string) => {
+    await deleteCustomUniverse(slug);
+    await get().fetchUniverses(true);
+  },
+}));
