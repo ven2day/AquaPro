@@ -13,6 +13,7 @@ set -euo pipefail
 
 # --- Configuration ---
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BACKEND_HOST="${BACKEND_HOST:-0.0.0.0}"
 BACKEND_PORT="${BACKEND_PORT:-8000}"
 FRONTEND_PORT="${FRONTEND_PORT:-3000}"
 BACKEND_LOG="/tmp/trading-agent-backend.log"
@@ -103,7 +104,7 @@ log "Starting backend on :${BACKEND_PORT}..."
   cd "$ROOT_DIR"
   # shellcheck disable=SC1091
   source venv/bin/activate
-  exec uvicorn backend.app:app --reload --port "$BACKEND_PORT"
+  exec uvicorn backend.app:app --reload --host "$BACKEND_HOST" --port "$BACKEND_PORT"
 ) >>"$BACKEND_LOG" 2>&1 &
 BACKEND_PID=$!
 

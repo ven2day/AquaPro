@@ -232,217 +232,196 @@ export function LLMSettings() {
 
   const keyMeta = apiKeys[selected];
 
+  const providerEntries = Object.entries(providers);
+  const singleProvider = providerEntries.length <= 1;
+
   return (
-    <Card>
-      <CardHeader className="pb-3">
-        <CardTitle className="text-lg flex items-center gap-2">
-          <Cpu className="h-5 w-5" />
-          Models &amp; Keys
-        </CardTitle>
-        <p className="text-xs text-muted-foreground">
-          Each provider shows its key status; the <span className="font-semibold text-foreground">✓ Default</span> tag marks
-          the one that runs analyses. Select any provider to add a key, pick models, or set it as default.
-        </p>
-      </CardHeader>
-      <CardContent className="space-y-4">
-        {/* Active default bar */}
-        <div className="flex items-center gap-2.5 rounded-lg bg-slate-900 text-slate-100 px-3.5 py-2.5 text-xs">
-          <span className="h-2 w-2 rounded-full bg-green-400 shadow-[0_0_0_3px_rgba(34,197,94,0.22)] flex-none" />
-          <span>
-            Active default: <span className="font-semibold text-white">{providers[def]?.name || def}</span>{" "}
-            <span className="font-mono text-[11px] text-sky-300">
-              {saved.deep_think_llm} + {saved.quick_think_llm}
-            </span>
-          </span>
-        </div>
-
-        {/* Provider chips */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
-          {Object.entries(providers).map(([id, p]) => {
-            const isSel = id === selected;
-            const local = p.requires_key === false;
-            const keyed = local || apiKeys[id]?.configured;
-            return (
-              <button
-                key={id}
-                onClick={() => selectProvider(id)}
-                className={`relative rounded-xl border p-3 text-left transition-colors ${
-                  isSel ? "border-primary bg-primary/5 ring-1 ring-primary" : "border-border hover:border-primary/30"
-                }`}
+    <Card className="h-full">
+      <CardHeader className="pb-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <CardTitle className="text-base flex items-center gap-2">
+            <Cpu className="h-4 w-4 text-primary" />
+            Models &amp; Keys
+          </CardTitle>
+          <div className="flex items-center gap-1.5 text-xs">
+            {requiresKey(selected) && keyMeta?.configured && (
+              <Badge
+                variant="outline"
+                className={`${splitStatusColor(statusColors.bullish).bg} ${splitStatusColor(statusColors.bullish).text} ${splitStatusColor(statusColors.bullish).border} text-[10px] px-1.5 py-0 font-mono`}
               >
-                <div className="flex items-center justify-between gap-1.5">
-                  <span className="text-[13px] font-semibold">{p.name}</span>
-                  {local ? (
-                    <Badge variant="outline" className={`${splitStatusColor(statusColors.info).bg} ${splitStatusColor(statusColors.info).text} ${splitStatusColor(statusColors.info).border} text-[9px] px-1.5`}>Local</Badge>
-                  ) : keyed ? (
-                    <Badge variant="outline" className={`${splitStatusColor(statusColors.bullish).bg} ${splitStatusColor(statusColors.bullish).text} ${splitStatusColor(statusColors.bullish).border} text-[9px] px-1.5`}>Key set</Badge>
-                  ) : (
-                    <Badge variant="outline" className="text-[9px] px-1.5">No key</Badge>
-                  )}
-                </div>
-                {id === def && (
-                  <span className="mt-2 inline-flex items-center gap-1 rounded bg-primary px-1.5 py-0.5 text-[8.5px] font-bold uppercase tracking-wide text-primary-foreground">
-                    ✓ Default
-                  </span>
-                )}
-              </button>
-            );
-          })}
+                {keyMeta.masked} · {keyMeta.source === "ui" ? "UI" : ".env"}
+              </Badge>
+            )}
+            <span className="inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2 py-0.5 text-[11px]">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 flex-none" />
+              <span className="font-medium">{providers[def]?.name || def}</span>
+            </span>
+          </div>
         </div>
-
-        {/* Detail panel for the selected provider */}
-        {cur && (
-          <div className="rounded-xl border border-border bg-muted/30">
-            <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
-              <div className="flex items-center gap-2">
-                <span className="text-[15px] font-bold">{cur.name}</span>
-                {requiresKey(selected) ? (
-                  hasKey(selected) ? (
-                    <Badge variant="outline" className={`${splitStatusColor(statusColors.bullish).bg} ${splitStatusColor(statusColors.bullish).text} ${splitStatusColor(statusColors.bullish).border} text-[10px]`}>Key set</Badge>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {/* Provider switcher — only rendered when multiple providers are configured */}
+        {!singleProvider && (
+          <div className="flex flex-wrap gap-2">
+            {providerEntries.map(([id, p]) => {
+              const isSel = id === selected;
+              const local = p.requires_key === false;
+              const keyed = local || apiKeys[id]?.configured;
+              return (
+                <button
+                  key={id}
+                  onClick={() => selectProvider(id)}
+                  className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs transition-colors ${
+                    isSel ? "border-primary bg-primary/5 ring-1 ring-primary" : "border-border hover:border-primary/30"
+                  }`}
+                >
+                  <span className="font-semibold">{p.name}</span>
+                  {local ? (
+                    <Badge variant="outline" className={`${splitStatusColor(statusColors.info).bg} ${splitStatusColor(statusColors.info).text} ${splitStatusColor(statusColors.info).border} text-[9px] px-1.5 py-0`}>Local</Badge>
+                  ) : keyed ? (
+                    <Badge variant="outline" className={`${splitStatusColor(statusColors.bullish).bg} ${splitStatusColor(statusColors.bullish).text} ${splitStatusColor(statusColors.bullish).border} text-[9px] px-1.5 py-0`}>Key set</Badge>
                   ) : (
-                    <Badge variant="outline" className="text-[10px]">No key</Badge>
-                  )
-                ) : (
-                  <Badge variant="outline" className={`${splitStatusColor(statusColors.info).bg} ${splitStatusColor(statusColors.info).text} ${splitStatusColor(statusColors.info).border} text-[10px]`}>Local</Badge>
-                )}
-              </div>
-              <div className="flex items-center gap-2">
-                {isDefault ? (
-                  <>
-                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-green-700">
-                      <CheckCircle2 className="h-3.5 w-3.5" /> This is your default
+                    <Badge variant="outline" className="text-[9px] px-1.5 py-0">No key</Badge>
+                  )}
+                  {id === def && (
+                    <span className="rounded bg-primary px-1 py-0 text-[9px] font-bold uppercase text-primary-foreground">
+                      Default
                     </span>
-                    {modelsDirty && (
-                      <Button size="sm" onClick={() => persist("Models updated")} disabled={busy}>
-                        {busy ? <Loader2 className="h-3 w-3 animate-spin mr-1" /> : null}
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Selected provider controls */}
+        {cur && (
+          <div className="space-y-3">
+            {(!singleProvider || !isDefault || modelsDirty) && (
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-border/60">
+                <span className="text-xs font-semibold text-muted-foreground">
+                  {cur.name}
+                </span>
+                <div className="flex items-center gap-2">
+                  {isDefault ? (
+                    modelsDirty && (
+                      <Button size="sm" className="h-7 text-xs" onClick={() => persist("Models updated")} disabled={busy}>
+                        {busy && <Loader2 className="h-3 w-3 animate-spin mr-1" />}
                         Save models
                       </Button>
-                    )}
-                  </>
-                ) : (
-                  <Button
-                    size="sm"
-                    onClick={() => persist(`${cur.name} is now your default`)}
-                    disabled={!hasKey(selected) || busy}
-                    title={hasKey(selected) ? "" : "Add a key first"}
-                  >
-                    {busy ? <Loader2 className="h-3 w-3 animate-spin mr-1" /> : null}
-                    Set as default
+                    )
+                  ) : (
+                    <Button
+                      size="sm"
+                      className="h-7 text-xs"
+                      onClick={() => persist(`${cur.name} is now your default`)}
+                      disabled={!hasKey(selected) || busy}
+                      title={hasKey(selected) ? "" : "Add a key first"}
+                    >
+                      {busy && <Loader2 className="h-3 w-3 animate-spin mr-1" />}
+                      Set as default
+                    </Button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Key entry (cloud) or local note (Ollama) */}
+            {requiresKey(selected) ? (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label className="text-[11px] font-medium text-muted-foreground">
+                    API Key <span className="opacity-70">(stored in SQLite, overrides .env)</span>
+                  </label>
+                  {cur.signup_url && !hasKey(selected) && (
+                    <a href={cur.signup_url} target="_blank" rel="noopener noreferrer" className="text-[11px] text-primary hover:underline flex items-center gap-1">
+                      Get key <ExternalLink className="h-3 w-3" />
+                    </a>
+                  )}
+                </div>
+                <div className="flex gap-2 items-center">
+                  <div className="relative flex-1">
+                    <Input
+                      type={showKey ? "text" : "password"}
+                      placeholder={cur.key_format || "Enter API key..."}
+                      value={keyInput}
+                      onChange={(e) => setKeyInput(e.target.value)}
+                      className="h-8 pr-9 text-xs font-sans"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowKey((s) => !s)}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                    >
+                      {showKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                    </button>
+                  </div>
+                  <Button size="sm" className="h-8 text-xs" onClick={saveKey} disabled={!keyInput.trim() || busy}>
+                    {hasKey(selected) ? "Update" : "Save key"}
                   </Button>
+                  <Button size="sm" className="h-8 text-xs" variant="outline" onClick={runTest} disabled={testing || (!hasKey(selected) && !keyInput.trim())}>
+                    {testing ? <Loader2 className="h-3 w-3 animate-spin" /> : "Test"}
+                  </Button>
+                  {keyMeta?.configured && keyMeta?.source === "ui" && (
+                    <Button size="sm" variant="ghost" onClick={removeKey} className="h-8 px-2 text-red-600 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950/40">
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
+                  )}
+                </div>
+                {testRes && (
+                  <div className={`text-[11px] flex items-start gap-1 ${testRes.ok ? "text-emerald-600 dark:text-emerald-400" : "text-red-600 dark:text-red-400"}`}>
+                    {testRes.ok ? <CheckCircle2 className="h-3 w-3 mt-0.5 flex-shrink-0" /> : <XCircle className="h-3 w-3 mt-0.5 flex-shrink-0" />}
+                    <span>{testRes.msg}</span>
+                  </div>
                 )}
               </div>
-            </div>
+            ) : (
+              <div className="flex items-center justify-between gap-2 flex-wrap rounded-md border border-border/70 bg-background/60 px-3 py-2 text-xs">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span>Local model runner (no key, $0 cost)</span>
+                  {ollama.loading ? (
+                    <Badge variant="outline" className="text-[11px]"><Loader2 className="h-3 w-3 animate-spin mr-1" /> checking…</Badge>
+                  ) : ollama.reachable ? (
+                    <Badge variant="outline" className={`${splitStatusColor(statusColors.bullish).bg} ${splitStatusColor(statusColors.bullish).text} ${splitStatusColor(statusColors.bullish).border} text-[11px]`}>✓ Running · {ollama.models.length} models</Badge>
+                  ) : (
+                    <Badge variant="outline" className={`${splitStatusColor(statusColors.bearish).bg} ${splitStatusColor(statusColors.bearish).text} ${splitStatusColor(statusColors.bearish).border} text-[11px]`}>✗ Offline (<code className="font-mono ml-1">ollama serve</code>)</Badge>
+                  )}
+                </div>
+                <Button size="sm" variant="outline" className="h-7 text-xs" onClick={refreshOllama} disabled={ollama.loading}>
+                  <RefreshCw className={`h-3 w-3 ${ollama.loading ? "animate-spin" : ""}`} />
+                </Button>
+              </div>
+            )}
 
-            <div className="p-4 space-y-3">
-              {/* Key entry (cloud) or local note (Ollama) */}
-              {requiresKey(selected) ? (
-                <div>
-                  <div className="flex items-center justify-between mb-1.5">
-                    <label className="text-[11px] font-semibold text-slate-700">API key</label>
-                    {cur.signup_url && !hasKey(selected) && (
-                      <a href={cur.signup_url} target="_blank" rel="noopener noreferrer" className="text-[11px] text-blue-600 hover:underline flex items-center gap-1">
-                        Get key <ExternalLink className="h-3 w-3" />
-                      </a>
-                    )}
-                  </div>
-                  {keyMeta?.configured && keyMeta?.masked && (
-                    <p className="text-[11px] font-mono text-muted-foreground mb-1.5">
-                      {keyMeta.masked} <span className="text-muted-foreground/70">· via {keyMeta.source === "ui" ? "UI" : ".env"}</span>
-                    </p>
-                  )}
-                  <div className="flex gap-2 items-center">
-                    <div className="relative flex-1">
-                      <Input
-                        type={showKey ? "text" : "password"}
-                        placeholder={cur.key_format || "Enter API key..."}
-                        value={keyInput}
-                        onChange={(e) => setKeyInput(e.target.value)}
-                        className="pr-9 font-sans"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowKey((s) => !s)}
-                        className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                      >
-                        {showKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                      </button>
-                    </div>
-                    <Button size="sm" onClick={saveKey} disabled={!keyInput.trim() || busy}>
-                      {hasKey(selected) ? "Update" : "Save key"}
-                    </Button>
-                    <Button size="sm" variant="outline" onClick={runTest} disabled={testing || (!hasKey(selected) && !keyInput.trim())}>
-                      {testing ? <Loader2 className="h-3 w-3 animate-spin" /> : "Test"}
-                    </Button>
-                    {keyMeta?.configured && keyMeta?.source === "ui" && (
-                      <Button size="sm" variant="ghost" onClick={removeKey} className="text-red-600 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950/40">
-                        <Trash2 className="h-3 w-3" />
-                      </Button>
-                    )}
-                  </div>
-                  <p className="text-[10px] text-muted-foreground mt-1.5">Stored in SQLite, overrides <code className="font-mono">.env</code>.</p>
-                  {testRes && (
-                    <div className={`mt-1.5 text-[11px] flex items-start gap-1 ${testRes.ok ? "text-green-700" : "text-red-700"}`}>
-                      {testRes.ok ? <CheckCircle2 className="h-3 w-3 mt-0.5 flex-shrink-0" /> : <XCircle className="h-3 w-3 mt-0.5 flex-shrink-0" />}
-                      <span>{testRes.msg}</span>
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <>
-                  <div className={`flex items-center gap-2 rounded-lg ${statusColors.info} px-3 py-2.5 text-xs`}>
-                    🖥 Runs locally — <b>no API key, no cost</b>. Models come from your machine.
-                  </div>
-                  <div className="flex items-center gap-2 flex-wrap text-xs">
-                    {ollama.loading ? (
-                      <Badge variant="outline" className="text-[11px]"><Loader2 className="h-3 w-3 animate-spin mr-1" /> checking…</Badge>
-                    ) : ollama.reachable ? (
-                      <Badge variant="outline" className={`${splitStatusColor(statusColors.bullish).bg} ${splitStatusColor(statusColors.bullish).text} ${splitStatusColor(statusColors.bullish).border} text-[11px]`}>✓ Ollama running · {ollama.models.length} models</Badge>
-                    ) : (
-                      <Badge variant="outline" className={`${splitStatusColor(statusColors.bearish).bg} ${splitStatusColor(statusColors.bearish).text} ${splitStatusColor(statusColors.bearish).border} text-[11px]`}>✗ Not reachable</Badge>
-                    )}
-                    <Button size="sm" variant="outline" onClick={refreshOllama} disabled={ollama.loading}>
-                      <RefreshCw className={`h-3 w-3 ${ollama.loading ? "animate-spin" : ""}`} />
-                    </Button>
-                    <span className="font-mono text-[11px] text-muted-foreground">localhost:11434/api/tags</span>
-                  </div>
-                  {!ollama.loading && !ollama.reachable && (
-                    <div className={`text-[11px] ${statusColors.bearish} rounded-lg px-3 py-2`}>
-                      ⚠ Start it with <code className="font-mono">ollama serve</code>. Showing fallback names; analyses won&apos;t run until it&apos;s up.
-                    </div>
-                  )}
-                </>
-              )}
-
-              {/* Model selectors */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                <div>
-                  <label className="text-[11px] font-semibold text-slate-700 mb-1 block">
-                    Deep think <span className="text-muted-foreground font-normal">(research + PM)</span>
-                  </label>
-                  <select
-                    value={sel.deep}
-                    onChange={(e) => setModel("deep", e.target.value)}
-                    className="w-full px-3 py-2 rounded-md border border-border bg-background text-sm"
-                  >
-                    {optionsFor("deep").map((m) => (
-                      <option key={m} value={m}>{m}</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="text-[11px] font-semibold text-slate-700 mb-1 block">
-                    Quick think <span className="text-muted-foreground font-normal">(analysts + debates)</span>
-                  </label>
-                  <select
-                    value={sel.quick}
-                    onChange={(e) => setModel("quick", e.target.value)}
-                    className="w-full px-3 py-2 rounded-md border border-border bg-background text-sm"
-                  >
-                    {optionsFor("quick").map((m) => (
-                      <option key={m} value={m}>{m}</option>
-                    ))}
-                  </select>
-                </div>
+            {/* Model selectors */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="text-[11px] font-medium text-muted-foreground mb-1 block">
+                  Deep Think <span className="opacity-70">(synthesis + PM)</span>
+                </label>
+                <select
+                  value={sel.deep}
+                  onChange={(e) => setModel("deep", e.target.value)}
+                  className="w-full h-8 px-2.5 rounded-md border border-border bg-background text-xs"
+                >
+                  {optionsFor("deep").map((m) => (
+                    <option key={m} value={m}>{m}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="text-[11px] font-medium text-muted-foreground mb-1 block">
+                  Quick Think <span className="opacity-70">(analysts + debates)</span>
+                </label>
+                <select
+                  value={sel.quick}
+                  onChange={(e) => setModel("quick", e.target.value)}
+                  className="w-full h-8 px-2.5 rounded-md border border-border bg-background text-xs"
+                >
+                  {optionsFor("quick").map((m) => (
+                    <option key={m} value={m}>{m}</option>
+                  ))}
+                </select>
               </div>
             </div>
           </div>

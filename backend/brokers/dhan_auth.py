@@ -235,3 +235,48 @@ def fetch_dhan_profile() -> dict[str, Any]:
     if resp.status_code != 200:
         raise DhanAuthError(f"Dhan profile check failed: {data}")
     return data
+
+
+def ensure_dhan_token_on_startup() -> bool:
+    """Auto-generate or refresh Dhan access token on startup when totp_pin credentials exist.
+
+    Returns True if an active token is available after the check, False otherwise.
+    """
+    import logging
+    import os
+    from datetime import timedelta
+
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return False
+
+    logger = logging.getLogger("aquapro.dhan_auth")
+    cfg = load_dhan_config()
+    if cfg.auth_mode not in {"totp_pin", "auto"}:
+        return bool(cfg.client_id and cfg.access_token)
+    if not (cfg.client_id and cfg.pin and cfg.totp_secret):
+        return bool(cfg.client_id and cfg.access_token)
+
+    needs_refresh = not cfg.access_token
+    if not needs_refresh:
+        updated_raw = (get_setting(SETTING_KEYS["token_updated_at"]) or "").strip()
+        if updated_raw:
+            try:
+                updated_dt = datetime.fromisoformat(updated_raw.replace("Z", "+00:00"))
+                if updated_dt.tzinfo is None:
+                    updated_dt = updated_dt.replace(tzinfo=timezone.utc)
+                if datetime.now(timezone.utc) - updated_dt >= timedelta(hours=20):
+                    needs_refresh = True
+            except Exception:
+                pass
+
+    if not needs_refresh:
+        return True
+
+    try:
+        generate_token_with_totp()
+        logger.info("DhanHQ v2 access token auto-authenticated via totp_pin on startup.")
+        return True
+    except Exception as exc:
+        logger.warning("DhanHQ v2 startup totp_pin authentication skipped/failed: %s", exc)
+        return False
+

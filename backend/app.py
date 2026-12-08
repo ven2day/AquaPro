@@ -33,6 +33,9 @@ async def lifespan(app: FastAPI):
     load_api_keys_into_env()
     # Apply saved LLM config to DEFAULT_CONFIG
     apply_llm_config_to_default()
+    # Auto-authenticate DhanHQ v2 if totp_pin credentials are configured
+    from backend.brokers.dhan_auth import ensure_dhan_token_on_startup
+    ensure_dhan_token_on_startup()
     start_live_cache_refresher()
     start_auto_scanner_loop()
     try:

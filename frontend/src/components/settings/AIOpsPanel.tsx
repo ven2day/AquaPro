@@ -132,11 +132,11 @@ export function AIOpsPanel() {
 
   return (
     <Card id="ai-ops" className="border-primary/25">
-      <CardHeader className="pb-3">
+      <CardHeader className="pb-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <CardTitle className="text-lg flex items-center gap-2">
-              <Cpu className="h-5 w-5 text-primary" />
+            <CardTitle className="text-base flex items-center gap-2">
+              <Cpu className="h-4 w-4 text-primary" />
               AI Ops &amp; USD Budget Tracker
               {b && (
                 <Badge
@@ -149,62 +149,62 @@ export function AIOpsPanel() {
                         : "border-emerald-500/40 text-emerald-500"
                   }
                 >
-                  ${b.remaining_usd.toFixed(4)} left of ${b.limit_usd.toFixed(2)} USD
+                  ${b.remaining_usd.toFixed(2)} / ${b.limit_usd.toFixed(2)} left
                 </Badge>
               )}
             </CardTitle>
-            <CardDescription>
-              Tracks exact tokens and USD cost per Gemini call, plus remaining pending balance under your ${b?.limit_usd.toFixed(2) ?? "30.00"} spending cap.
+            <CardDescription className="text-xs">
+              Per-call Gemini token &amp; USD spend ledger with automatic spending cap.
             </CardDescription>
           </div>
           <div className="flex items-center gap-1.5">
-            <Button type="button" size="sm" variant="outline" className="h-8 gap-1 text-xs" onClick={() => void loadSummary()}>
+            <Button type="button" size="sm" variant="outline" className="h-7 gap-1 text-xs" onClick={() => void loadSummary()}>
               <RefreshCw className="h-3 w-3" />
               Refresh
             </Button>
-            <Button type="button" size="sm" variant="ghost" className="h-8 gap-1 text-xs text-muted-foreground" onClick={() => void handleReset()}>
+            <Button type="button" size="sm" variant="ghost" className="h-7 gap-1 text-xs text-muted-foreground" onClick={() => void handleReset()}>
               <RotateCcw className="h-3 w-3" />
-              Reset Ledger
+              Reset
             </Button>
           </div>
         </div>
       </CardHeader>
 
-      <CardContent className="space-y-4">
+      <CardContent className="space-y-3">
         {summary && b && (
           <>
             {/* Budget Cards & Progress Bar */}
             <div className="space-y-2">
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
-                <div className="rounded-md border border-border p-2.5">
-                  <p className="text-muted-foreground">Pending / Remaining</p>
-                  <p className={`text-base font-bold tabular-nums ${b.status === "exhausted" ? "text-red-500" : "text-emerald-500"}`}>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                <div className="rounded-md border border-border px-2.5 py-2">
+                  <p className="text-[11px] text-muted-foreground">Remaining</p>
+                  <p className={`text-sm font-bold tabular-nums ${b.status === "exhausted" ? "text-red-500" : "text-emerald-500"}`}>
                     ${b.remaining_usd.toFixed(4)}
                   </p>
                   <p className="text-[11px] text-muted-foreground">≈ ₹{b.remaining_inr.toLocaleString("en-IN")}</p>
                 </div>
-                <div className="rounded-md border border-border p-2.5">
-                  <p className="text-muted-foreground">Total Spent</p>
-                  <p className="text-base font-bold tabular-nums">${b.spent_usd.toFixed(4)}</p>
+                <div className="rounded-md border border-border px-2.5 py-2">
+                  <p className="text-[11px] text-muted-foreground">Spent</p>
+                  <p className="text-sm font-bold tabular-nums">${b.spent_usd.toFixed(4)}</p>
                   <p className="text-[11px] text-muted-foreground">≈ ₹{b.spent_inr.toLocaleString("en-IN")} ({b.used_pct}%)</p>
                 </div>
-                <div className="rounded-md border border-border p-2.5">
-                  <p className="text-muted-foreground">LLM Calls / Avg Cost</p>
-                  <p className="text-base font-bold tabular-nums">{summary.totals.total_calls} calls</p>
+                <div className="rounded-md border border-border px-2.5 py-2">
+                  <p className="text-[11px] text-muted-foreground">Calls / Avg</p>
+                  <p className="text-sm font-bold tabular-nums">{summary.totals.total_calls} calls</p>
                   <p className="text-[11px] text-muted-foreground">
                     ${summary.totals.avg_cost_per_call_usd.toFixed(5)} / call
                   </p>
                 </div>
-                <div className="rounded-md border border-border p-2.5">
-                  <p className="text-muted-foreground">Tokens (In / Out)</p>
-                  <p className="text-base font-bold tabular-nums">{summary.totals.total_tokens.toLocaleString()}</p>
+                <div className="rounded-md border border-border px-2.5 py-2">
+                  <p className="text-[11px] text-muted-foreground">Tokens (In / Out)</p>
+                  <p className="text-sm font-bold tabular-nums">{summary.totals.total_tokens.toLocaleString()}</p>
                   <p className="text-[11px] text-muted-foreground">
-                    {summary.totals.tokens_in.toLocaleString()} in · {summary.totals.tokens_out.toLocaleString()} out
+                    {summary.totals.tokens_in.toLocaleString()} / {summary.totals.tokens_out.toLocaleString()}
                   </p>
                 </div>
               </div>
 
-              <div className="h-2 w-full rounded-full bg-secondary overflow-hidden">
+              <div className="h-1.5 w-full rounded-full bg-secondary overflow-hidden">
                 <div
                   className={`h-full transition-all ${barColor}`}
                   style={{ width: `${Math.min(100, b.used_pct)}%` }}
@@ -213,19 +213,19 @@ export function AIOpsPanel() {
             </div>
 
             {/* Budget Guardrail Controls */}
-            <div className="flex flex-wrap items-end gap-3 rounded-md border border-border bg-muted/20 p-3 text-xs">
-              <div>
-                <label className="text-muted-foreground block mb-1">USD Spending Limit ($)</label>
+            <div className="flex flex-wrap items-center gap-3 rounded-md border border-border bg-muted/20 px-3 py-2 text-xs">
+              <div className="flex items-center gap-2">
+                <label className="text-muted-foreground whitespace-nowrap">Budget Cap ($)</label>
                 <Input
                   type="number"
                   min={0}
                   step="1"
                   value={limitInput}
                   onChange={(e) => setLimitInput(e.target.value)}
-                  className="h-8 w-28 text-xs"
+                  className="h-7 w-24 text-xs"
                 />
               </div>
-              <label className="inline-flex items-center gap-2 h-8 cursor-pointer">
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={hardStop}
@@ -233,36 +233,36 @@ export function AIOpsPanel() {
                 />
                 <span className="inline-flex items-center gap-1">
                   <ShieldAlert className="h-3.5 w-3.5 text-amber-500" />
-                  Hard-stop Gemini calls once limit is reached
+                  Hard-stop at limit
                 </span>
               </label>
-              <Button type="button" size="sm" className="h-8 text-xs ml-auto" onClick={() => void handleSaveBudget()} disabled={saving}>
-                {saving ? "Saving…" : "Save Budget Cap"}
+              <Button type="button" size="sm" className="h-7 text-xs ml-auto" onClick={() => void handleSaveBudget()} disabled={saving}>
+                {saving ? "Saving…" : "Save Cap"}
               </Button>
             </div>
 
             {/* Breakdown by Model */}
             {summary.by_model.length > 0 && (
               <div>
-                <p className="text-xs font-semibold mb-1.5">Spend by Model</p>
+                <p className="text-xs font-semibold mb-1">Spend by Model</p>
                 <Table>
                   <TableHeader>
                     <TableRow>
-                      <TableHead className="text-xs">Model</TableHead>
-                      <TableHead className="text-xs text-right">Calls</TableHead>
-                      <TableHead className="text-xs text-right">Input Tokens</TableHead>
-                      <TableHead className="text-xs text-right">Output Tokens</TableHead>
-                      <TableHead className="text-xs text-right">Total Cost (USD)</TableHead>
+                      <TableHead className="h-8 text-xs">Model</TableHead>
+                      <TableHead className="h-8 text-xs text-right">Calls</TableHead>
+                      <TableHead className="h-8 text-xs text-right">Input</TableHead>
+                      <TableHead className="h-8 text-xs text-right">Output</TableHead>
+                      <TableHead className="h-8 text-xs text-right">Cost (USD)</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {summary.by_model.map((m) => (
                       <TableRow key={m.model}>
-                        <TableCell className="text-xs font-mono">{m.model}</TableCell>
-                        <TableCell className="text-xs text-right tabular-nums">{m.calls}</TableCell>
-                        <TableCell className="text-xs text-right tabular-nums">{m.tokens_in.toLocaleString()}</TableCell>
-                        <TableCell className="text-xs text-right tabular-nums">{m.tokens_out.toLocaleString()}</TableCell>
-                        <TableCell className="text-xs text-right font-semibold tabular-nums">${m.cost_usd.toFixed(6)}</TableCell>
+                        <TableCell className="py-1.5 text-xs font-mono">{m.model}</TableCell>
+                        <TableCell className="py-1.5 text-xs text-right tabular-nums">{m.calls}</TableCell>
+                        <TableCell className="py-1.5 text-xs text-right tabular-nums">{m.tokens_in.toLocaleString()}</TableCell>
+                        <TableCell className="py-1.5 text-xs text-right tabular-nums">{m.tokens_out.toLocaleString()}</TableCell>
+                        <TableCell className="py-1.5 text-xs text-right font-semibold tabular-nums">${m.cost_usd.toFixed(6)}</TableCell>
                       </TableRow>
                     ))}
                   </TableBody>
@@ -271,44 +271,44 @@ export function AIOpsPanel() {
             )}
 
             {/* Per-Call Audit Ledger */}
-            <div>
-              <p className="text-xs font-semibold mb-1.5">Per-Call Cost Log (latest {summary.recent_calls.length} calls)</p>
-              {summary.recent_calls.length === 0 ? (
-                <p className="text-xs text-muted-foreground rounded-md border border-dashed border-border p-4 text-center">
-                  No Gemini LLM calls logged yet. Scanners, Top Picks, Technicals, and Forward Tests run at $0.0000 (₹0 AI).
-                </p>
-              ) : (
-                <ScrollArea className="h-[240px] rounded-md border border-border">
+            {summary.recent_calls.length === 0 ? (
+              <p className="text-xs text-muted-foreground rounded-md border border-dashed border-border px-3 py-2 text-center">
+                No LLM calls logged yet — scanners, Top Picks, Technicals, and Forward Tests run at $0.0000.
+              </p>
+            ) : (
+              <div>
+                <p className="text-xs font-semibold mb-1">Recent Calls ({summary.recent_calls.length})</p>
+                <ScrollArea className="h-[220px] rounded-md border border-border">
                   <Table>
                     <TableHeader>
                       <TableRow>
-                        <TableHead className="text-xs">Time (UTC)</TableHead>
-                        <TableHead className="text-xs">Operation</TableHead>
-                        <TableHead className="text-xs">Ticker</TableHead>
-                        <TableHead className="text-xs">Model</TableHead>
-                        <TableHead className="text-xs text-right">Tokens (In/Out)</TableHead>
-                        <TableHead className="text-xs text-right">Cost Used</TableHead>
-                        <TableHead className="text-xs text-right">Latency</TableHead>
-                        <TableHead className="text-xs">Status</TableHead>
+                        <TableHead className="h-8 text-xs">Time (UTC)</TableHead>
+                        <TableHead className="h-8 text-xs">Operation</TableHead>
+                        <TableHead className="h-8 text-xs">Ticker</TableHead>
+                        <TableHead className="h-8 text-xs">Model</TableHead>
+                        <TableHead className="h-8 text-xs text-right">Tokens</TableHead>
+                        <TableHead className="h-8 text-xs text-right">Cost</TableHead>
+                        <TableHead className="h-8 text-xs text-right">Latency</TableHead>
+                        <TableHead className="h-8 text-xs">Status</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
                       {summary.recent_calls.map((c) => (
                         <TableRow key={c.id}>
-                          <TableCell className="text-[11px] text-muted-foreground">{c.created_at}</TableCell>
-                          <TableCell className="text-xs">{c.operation}</TableCell>
-                          <TableCell className="text-xs font-medium">{c.ticker || "-"}</TableCell>
-                          <TableCell className="text-[11px] font-mono">{c.model}</TableCell>
-                          <TableCell className="text-xs text-right tabular-nums">
+                          <TableCell className="py-1.5 text-[11px] text-muted-foreground">{c.created_at}</TableCell>
+                          <TableCell className="py-1.5 text-xs">{c.operation}</TableCell>
+                          <TableCell className="py-1.5 text-xs font-medium">{c.ticker || "-"}</TableCell>
+                          <TableCell className="py-1.5 text-[11px] font-mono">{c.model}</TableCell>
+                          <TableCell className="py-1.5 text-xs text-right tabular-nums">
                             {c.tokens_in.toLocaleString()} / {c.tokens_out.toLocaleString()}
                           </TableCell>
-                          <TableCell className="text-xs text-right font-semibold tabular-nums">
+                          <TableCell className="py-1.5 text-xs text-right font-semibold tabular-nums">
                             ${c.cost_usd.toFixed(6)}
                           </TableCell>
-                          <TableCell className="text-xs text-right tabular-nums">
+                          <TableCell className="py-1.5 text-xs text-right tabular-nums">
                             {c.latency_ms !== null ? `${Math.round(c.latency_ms)}ms` : "-"}
                           </TableCell>
-                          <TableCell className="text-xs">
+                          <TableCell className="py-1.5 text-xs">
                             <Badge variant="outline" className="text-[10px]">
                               {c.status}
                             </Badge>
@@ -318,8 +318,8 @@ export function AIOpsPanel() {
                     </TableBody>
                   </Table>
                 </ScrollArea>
-              )}
-            </div>
+              </div>
+            )}
           </>
         )}
       </CardContent>
