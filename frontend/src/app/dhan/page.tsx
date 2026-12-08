@@ -23,10 +23,29 @@ import {
   syncDhanPositions,
 } from "@/lib/api";
 import { toast } from "sonner";
+import { errorMessage } from "@/lib/utils";
 import { Zap, KeyRound, TrendingUp, Building2, Newspaper, Radio } from "lucide-react";
 
+interface DhanStatus {
+  token_active?: boolean;
+  masked_client_id?: string;
+  auth_mode?: string;
+}
+
+interface CasStatus {
+  running?: boolean;
+  connected?: boolean;
+  [key: string]: unknown;
+}
+
+interface DhanActionResponse {
+  dhan?: DhanStatus;
+  login_url?: string;
+  synced_count?: number;
+}
+
 export default function DhanHubPage() {
-  const [status, setStatus] = useState<any>(null);
+  const [status, setStatus] = useState<DhanStatus | null>(null);
   const [clientId, setClientId] = useState("");
   const [accessToken, setAccessToken] = useState("");
   const [pin, setPin] = useState("");
@@ -40,26 +59,26 @@ export default function DhanHubPage() {
   // Data API states
   const [symbol, setSymbol] = useState("RELIANCE");
   const [timeframe, setTimeframe] = useState("D");
-  const [companyInfo, setCompanyInfo] = useState<any>(null);
-  const [dhanTech, setDhanTech] = useState<any>(null);
+  const [companyInfo, setCompanyInfo] = useState<unknown>(null);
+  const [dhanTech, setDhanTech] = useState<unknown>(null);
 
   const [moverSegment, setMoverSegment] = useState("NSE_EQ");
   const [moverInstrument, setMoverInstrument] = useState("EQUITY");
   const [moverCategory, setMoverCategory] = useState("PRICE_GAINERS");
   const [moverUniverse, setMoverUniverse] = useState("NIFTY_50");
-  const [movers, setMovers] = useState<any>(null);
+  const [movers, setMovers] = useState<unknown>(null);
 
   const [newsCategory, setNewsCategory] = useState("ALL");
   const [newsUniverse, setNewsUniverse] = useState("");
-  const [newsList, setNewsList] = useState<any>(null);
+  const [newsList, setNewsList] = useState<unknown>(null);
 
   const [casSymbols, setCasSymbols] = useState("RELIANCE, TCS, HDFCBANK");
-  const [casState, setCasState] = useState<any>(null);
+  const [casState, setCasState] = useState<CasStatus | null>(null);
   const [loading, setLoading] = useState(false);
 
   async function refreshStatus() {
     try {
-      const [s, c] = await Promise.all([getDhanStatus(), getCasStatus()]);
+      const [s, c] = (await Promise.all([getDhanStatus(), getCasStatus()])) as [DhanStatus, CasStatus];
       setStatus(s);
       setCasState(c);
     } catch {
@@ -74,7 +93,9 @@ export default function DhanHubPage() {
   useEffect(() => {
     if (!casState?.running) return;
     const id = setInterval(() => {
-      void getCasStatus().then(setCasState).catch(() => {});
+      void getCasStatus()
+        .then((res) => setCasState(res as CasStatus))
+        .catch(() => {});
     }, 2000);
     return () => clearInterval(id);
   }, [casState?.running]);
@@ -88,12 +109,12 @@ export default function DhanHubPage() {
         totp_secret: totpSecret || undefined,
         api_key: apiKey || undefined,
         api_secret: apiSecret || undefined,
-      })) as any;
-      setStatus(res.dhan);
+      })) as DhanActionResponse;
+      setStatus(res.dhan ?? null);
       setAccessToken("");
       toast.success("DhanHQ v2 credentials saved (server-side only)");
-    } catch (err: any) {
-      toast.error(err?.message || "Failed to save Dhan credentials");
+    } catch (err: unknown) {
+      toast.error(errorMessage(err, "Failed to save Dhan credentials"));
     }
   }
 
@@ -104,12 +125,12 @@ export default function DhanHubPage() {
         client_id: clientId || undefined,
         pin: pin || undefined,
         totp_code: totpCode || undefined,
-      })) as any;
-      setStatus(res.dhan);
+      })) as DhanActionResponse;
+      setStatus(res.dhan ?? null);
       setTotpCode("");
       toast.success("DhanHQ v2 authenticated via PIN + TOTP");
-    } catch (err: any) {
-      toast.error(err?.message || "TOTP auth failed");
+    } catch (err: unknown) {
+      toast.error(errorMessage(err, "TOTP auth failed"));
     } finally {
       setLoading(false);
     }
@@ -121,42 +142,42 @@ export default function DhanHubPage() {
         client_id: clientId || undefined,
         api_key: apiKey || undefined,
         api_secret: apiSecret || undefined,
-      })) as any;
-      setConsentUrl(res.login_url);
+      })) as DhanActionResponse;
+      setConsentUrl(res.login_url || "");
       toast.success("Consent URL generated. Authorize in browser, then paste tokenId.");
-    } catch (err: any) {
-      toast.error(err?.message || "Consent start failed");
+    } catch (err: unknown) {
+      toast.error(errorMessage(err, "Consent start failed"));
     }
   }
 
   async function handleConsentConsume() {
     if (!tokenId.trim()) return;
     try {
-      const res = (await consumeDhanConsent({ token_id: tokenId.trim() })) as any;
-      setStatus(res.dhan);
+      const res = (await consumeDhanConsent({ token_id: tokenId.trim() })) as DhanActionResponse;
+      setStatus(res.dhan ?? null);
       setTokenId("");
       toast.success("DhanHQ v2 token activated via consent!");
-    } catch (err: any) {
-      toast.error(err?.message || "Consent consume failed");
+    } catch (err: unknown) {
+      toast.error(errorMessage(err, "Consent consume failed"));
     }
   }
 
   async function handleRenew() {
     try {
-      const res = (await renewDhanToken()) as any;
-      setStatus(res.dhan);
+      const res = (await renewDhanToken()) as DhanActionResponse;
+      setStatus(res.dhan ?? null);
       toast.success("Access token renewed");
-    } catch (err: any) {
-      toast.error(err?.message || "Token renewal failed");
+    } catch (err: unknown) {
+      toast.error(errorMessage(err, "Token renewal failed"));
     }
   }
 
   async function handleSyncHoldings() {
     try {
-      const res = (await syncDhanPositions()) as any;
-      toast.success(`Synced ${res.synced_count} Dhan holdings (read-only)`);
-    } catch (err: any) {
-      toast.error(err?.message || "Holdings sync failed");
+      const res = (await syncDhanPositions()) as DhanActionResponse;
+      toast.success(`Synced ${res.synced_count ?? 0} Dhan holdings (read-only)`);
+    } catch (err: unknown) {
+      toast.error(errorMessage(err, "Holdings sync failed"));
     }
   }
 
@@ -169,8 +190,8 @@ export default function DhanHubPage() {
       ]);
       setCompanyInfo(ci);
       setDhanTech(ti);
-    } catch (err: any) {
-      toast.error(err?.message || "Failed to fetch Dhan stock data");
+    } catch (err: unknown) {
+      toast.error(errorMessage(err, "Failed to fetch Dhan stock data"));
     } finally {
       setLoading(false);
     }
@@ -187,8 +208,8 @@ export default function DhanHubPage() {
         limit: 20,
       });
       setMovers(res);
-    } catch (err: any) {
-      toast.error(err?.message || "Market Movers request failed");
+    } catch (err: unknown) {
+      toast.error(errorMessage(err, "Market Movers request failed"));
     } finally {
       setLoading(false);
     }
@@ -203,8 +224,8 @@ export default function DhanHubPage() {
         limit: 20,
       });
       setNewsList(res);
-    } catch (err: any) {
-      toast.error(err?.message || "Dhan News request failed");
+    } catch (err: unknown) {
+      toast.error(errorMessage(err, "Dhan News request failed"));
     } finally {
       setLoading(false);
     }
@@ -213,21 +234,21 @@ export default function DhanHubPage() {
   async function handleStartCas() {
     try {
       const syms = casSymbols.split(",").map((s) => s.trim().toUpperCase()).filter(Boolean);
-      const res = await startCasFeed(syms);
+      const res = (await startCasFeed(syms)) as CasStatus;
       setCasState(res);
       toast.success("CAS Live Feed started");
-    } catch (err: any) {
-      toast.error(err?.message || "Failed to start CAS Live Feed");
+    } catch (err: unknown) {
+      toast.error(errorMessage(err, "Failed to start CAS Live Feed"));
     }
   }
 
   async function handleStopCas() {
     try {
-      const res = await stopCasFeed();
+      const res = (await stopCasFeed()) as CasStatus;
       setCasState(res);
       toast.info("CAS Live Feed stopped");
-    } catch (err: any) {
-      toast.error(err?.message || "Failed to stop CAS Live Feed");
+    } catch (err: unknown) {
+      toast.error(errorMessage(err, "Failed to stop CAS Live Feed"));
     }
   }
 
@@ -315,7 +336,7 @@ export default function DhanHubPage() {
               </Button>
             </CardContent>
           </Card>
-          {(companyInfo || dhanTech) && (
+          {(companyInfo !== null || dhanTech !== null) && (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
               <Card>
                 <CardHeader><CardTitle className="text-base">Company Info (CO, RATIOS, SHP)</CardTitle></CardHeader>
@@ -361,7 +382,7 @@ export default function DhanHubPage() {
               <Button onClick={handleFetchMovers} disabled={loading}>Fetch Market Movers</Button>
             </CardContent>
           </Card>
-          {movers && (
+          {movers !== null && (
             <Card>
               <CardContent className="pt-6"><pre className="text-xs overflow-auto max-h-96">{JSON.stringify(movers, null, 2)}</pre></CardContent>
             </Card>
@@ -384,7 +405,7 @@ export default function DhanHubPage() {
               <Button onClick={handleFetchNews} disabled={loading}>Fetch Dhan News</Button>
             </CardContent>
           </Card>
-          {newsList && (
+          {newsList !== null && (
             <Card>
               <CardContent className="pt-6"><pre className="text-xs overflow-auto max-h-96">{JSON.stringify(newsList, null, 2)}</pre></CardContent>
             </Card>

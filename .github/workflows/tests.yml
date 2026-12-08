@@ -28,9 +28,9 @@ jobs:
           cache: pip
           cache-dependency-path: requirements.txt
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: pip install -r requirements.txt pytest
       - name: Run tests
-        run: python -m unittest discover -s tests
+        run: python -m pytest -q
 
   frontend:
     name: Frontend typecheck and build

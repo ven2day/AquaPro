@@ -13,11 +13,39 @@ import {
   runFloorTick,
 } from "@/lib/api";
 import { toast } from "sonner";
+import { errorMessage } from "@/lib/utils";
 import { Bot, Play, RotateCcw, TrendingUp } from "lucide-react";
 
+interface FloorAccountSummary {
+  name: string;
+  persona: string;
+  model_name: string;
+  balance: number;
+  initial_balance: number;
+  portfolio_value: number;
+  pnl: number;
+  pnl_pct: number;
+  strategy: string;
+  holdings: Record<string, number>;
+  transactions_count: number;
+  candles_15min?: unknown[];
+}
+
+interface FloorLogEntry {
+  id: number;
+  account_name: string;
+  log_type: string;
+  message: string;
+}
+
+interface FloorTickResponse {
+  market_open?: boolean;
+  actions?: unknown[];
+}
+
 export default function TradingFloorPage() {
-  const [accounts, setAccounts] = useState<any[]>([]);
-  const [logs, setLogs] = useState<any[]>([]);
+  const [accounts, setAccounts] = useState<FloorAccountSummary[]>([]);
+  const [logs, setLogs] = useState<FloorLogEntry[]>([]);
   const [initialLoading, setInitialLoading] = useState(true);
   const [loading, setLoading] = useState(false);
   const [selectedAccount, setSelectedAccount] = useState("warren");
@@ -26,11 +54,11 @@ export default function TradingFloorPage() {
 
   async function refresh() {
     try {
-      const res = (await getFloorAccounts()) as { accounts: any[]; logs: any[] };
+      const res = (await getFloorAccounts()) as { accounts: FloorAccountSummary[]; logs: FloorLogEntry[] };
       setAccounts(res.accounts || []);
       setLogs(res.logs || []);
-    } catch (err: any) {
-      toast.error(err?.message || "Could not load Trading Floor");
+    } catch (err: unknown) {
+      toast.error(errorMessage(err, "Could not load Trading Floor"));
     } finally {
       setInitialLoading(false);
     }
@@ -43,13 +71,13 @@ export default function TradingFloorPage() {
   async function handleRunTick(forceOpen?: boolean) {
     setLoading(true);
     try {
-      const res = (await runFloorTick({ market_open: forceOpen ?? null })) as any;
+      const res = (await runFloorTick({ market_open: forceOpen ?? null })) as FloorTickResponse;
       toast.success(
         `Tick complete (${res.market_open ? "Market Open" : "Research Mode"}, ${res.actions?.length || 0} actions)`
       );
       await refresh();
-    } catch (err: any) {
-      toast.error(err?.message || "Floor tick failed");
+    } catch (err: unknown) {
+      toast.error(errorMessage(err, "Floor tick failed"));
     } finally {
       setLoading(false);
     }
@@ -70,8 +98,8 @@ export default function TradingFloorPage() {
       });
       toast.success(`${side.toUpperCase()} executed for ${selectedAccount}`);
       await refresh();
-    } catch (err: any) {
-      toast.error(err?.message || "Order failed");
+    } catch (err: unknown) {
+      toast.error(errorMessage(err, "Order failed"));
     }
   }
 
@@ -80,8 +108,8 @@ export default function TradingFloorPage() {
       await floorResetAccount(name);
       toast.success(`Reset ${name} to ₹1,00,000`);
       await refresh();
-    } catch (err: any) {
-      toast.error(err?.message || "Reset failed");
+    } catch (err: unknown) {
+      toast.error(errorMessage(err, "Reset failed"));
     }
   }
 
