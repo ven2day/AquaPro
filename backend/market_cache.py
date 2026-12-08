@@ -596,6 +596,83 @@ def normalize_yf_symbol(ticker: str) -> str:
     return f"{s}.NS"
 
 
+def _nse_bucket_start_and_close(ts: pd.Timestamp, interval: str) -> tuple[pd.Timestamp, pd.Timestamp]:
+    """Map an IST timestamp to its NSE session-aligned 2h or 4h candle start and close."""
+    ts_ist = ts.tz_localize(IST) if ts.tzinfo is None else ts.tz_convert(IST)
+    d = ts_ist.date()
+    mins = ts_ist.hour * 60 + ts_ist.minute
+    if interval == "2h":
+        if mins < 11 * 60 + 15:
+            start_t, end_t = dtime(9, 15), dtime(11, 15)
+        elif mins < 13 * 60 + 15:
+            start_t, end_t = dtime(11, 15), dtime(13, 15)
+        else:
+            start_t, end_t = dtime(13, 15), dtime(15, 30)
+    else:  # "4h"
+        if mins < 13 * 60 + 15:
+            start_t, end_t = dtime(9, 15), dtime(13, 15)
+        else:
+            start_t, end_t = dtime(13, 15), dtime(15, 30)
+    return (
+        pd.Timestamp(datetime.combine(d, start_t), tz=IST),
+        pd.Timestamp(datetime.combine(d, end_t), tz=IST),
+    )
+
+
+def is_bar_forming(bar_ts: Any, interval: str) -> bool:
+    """Return True if the given 2h/4h bucket candle has not yet closed in IST."""
+    if interval not in ("2h", "4h") or bar_ts is None:
+        return False
+    try:
+        ts = pd.Timestamp(bar_ts)
+        _, close_ts = _nse_bucket_start_and_close(ts, interval)
+        now_ist = pd.Timestamp(datetime.now(IST))
+        return now_ist < close_ts
+    except Exception:
+        return False
+
+
+def resample_nse_intraday(
+    df_1h: pd.DataFrame,
+    interval: str,
+    include_forming: bool = True,
+) -> pd.DataFrame:
+    """Resample 1h OHLCV candles into NSE session-aligned 2h or 4h candles (09:15 IST anchor)."""
+    if df_1h is None or df_1h.empty or interval not in ("2h", "4h"):
+        return df_1h if df_1h is not None else pd.DataFrame()
+
+    df = _sanitize_ohlcv_df(df_1h)
+    if df.empty:
+        return pd.DataFrame()
+
+    idx = pd.to_datetime(df.index, errors="coerce")
+    valid_mask = ~idx.isna()
+    df = df.loc[valid_mask].copy()
+    idx = idx[valid_mask]
+    if getattr(idx, "tz", None) is None:
+        idx = idx.tz_localize(IST)
+    else:
+        idx = idx.tz_convert(IST)
+    df.index = idx
+
+    buckets = [_nse_bucket_start_and_close(ts, interval)[0] for ts in df.index]
+    df["_bucket"] = buckets
+    agg = df.groupby("_bucket", sort=True).agg(
+        Open=("Open", "first"),
+        High=("High", "max"),
+        Low=("Low", "min"),
+        Close=("Close", "last"),
+        Volume=("Volume", "sum"),
+    )
+    agg.index.name = "Datetime"
+    agg = _sanitize_ohlcv_df(agg)
+
+    if not include_forming and not agg.empty and is_bar_forming(agg.index[-1], interval):
+        agg = agg.iloc[:-1]
+
+    return agg
+
+
 def get_history_meta(
     ticker: str,
     period: str = "6mo",
@@ -604,6 +681,22 @@ def get_history_meta(
     force_refresh: bool = False,
 ) -> tuple[pd.DataFrame, Dict[str, Any]]:
     """Fetch OHLCV history plus wall-clock freshness & provenance metadata."""
+    if interval in ("2h", "4h"):
+        df_1h, meta = get_history_meta(
+            ticker,
+            period=period,
+            interval="1h",
+            ttl_seconds=ttl_seconds,
+            force_refresh=force_refresh,
+        )
+        resampled = resample_nse_intraday(df_1h, interval, include_forming=True)
+        out_meta = dict(meta)
+        out_meta["interval"] = interval
+        out_meta["bars"] = int(len(resampled))
+        out_meta["latest_bar"] = _extract_latest_bar(resampled)
+        out_meta["is_forming"] = bool(not resampled.empty and is_bar_forming(resampled.index[-1], interval))
+        return resampled, out_meta
+
     _ensure_hydrated()
     symbol = normalize_yf_symbol(ticker)
     if not symbol:
@@ -853,7 +946,8 @@ def peek_history_meta(
     """Read metadata for a cached history entry without decoding frames or network calls."""
     _ensure_hydrated()
     symbol = normalize_yf_symbol(ticker)
-    key = (symbol, period, interval)
+    lookup_interval = "1h" if interval in ("2h", "4h") else interval
+    key = (symbol, period, lookup_interval)
     now = time.monotonic()
     ttl = _ttl_seconds()
     with _CACHE_LOCK:
@@ -865,6 +959,7 @@ def peek_history_meta(
         age = round(max(0.0, now - mono_ts), 1)
         out = dict(meta)
         out["symbol"] = symbol
+        out["interval"] = interval
         out["age_seconds"] = age
         out["within_ttl"] = age < ttl
         out["is_stale_bar"] = is_bar_date_stale(out.get("latest_bar"))
@@ -880,6 +975,22 @@ def prefetch_histories(
     force_refresh: bool = False,
 ) -> dict[str, pd.DataFrame]:
     """Batch-load SQLite L2/L3 first, then incrementally update tails or download missing tickers."""
+    if interval in ("2h", "4h"):
+        raw_map = prefetch_histories(
+            tickers,
+            period=period,
+            interval="1h",
+            ttl_seconds=ttl_seconds,
+            max_workers=max_workers,
+            force_refresh=force_refresh,
+        )
+        out: dict[str, pd.DataFrame] = {}
+        for sym, df in raw_map.items():
+            res = resample_nse_intraday(df, interval, include_forming=True)
+            if not res.empty:
+                out[sym] = res
+        return out
+
     _ensure_hydrated()
     ttl = ttl_seconds if ttl_seconds is not None else _ttl_seconds()
     now = time.monotonic()

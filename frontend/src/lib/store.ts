@@ -18,9 +18,13 @@ export interface RecommendationSignal {
   weight: number;
 }
 
+export type RecommendationInterval = "1d" | "2h" | "4h";
+
 export interface RecommendationItem {
   ticker: string;
   symbol: string;
+  interval?: RecommendationInterval;
+  bar_status?: "FORMING" | "CLOSED";
   price: number;
   change_pct: number;
   rsi: number | null;
@@ -45,8 +49,11 @@ export interface RecommendationItem {
   setup_type?: string;
   trade_plan?: {
     entry_limit: number;
+    entry_zone_low?: number;
+    entry_zone_high?: number;
     stop_loss: number;
     target_1: number;
+    target_2?: number;
     atr_14: number;
     rr_ratio: number;
   };
@@ -63,6 +70,8 @@ export interface DataFreshnessSummary {
   refreshed_at_ist: string;
   expected_trading_date: string;
   force_refresh?: boolean;
+  interval?: RecommendationInterval;
+  include_forming?: boolean;
   total_symbols: number;
   analyzed_ok: number;
   failed_count: number;
@@ -78,6 +87,8 @@ export interface DataFreshnessSummary {
 
 export interface RecommendationsPayload {
   universe: string;
+  interval?: RecommendationInterval;
+  include_forming?: boolean;
   total_analyzed: number;
   total_with_signals: number;
   market_bias: unknown;
@@ -99,16 +110,27 @@ interface RecommendationWorkflowState {
   picks: RecommendationItem[];
   universe: string;
   minSignals: number;
+  interval: RecommendationInterval;
+  includeForming: boolean;
   selectedTicker: string;
   source: "recommendations" | "dashboard" | null;
   updatedAt: string | null;
 
   setRecommendations: (
     data: RecommendationsPayload,
-    opts?: { universe?: string; minSignals?: number; source?: "recommendations" | "dashboard"; force?: boolean },
+    opts?: {
+      universe?: string;
+      minSignals?: number;
+      interval?: RecommendationInterval;
+      includeForming?: boolean;
+      source?: "recommendations" | "dashboard";
+      force?: boolean;
+    },
   ) => void;
   setUniverse: (universe: string) => void;
   setMinSignals: (minSignals: number) => void;
+  setInterval: (interval: RecommendationInterval) => void;
+  setIncludeForming: (includeForming: boolean) => void;
   setSelectedTicker: (ticker: string) => void;
   clearRecommendations: () => void;
 }
@@ -129,6 +151,8 @@ export const useRecommendationWorkflowStore = create<RecommendationWorkflowState
       picks: [],
       universe: "nifty100",
       minSignals: 2,
+      interval: "1d",
+      includeForming: true,
       selectedTicker: "",
       source: null,
       updatedAt: null,
@@ -145,6 +169,8 @@ export const useRecommendationWorkflowStore = create<RecommendationWorkflowState
           picks,
           universe: opts.universe ?? data.universe ?? cur.universe,
           minSignals: opts.minSignals ?? cur.minSignals,
+          interval: opts.interval ?? data.interval ?? cur.interval,
+          includeForming: opts.includeForming ?? data.include_forming ?? cur.includeForming,
           selectedTicker: picks[0]?.ticker || "",
           source: opts.source ?? "recommendations",
           updatedAt: new Date().toISOString(),
@@ -153,6 +179,8 @@ export const useRecommendationWorkflowStore = create<RecommendationWorkflowState
 
       setUniverse: (universe) => set({ universe }),
       setMinSignals: (minSignals) => set({ minSignals }),
+      setInterval: (interval) => set({ interval }),
+      setIncludeForming: (includeForming) => set({ includeForming }),
       setSelectedTicker: (ticker) => set({ selectedTicker: ticker }),
       clearRecommendations: () =>
         set({ data: null, picks: [], selectedTicker: "", source: null, updatedAt: null }),

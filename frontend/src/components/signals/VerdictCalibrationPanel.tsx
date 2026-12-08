@@ -168,19 +168,20 @@ export function VerdictCalibrationPanel() {
 
   return (
     <div className="space-y-5">
-      <div className="flex items-center justify-between flex-wrap gap-3">
+      <div className="flex items-center justify-between flex-wrap gap-3 bg-muted/30 border rounded-lg p-3">
         <div>
-          <h2 className="text-lg font-semibold flex items-center gap-2">
-            <Target className="h-5 w-5 text-blue-600" />
-            Verdict Calibration
+          <h2 className="text-base font-semibold flex items-center gap-2">
+            <Target className="h-4 w-4 text-blue-600" />
+            Daily Market Verdict Audit
           </h2>
-          <p className="text-sm text-muted-foreground mt-0.5">
-            Does the Daily Verdict actually predict Nifty&apos;s move? Every day&apos;s call gets graded.
+          <p className="text-xs text-muted-foreground mt-0.5">
+            Did Dashboard GREEN / YELLOW / RED calls accurately predict Nifty 50 over the next 1–5 trading days?
           </p>
         </div>
         <div className="flex items-center gap-2">
           <select
-            className="border rounded-md px-2 py-1.5 text-sm"
+            aria-label="Lookback window"
+            className="border rounded-md px-2 py-1 text-xs sm:text-sm bg-background"
             value={windowDays}
             onChange={(e) => {
               setLoading(true);
@@ -199,25 +200,6 @@ export function VerdictCalibrationPanel() {
           </Button>
         </div>
       </div>
-
-      <Card className="border-blue-200 bg-blue-50/30 dark:border-blue-800 dark:bg-blue-950/20">
-        <CardContent className="p-4">
-          <div className="flex items-start gap-3">
-            <div className="p-1.5 rounded-lg bg-blue-100 dark:bg-blue-950/40 flex-shrink-0">
-              <Target className="h-5 w-5 text-blue-700 dark:text-blue-300" />
-            </div>
-            <div className="flex-1 min-w-0">
-              <h3 className="font-semibold text-sm mb-2">How to use Verdict Calibration</h3>
-              <ol className="text-sm text-muted-foreground space-y-1.5 list-decimal list-inside">
-                <li><span className="text-foreground font-medium">Let it run:</span> Just load the Dashboard daily — snapshots happen automatically.</li>
-                <li><span className="text-foreground font-medium">Check accuracy weekly:</span> After 30 days look at the 5d Acc column for each verdict.</li>
-                <li><span className="text-foreground font-medium">Trust the verdicts that work:</span> If GREEN has 60%+ accuracy and positive avg return — trade with confidence on GREEN days.</li>
-                <li><span className="text-foreground font-medium">Override the ones that don&apos;t:</span> If RED has &lt;50% accuracy and positive avg return — the filter is over-cautious.</li>
-              </ol>
-            </div>
-          </div>
-        </CardContent>
-      </Card>
 
       <Card>
         <CardContent className="p-5">

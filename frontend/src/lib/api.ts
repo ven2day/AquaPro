@@ -319,10 +319,14 @@ export const openPaperTrade = (data: {
   source?: string;
   strategy?: string;
   signal?: string;
+  timeframe?: "1d" | "2h" | "4h";
   score?: number;
   confidence?: string;
   success_probability?: number;
   triggered_signals?: object[];
+  stop_loss?: number;
+  target_1?: number;
+  target_2?: number;
   notes?: string;
 }) => fetchAPI(`/api/simulation/paper-trade`, { method: "POST", body: JSON.stringify(data) });
 
@@ -345,12 +349,14 @@ export const runRecommenderBacktest = (params: {
   start_date?: string;
   end_date?: string;
   interval_days?: number;
+  interval?: "1d" | "2h" | "4h";
 }) => {
   const q = new URLSearchParams();
   if (params.universe) q.set("universe", params.universe);
   if (params.start_date) q.set("start_date", params.start_date);
   if (params.end_date) q.set("end_date", params.end_date);
   if (params.interval_days) q.set("interval_days", String(params.interval_days));
+  if (params.interval) q.set("interval", params.interval);
   return fetchAPI(`/api/simulation/recommender-backtest?${q.toString()}`, { method: "POST" });
 };
 
@@ -360,34 +366,116 @@ export const getRecommenderBacktestResult = (runId: string) =>
 export const listRecommenderBacktests = () =>
   fetchAPI(`/api/simulation/recommender-backtest-history`);
 
+export const getSimulationDecisionSummary = (params?: {
+  universe?: string;
+  backtest_run_id?: string | null;
+  include_live_picks?: boolean;
+}) => {
+  const q = new URLSearchParams();
+  if (params?.universe) q.set("universe", params.universe);
+  if (params?.backtest_run_id) q.set("backtest_run_id", params.backtest_run_id);
+  if (params?.include_live_picks) q.set("include_live_picks", "true");
+  const qs = q.toString();
+  return fetchAPI(`/api/simulation/decision-summary${qs ? `?${qs}` : ""}`);
+};
+
+export const runSimulationAIAdvisor = (data: {
+  universe?: string;
+  backtest_run_id?: string | null;
+  question?: string | null;
+  include_live_picks?: boolean;
+  depth?: "quick" | "deep";
+}) =>
+  fetchAPI(`/api/simulation/ai-advisor`, {
+    method: "POST",
+    body: JSON.stringify(data),
+  });
+
 // Recommendations
-export const getRecommendations = (universe = "nifty100", minSignals = 2, forceRefresh = false) =>
-  fetchAPI(`/api/recommend/?universe=${universe}&min_signals=${minSignals}&force_refresh=${forceRefresh}`);
-export const analyzeRecommendation = (ticker: string, forceRefresh = false) =>
-  fetchAPI(`/api/recommend/stock/${ticker}${forceRefresh ? "?force_refresh=true" : ""}`);
+export const getRecommendations = (
+  universe = "nifty100",
+  minSignals = 2,
+  forceRefresh = false,
+  interval: "1d" | "2h" | "4h" = "1d",
+  includeForming = true,
+) =>
+  fetchAPI(
+    `/api/recommend/?universe=${encodeURIComponent(universe)}&min_signals=${minSignals}&force_refresh=${forceRefresh}&interval=${encodeURIComponent(interval)}&include_forming=${includeForming}`,
+  );
+export const analyzeRecommendation = (
+  ticker: string,
+  forceRefresh = false,
+  interval: "1d" | "2h" | "4h" = "1d",
+  includeForming = true,
+) =>
+  fetchAPI(
+    `/api/recommend/stock/${ticker}?force_refresh=${forceRefresh}&interval=${encodeURIComponent(interval)}&include_forming=${includeForming}`,
+  );
 
 // Signal Performance (per-signal win rate + auto-tune)
-export const getSignalPerformance = (windowDays = 90) =>
-  fetchAPI(`/api/signal-performance/?window_days=${windowDays}`);
+export const getSignalPerformance = (
+  windowDays = 90,
+  source = "paper",
+  backtestRunId?: string | null,
+) => {
+  const q = new URLSearchParams({ window_days: String(windowDays), source });
+  if (backtestRunId) q.set("backtest_run_id", backtestRunId);
+  return fetchAPI(`/api/signal-performance/?${q.toString()}`);
+};
 export const getActiveSignalWeights = () =>
   fetchAPI(`/api/signal-performance/active-weights`);
-export const applySignalWeights = (windowDays = 90, onlyKeys?: string[]) =>
+export const applySignalWeights = (
+  windowDays = 90,
+  onlyKeys?: string[],
+  source = "paper",
+  backtestRunId?: string | null,
+) =>
   fetchAPI(`/api/signal-performance/apply`, {
     method: "POST",
-    body: JSON.stringify({ window_days: windowDays, only_keys: onlyKeys ?? null }),
+    body: JSON.stringify({
+      window_days: windowDays,
+      only_keys: onlyKeys ?? null,
+      source,
+      backtest_run_id: backtestRunId ?? null,
+    }),
   });
 export const resetSignalWeights = () =>
   fetchAPI(`/api/signal-performance/reset`, { method: "POST" });
+export const backfillBacktestSignals = (runId?: string | null) => {
+  const q = new URLSearchParams();
+  if (runId) q.set("run_id", runId);
+  const qs = q.toString();
+  return fetchAPI(`/api/signal-performance/backfill-backtest${qs ? `?${qs}` : ""}`, {
+    method: "POST",
+  });
+};
 
 // Tier 4.1: per-regime conditional weights
-export const getRegimeWeightSuggestions = (windowDays = 180) =>
-  fetchAPI(`/api/signal-performance/regime-suggestions?window_days=${windowDays}`);
+export const getRegimeWeightSuggestions = (
+  windowDays = 180,
+  source = "paper",
+  backtestRunId?: string | null,
+) => {
+  const q = new URLSearchParams({ window_days: String(windowDays), source });
+  if (backtestRunId) q.set("backtest_run_id", backtestRunId);
+  return fetchAPI(`/api/signal-performance/regime-suggestions?${q.toString()}`);
+};
 export const getActiveRegimeWeights = () =>
   fetchAPI(`/api/signal-performance/regime-active`);
-export const applyRegimeWeights = (windowDays = 180, onlyRegimes?: string[]) =>
+export const applyRegimeWeights = (
+  windowDays = 180,
+  onlyRegimes?: string[],
+  source = "paper",
+  backtestRunId?: string | null,
+) =>
   fetchAPI(`/api/signal-performance/regime-apply`, {
     method: "POST",
-    body: JSON.stringify({ window_days: windowDays, only_regimes: onlyRegimes ?? null }),
+    body: JSON.stringify({
+      window_days: windowDays,
+      only_regimes: onlyRegimes ?? null,
+      source,
+      backtest_run_id: backtestRunId ?? null,
+    }),
   });
 export const resetRegimeWeights = () =>
   fetchAPI(`/api/signal-performance/regime-reset`, { method: "POST" });
@@ -396,8 +484,15 @@ export const resetRegimeWeights = () =>
 export const getCurrentRegime = () => fetchAPI(`/api/regime/current`);
 export const backfillTradeRegimes = () =>
   fetchAPI(`/api/regime/backfill-trades`, { method: "POST" });
-export const getSignalPerformanceByRegime = (windowDays = 180) =>
-  fetchAPI(`/api/regime/signal-performance?window_days=${windowDays}`);
+export const getSignalPerformanceByRegime = (
+  windowDays = 180,
+  source = "paper",
+  backtestRunId?: string | null,
+) => {
+  const q = new URLSearchParams({ window_days: String(windowDays), source });
+  if (backtestRunId) q.set("backtest_run_id", backtestRunId);
+  return fetchAPI(`/api/regime/signal-performance?${q.toString()}`);
+};
 
 // Memory admin (Tier 4.2 — pruning & decay for BM25 agent memory)
 export const listMemories = () => fetchAPI(`/api/memory/`);
@@ -421,8 +516,20 @@ export const refreshShadowTrades = () =>
   fetchAPI(`/api/shadow-trades/refresh`, { method: "POST" });
 
 // Confidence Calibration (Brier score — is the recommender's stated probability honest?)
-export const getConfidenceCalibration = (windowDays = 180) =>
-  fetchAPI(`/api/confidence-calibration/?window_days=${windowDays}`);
+export const getConfidenceCalibration = (
+  windowDays = 180,
+  source = "paper",
+  backtestRunId?: string | null,
+  horizonDays = 5,
+) => {
+  const q = new URLSearchParams({
+    window_days: String(windowDays),
+    source,
+    horizon_days: String(horizonDays),
+  });
+  if (backtestRunId) q.set("backtest_run_id", backtestRunId);
+  return fetchAPI(`/api/confidence-calibration/?${q.toString()}`);
+};
 
 // Verdict Calibration (does the daily verdict actually predict Nifty?)
 export const getVerdictCalibration = (windowDays = 90) =>

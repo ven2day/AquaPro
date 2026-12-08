@@ -7,12 +7,13 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { HelpSection } from "@/components/HelpSection";
-import { Loader2, TrendingUp, TrendingDown, Sparkles, ChevronDown, ChevronUp, Target, Search, FlaskConical, RefreshCw, Clock, AlertTriangle, type LucideIcon } from "lucide-react";
+import { Loader2, TrendingUp, TrendingDown, Sparkles, ChevronDown, ChevronUp, Target, Search, FlaskConical, RefreshCw, Clock, AlertTriangle, CandlestickChart, type LucideIcon } from "lucide-react";
 import Link from "next/link";
 import { toast } from "sonner";
 import { NextStep } from "@/components/NextStep";
 import { DataFreshnessBanner } from "@/components/dashboard/DataFreshnessBanner";
 import { UniversePicker } from "@/components/UniversePicker";
+import { StockChartDialog } from "@/components/charts/StockChartDialog";
 import { statusColors, splitStatusColor, confidenceBadge, directionBg } from "@/lib/status-colors";
 import { errorMessage } from "@/lib/utils";
 import {
@@ -65,10 +66,17 @@ const confidenceStyles: Record<string, string> = {
   LOW: statusColors.neutral,
 };
 
-function RecommendationCard({ rec }: { rec: Recommendation }) {
+function RecommendationCard({
+  rec,
+  onInspectChart,
+}: {
+  rec: Recommendation;
+  onInspectChart: (rec: Recommendation) => void;
+}) {
   const [expanded, setExpanded] = useState(false);
   const style = ratingStyles[rec.direction] || ratingStyles.BUY;
   const Icon = style.icon;
+  const cardInterval = (rec.interval === "2h" || rec.interval === "4h" ? rec.interval : "1d") as "1d" | "2h" | "4h";
 
   return (
     <Card className={`py-0 ${style.border}`}>
@@ -96,6 +104,28 @@ function RecommendationCard({ rec }: { rec: Recommendation }) {
                 <Badge variant="outline" className="text-xs">
                   Score: {rec.score >= 0 ? "+" : ""}{rec.score}
                 </Badge>
+                {rec.interval && (
+                  <Badge variant="outline" className="text-[11px] font-mono uppercase border-primary/40 text-primary">
+                    {rec.interval}
+                  </Badge>
+                )}
+                {rec.bar_status && rec.interval && rec.interval !== "1d" && (
+                  <Badge
+                    variant="outline"
+                    className={`text-[10px] font-mono ${
+                      rec.bar_status === "FORMING"
+                        ? "border-amber-500/60 bg-amber-500/10 text-amber-600 dark:text-amber-400"
+                        : "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+                    }`}
+                    title={
+                      rec.bar_status === "FORMING"
+                        ? "Live in-progress candle — signal can update until the candle closes"
+                        : "Confirmed closed candle"
+                    }
+                  >
+                    {rec.bar_status}
+                  </Badge>
+                )}
                 {rec.horizon && (
                   <Badge variant="outline" className="text-[11px] border-primary/40 text-primary">
                     {rec.horizon === "BOTH" ? "Short & Long Term" : rec.horizon === "LONG_TERM" ? "Long-Term" : "Short-Term"}
@@ -108,11 +138,6 @@ function RecommendationCard({ rec }: { rec: Recommendation }) {
                 {rec.bearish_signal_count > 0 && <span className="text-red-600">{rec.bearish_signal_count} bearish signals</span>}
                 {rec.rsi !== null && <span> / RSI: {rec.rsi}</span>}
                 {rec.setup_type && <span> / {rec.setup_type}</span>}
-                {rec.trade_plan && (
-                  <span className="ml-1 font-mono text-foreground/90">
-                    · Plan: Entry ₹{rec.trade_plan.entry_limit} · SL ₹{rec.trade_plan.stop_loss} · T1 ₹{rec.trade_plan.target_1}
-                  </span>
-                )}
                 {(rec.latest_bar_date || rec.data_fetched_at) && (
                   <span className="ml-1.5 text-[11px] text-muted-foreground tabular-nums">
                     · Bar {rec.latest_bar_date || "—"}
@@ -121,9 +146,39 @@ function RecommendationCard({ rec }: { rec: Recommendation }) {
                   </span>
                 )}
               </p>
+              {rec.trade_plan && (
+                <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono bg-muted/40 border border-border/60 rounded-md px-2.5 py-1">
+                  <span className="text-foreground">
+                    Entry Zone:{" "}
+                    <strong>
+                      {rec.trade_plan.entry_zone_low != null && rec.trade_plan.entry_zone_high != null
+                        ? `₹${rec.trade_plan.entry_zone_low}–₹${rec.trade_plan.entry_zone_high}`
+                        : `₹${rec.trade_plan.entry_limit}`}
+                    </strong>
+                  </span>
+                  <span className="text-rose-600 dark:text-rose-400">
+                    SL: <strong>₹{rec.trade_plan.stop_loss}</strong>
+                  </span>
+                  <span className="text-emerald-600 dark:text-emerald-400">
+                    T1 (1.5R): <strong>₹{rec.trade_plan.target_1}</strong>
+                  </span>
+                  {rec.trade_plan.target_2 != null && (
+                    <span className="text-emerald-700 dark:text-emerald-300">
+                      T2 ({rec.trade_plan.rr_ratio}R): <strong>₹{rec.trade_plan.target_2}</strong>
+                    </span>
+                  )}
+                  <span className="text-muted-foreground">
+                    ATR ₹{rec.trade_plan.atr_14}
+                  </span>
+                </div>
+              )}
             </div>
           </div>
-          <div className="flex gap-2">
+          <div className="flex gap-1.5 flex-wrap justify-end">
+            <Button variant="outline" size="sm" onClick={() => onInspectChart(rec)} title="Inspect 2H / 4H / 1D candles">
+              <CandlestickChart className="h-3.5 w-3.5 mr-1" />
+              Bars
+            </Button>
             <Button variant="ghost" size="sm" onClick={() => setExpanded(!expanded)}>
               {expanded ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
               Signals
@@ -131,21 +186,30 @@ function RecommendationCard({ rec }: { rec: Recommendation }) {
             <Button
               size="sm"
               variant="ghost"
-              title="Open paper trade to track if this pick works"
+              title={`Open ${cardInterval.toUpperCase()} paper trade to track +1/+3/+5/+10/+15/+30 trading days`}
               onClick={async () => {
                 try {
+                  const tp = rec.trade_plan;
+                  const planNote = tp
+                    ? `[${cardInterval.toUpperCase()} ${rec.bar_status || "CLOSED"}] Entry ₹${tp.entry_limit} · SL ₹${tp.stop_loss} · T1 ₹${tp.target_1}${tp.target_2 != null ? ` · T2 ₹${tp.target_2}` : ""}`
+                    : undefined;
                   await openPaperTrade({
                     ticker: rec.ticker,
                     source: "recommendation",
-                    strategy: "Recommendation Engine (combined signals)",
+                    strategy: `Recommendation Engine (${cardInterval.toUpperCase()})`,
                     signal: rec.direction,
+                    timeframe: cardInterval,
                     score: rec.score,
                     confidence: rec.confidence,
                     success_probability: rec.success_probability,
                     triggered_signals: rec.signals,
+                    stop_loss: tp?.stop_loss,
+                    target_1: tp?.target_1,
+                    target_2: tp?.target_2,
+                    notes: planNote,
                   });
-                  toast.success(`${rec.ticker} tracked at ₹${rec.price}`, {
-                    description: "Paper trade opened. Check P&L at 1/3/5/10 days on the Simulation page.",
+                  toast.success(`${rec.ticker} (${cardInterval.toUpperCase()}) tracked at ₹${rec.price}`, {
+                    description: "Paper trade opened. Track +1/+3/+5/+10/+15/+30 trading days on Simulation.",
                     duration: 6000,
                     action: {
                       label: "View Simulation",
@@ -157,7 +221,7 @@ function RecommendationCard({ rec }: { rec: Recommendation }) {
                 }
               }}
             >
-              <FlaskConical className="h-3 w-3 mr-1" /> Track
+              <FlaskConical className="h-3 w-3 mr-1" /> Track ({cardInterval.toUpperCase()})
             </Button>
             {rec.direction.includes("BUY") && (
               <Button
@@ -176,7 +240,7 @@ function RecommendationCard({ rec }: { rec: Recommendation }) {
                       stop_loss: tp?.stop_loss,
                       target_price: tp?.target_1,
                       source: "recommendation",
-                      notes: rec.setup_type || rec.direction,
+                      notes: `${cardInterval.toUpperCase()} ${rec.setup_type || rec.direction}${tp?.target_2 ? ` | T2 ₹${tp.target_2}` : ""}`,
                     });
                     toast.success(`Staged ${rec.ticker} buy limit @ ₹${tp?.entry_limit ?? rec.price} for tomorrow (paper)`);
                   } catch (e) {
@@ -214,7 +278,7 @@ function RecommendationCard({ rec }: { rec: Recommendation }) {
               );
             })}
             <div className="flex items-center justify-between pt-2 border-t">
-              <span className="text-xs text-muted-foreground">60-day range:</span>
+              <span className="text-xs text-muted-foreground">60-bar range:</span>
               <span className="text-xs">
                 Support: <span className="text-green-600">₹{rec.near_support}</span> • Resistance: <span className="text-red-600">₹{rec.near_resistance}</span>
               </span>
@@ -229,19 +293,34 @@ function RecommendationCard({ rec }: { rec: Recommendation }) {
 export default function RecommendationsPage() {
   const workflow = useRecommendationWorkflowStore();
   const [loading, setLoading] = useState(false);
+  const [chartRec, setChartRec] = useState<Recommendation | null>(null);
 
   const universe = workflow.universe;
   const minSignals = workflow.minSignals;
+  const interval = workflow.interval;
+  const includeForming = workflow.includeForming;
   const data = workflow.data;
 
   const handleRun = async (forceRefresh = false) => {
     setLoading(true);
     try {
-      const result = (await getRecommendations(universe, minSignals, forceRefresh)) as RecommendationsResponse;
-      workflow.setRecommendations(result, { universe, minSignals, source: "recommendations" });
+      const result = (await getRecommendations(
+        universe,
+        minSignals,
+        forceRefresh,
+        interval,
+        includeForming,
+      )) as RecommendationsResponse;
+      workflow.setRecommendations(result, {
+        universe,
+        minSignals,
+        interval,
+        includeForming,
+        source: "recommendations",
+      });
       if (forceRefresh && result.data_freshness) {
         toast.success(
-          `Fresh scan complete (${result.data_freshness.analyzed_ok}/${result.data_freshness.total_symbols} symbols)`,
+          `Fresh ${interval.toUpperCase()} scan complete (${result.data_freshness.analyzed_ok}/${result.data_freshness.total_symbols} symbols)`,
           { description: `Refreshed at ${result.data_freshness.refreshed_at_ist}` },
         );
       }
@@ -265,7 +344,7 @@ export default function RecommendationsPage() {
             <Sparkles className="h-5 w-5 text-yellow-500" /> Recommendations
           </h1>
           <span className="text-xs text-muted-foreground">
-            · AI-free unified signal engine (FREE)
+            · AI-free unified signal engine (FREE · 2H / 4H intraday &amp; Daily 1D)
           </span>
         </div>
       </div>
@@ -283,6 +362,42 @@ export default function RecommendationsPage() {
                 disabled={loading}
               />
             </div>
+            <div>
+              <label className="text-xs text-muted-foreground mb-1 block">Candle Timeframe</label>
+              <div className="flex gap-1">
+                {([
+                  { value: "2h", label: "2H Candles" },
+                  { value: "4h", label: "4H Candles" },
+                  { value: "1d", label: "Daily 1D" },
+                ] as const).map((tf) => (
+                  <Button
+                    key={tf.value}
+                    type="button"
+                    variant={interval === tf.value ? "default" : "outline"}
+                    size="sm"
+                    onClick={() => workflow.setInterval(tf.value)}
+                    disabled={loading}
+                  >
+                    {tf.label}
+                  </Button>
+                ))}
+              </div>
+            </div>
+            {interval !== "1d" && (
+              <div>
+                <label className="text-xs text-muted-foreground mb-1 block">Live Bar Mode</label>
+                <Button
+                  type="button"
+                  variant={includeForming ? "secondary" : "outline"}
+                  size="sm"
+                  onClick={() => workflow.setIncludeForming(!includeForming)}
+                  disabled={loading}
+                  title="Include the currently forming intraday candle for early decision making before bar close"
+                >
+                  {includeForming ? "Include Forming Bar (Early)" : "Closed Bars Only"}
+                </Button>
+              </div>
+            )}
             <div>
               <label className="text-xs text-muted-foreground mb-1 block">Min Signals</label>
               <div className="flex gap-1">
@@ -319,7 +434,7 @@ export default function RecommendationsPage() {
           </div>
           {loading && (
             <p className="text-xs text-muted-foreground mt-3">
-              Analyzing {universe.toUpperCase()} stocks — pulling fresh OHLCV prices, computing all signals, ranking... (~30-60 seconds)
+              Analyzing {universe.toUpperCase()} stocks on {interval.toUpperCase()} candles — pulling OHLCV prices, computing signals &amp; entry/SL/target plans... (~20-60 seconds)
             </p>
           )}
         </CardContent>
@@ -339,6 +454,11 @@ export default function RecommendationsPage() {
             <span className="inline-flex items-center gap-1 font-medium">
               <Clock className="h-3.5 w-3.5 text-primary" />
               Scan Refreshed: {data.data_freshness.refreshed_at_ist}
+              {data.interval && (
+                <Badge variant="outline" className="ml-1 text-[10px] font-mono uppercase">
+                  {data.interval} {data.interval !== "1d" ? (data.include_forming ? "· Forming+Closed" : "· Closed") : ""}
+                </Badge>
+              )}
             </span>
             <span className="text-muted-foreground">
               Bars: {data.data_freshness.oldest_bar_date || "—"} – {data.data_freshness.newest_bar_date || "—"} (Expected ≥ {data.data_freshness.expected_trading_date})
@@ -397,7 +517,7 @@ export default function RecommendationsPage() {
         <Tabs defaultValue="short_term_buys">
           <TabsList className="flex flex-wrap h-auto gap-1">
             <TabsTrigger value="short_term_buys">
-              Short-Term Tomorrow ({data.short_term_buys?.length ?? 0})
+              {data.interval && data.interval !== "1d" ? `Short-Term (${data.interval.toUpperCase()})` : "Short-Term Tomorrow"} ({data.short_term_buys?.length ?? 0})
             </TabsTrigger>
             <TabsTrigger value="long_term_buys">
               Long-Term Positional ({data.long_term_buys?.length ?? 0})
@@ -419,7 +539,13 @@ export default function RecommendationsPage() {
                     </CardContent>
                   </Card>
                 ) : (
-                  list.map((rec) => <RecommendationCard key={`${key}-${rec.ticker}`} rec={rec} />)
+                  list.map((rec) => (
+                    <RecommendationCard
+                      key={`${key}-${rec.ticker}`}
+                      rec={rec}
+                      onInspectChart={(item) => setChartRec(item)}
+                    />
+                  ))
                 )}
               </TabsContent>
             );
@@ -461,6 +587,34 @@ export default function RecommendationsPage() {
       )}
 
       <HelpSection title="How to Use Recommendations" items={recommendationsHelp} />
+
+      <StockChartDialog
+        open={chartRec !== null}
+        onOpenChange={(open) => {
+          if (!open) setChartRec(null);
+        }}
+        symbol={chartRec?.ticker ?? null}
+        defaultInterval={(chartRec?.interval as "1d" | "2h" | "4h") || interval}
+        defaultPeriod="3mo"
+        subtitle={chartRec ? `${chartRec.direction} · Score ${chartRec.score >= 0 ? "+" : ""}${chartRec.score}` : undefined}
+        supportResistance={
+          chartRec
+            ? { support: chartRec.near_support, resistance: chartRec.near_resistance }
+            : undefined
+        }
+        tradePlanLines={
+          chartRec?.trade_plan
+            ? {
+                entry: chartRec.trade_plan.entry_limit ?? chartRec.price,
+                stopLoss: chartRec.trade_plan.stop_loss,
+                target1: chartRec.trade_plan.target_1,
+                target2: chartRec.trade_plan.target_2,
+              }
+            : chartRec
+            ? { entry: chartRec.price }
+            : undefined
+        }
+      />
     </div>
   );
 }

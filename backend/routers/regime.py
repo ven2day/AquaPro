@@ -22,6 +22,14 @@ def backfill():
 
 
 @router.get("/signal-performance")
-def signal_perf_by_regime(window_days: int = 180):
+def signal_perf_by_regime(
+    window_days: int = 180,
+    source: str = "paper",
+    backtest_run_id: str | None = None,
+):
     """Per-signal win rates split by market regime."""
-    return compute_signal_performance_by_regime(window_days=window_days)
+    return compute_signal_performance_by_regime(
+        window_days=window_days,
+        source=source,
+        backtest_run_id=backtest_run_id,
+    )

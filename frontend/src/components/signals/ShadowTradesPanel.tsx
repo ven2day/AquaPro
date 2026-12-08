@@ -158,19 +158,20 @@ export function ShadowTradesPanel() {
 
   return (
     <div className="space-y-5">
-      <div className="flex items-center justify-between flex-wrap gap-3">
+      <div className="flex items-center justify-between flex-wrap gap-3 bg-muted/30 border rounded-lg p-3">
         <div>
-          <h2 className="text-lg font-semibold flex items-center gap-2">
-            <Eye className="h-5 w-5 text-indigo-600" />
-            Shadow Trades
+          <h2 className="text-base font-semibold flex items-center gap-2">
+            <Eye className="h-4 w-4 text-indigo-600" />
+            Missed Picks Audit (Shadow Trades)
           </h2>
-          <p className="text-sm text-muted-foreground mt-0.5">
-            Counterfactual learning — every STRONG BUY auto-tracked, even if you skipped it.
+          <p className="text-xs text-muted-foreground mt-0.5">
+            Auto-tracks every STRONG BUY &amp; high-confidence BUY even if you skipped it — see whether your manual filtering helps or hurts.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           <select
-            className="border rounded-md px-2 py-1.5 text-sm"
+            aria-label="Lookback window"
+            className="border rounded-md px-2 py-1 text-xs sm:text-sm bg-background"
             value={windowDays}
             onChange={(e) => {
               setLoading(true);
@@ -185,7 +186,7 @@ export function ShadowTradesPanel() {
           </select>
           <Button onClick={refresh} disabled={refreshing} size="sm" variant="outline">
             {refreshing ? <Loader2 className="h-3 w-3 animate-spin mr-1" /> : <Database className="h-3 w-3 mr-1" />}
-            Backfill prices
+            Update Prices
           </Button>
           <Button variant="outline" size="sm" onClick={load} disabled={loading}>
             {loading ? <Loader2 className="h-3 w-3 animate-spin mr-1" /> : <RefreshCw className="h-3 w-3 mr-1" />}
@@ -194,29 +195,9 @@ export function ShadowTradesPanel() {
         </div>
       </div>
 
-      <Card className="border-indigo-200 bg-indigo-50/30 dark:border-indigo-800 dark:bg-indigo-950/20">
-        <CardContent className="p-4">
-          <div className="flex items-start gap-3">
-            <div className="p-1.5 rounded-lg bg-indigo-100 flex-shrink-0">
-              <Eye className="h-5 w-5 text-indigo-700" />
-            </div>
-            <div className="flex-1 min-w-0">
-              <h3 className="font-semibold text-sm mb-2">How to use Shadow Trades</h3>
-              <ol className="text-sm text-muted-foreground space-y-1.5 list-decimal list-inside">
-                <li><span className="text-foreground font-medium">It runs itself:</span> Every time you load Top Picks, STRONG BUYs and HIGH-confidence BUYs are auto-recorded as shadow trades.</li>
-                <li><span className="text-foreground font-medium">Wait ~30 days:</span> Need ≥5 tracked + ≥5 skipped picks before the verdict pill is meaningful.</li>
-                <li><span className="text-foreground font-medium">Read the comparison:</span> The &quot;Skipped vs Tracked&quot; delta tells you if your gut is filtering out winners.</li>
-                <li><span className="text-foreground font-medium">Scan for missed winners:</span> Look at rows with skipped picks and big positive 5d P&amp;L.</li>
-                <li><span className="text-foreground font-medium">Click &apos;Backfill prices&apos;:</span> Forces price lookup for ripe horizons.</li>
-              </ol>
-            </div>
-          </div>
-        </CardContent>
-      </Card>
-
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Filter Verdict — are you skipping winners?</CardTitle>
+          <CardTitle className="text-base">Did Skipping Picks Help or Hurt?</CardTitle>
         </CardHeader>
         <CardContent className="p-5">
           <div className="flex items-center gap-3 mb-4">

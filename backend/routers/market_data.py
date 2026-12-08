@@ -115,17 +115,26 @@ def get_quote(ticker: str, force_refresh: bool = Query(False)):
 def get_chart_data(
     ticker: str,
     period: str = Query("3mo", description="1d, 5d, 1mo, 3mo, 6mo, 1y, 2y"),
-    interval: str = Query("1d", description="1m, 5m, 15m, 1h, 1d, 1wk"),
+    interval: str = Query("1d", description="1m, 5m, 15m, 1h, 2h, 4h, 1d, 1wk"),
     force_refresh: bool = Query(False, description="Bypass cache and pull live OHLCV"),
 ):
     """Get OHLCV chart data for a ticker with freshness metadata."""
+    from backend.market_cache import is_bar_forming
+
     symbol = normalize_ticker(ticker)
-    hist, meta = get_history_meta(symbol, period=period, interval=interval, force_refresh=force_refresh)
+    iv = (interval or "1d").strip().lower()
+    eff_period = period
+    if iv in ("2h", "4h") and period in ("1d", "5d"):
+        eff_period = "3mo"
+    elif iv in ("2h", "4h") and period == "2y":
+        eff_period = "1y"
+
+    hist, meta = get_history_meta(symbol, period=eff_period, interval=iv, force_refresh=force_refresh)
 
     if hist.empty:
         return {"error": f"No data for {symbol}", "data": [], "freshness": meta}
 
-    fmt_day = interval in ("1d", "1wk", "1mo")
+    fmt_day = iv in ("1d", "1wk", "1mo")
     times = [idx.strftime("%Y-%m-%d") if fmt_day else idx.isoformat() for idx in hist.index]
     opens = hist["Open"].tolist()
     highs = hist["High"].tolist()
@@ -144,10 +153,13 @@ def get_chart_data(
         for ts, o, h, l, c, v in zip(times, opens, highs, lows, closes, vols)
     ]
 
+    bar_status = "FORMING" if (iv in ("2h", "4h") and is_bar_forming(hist.index[-1], iv)) else "CLOSED"
+
     return {
         "ticker": symbol,
-        "period": period,
-        "interval": interval,
+        "period": eff_period,
+        "interval": iv,
+        "bar_status": bar_status,
         "source": meta.get("source"),
         "fetched_at": meta.get("fetched_at"),
         "fetched_at_ist": meta.get("fetched_at_ist"),

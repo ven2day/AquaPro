@@ -47,48 +47,86 @@ def _bucket(p: float) -> Optional[tuple[float, float]]:
     return None
 
 
-def compute_calibration(window_days: int = 180) -> dict:
-    """Compute Brier score + reliability bins over closed paper_trades.
+BACKTEST_BLEND_WEIGHT = 0.35
+VALID_SOURCES = ("paper", "backtest", "blended")
 
-    Returns:
-        {
-            "lookback_days": 180,
-            "n": 47,
-            "brier_score": 0.224,
-            "brier_baseline_50": 0.250,    // brier you'd get always predicting 50%
-            "brier_improvement_pct": 10.4,  // (baseline - actual) / baseline * 100
-            "calibration_quality": "fair" | "good" | "excellent" | "poor",
-            "overall_predicted_avg": 0.62,
-            "overall_actual_win_rate": 0.55,
-            "calibration_gap": -0.07,       // actual - predicted (< 0 = overconfident)
-            "verdict": "overconfident" | "underconfident" | "well_calibrated",
-            "bins": [
-                {
-                    "label": "60-70%",
-                    "low": 0.60, "high": 0.70,
-                    "n": 12,
-                    "predicted_avg": 0.64,
-                    "actual_win_rate": 0.50,
-                    "gap": -0.14,
-                },
-                ...
-            ],
-        }
-    """
-    with get_db() as conn:
-        rows = conn.execute(
-            f"""
-            SELECT success_probability, pnl_5d_pct, direction
-            FROM paper_trades
-            WHERE pnl_5d_pct IS NOT NULL
-              AND success_probability IS NOT NULL
-              AND entry_date >= date('now', '-{int(window_days)} days')
-            """
-        ).fetchall()
 
-    if not rows:
+def compute_calibration(
+    window_days: int = 180,
+    source: str = "paper",
+    backtest_run_id: Optional[str] = None,
+    horizon_days: int = 5,
+) -> dict:
+    """Compute Brier score + reliability bins over paper_trades and/or recommender_backtests."""
+    from backend.db import _migrate_recommender_backtests_columns, list_recommender_backtest_runs
+
+    src = (source or "paper").strip().lower()
+    if src not in VALID_SOURCES:
+        src = "paper"
+    hz = horizon_days if horizon_days in (5, 10, 15, 30) else 5
+
+    observations: list[tuple[float, int, float]] = []  # (pred_prob, outcome 0/1, weight)
+    paper_n = 0
+    backtest_n = 0
+    chosen_run_id = backtest_run_id
+
+    if src in ("paper", "blended"):
+        paper_col = "pnl_10d_pct" if hz == 10 else "pnl_5d_pct"
+        with get_db() as conn:
+            p_rows = conn.execute(
+                f"""
+                SELECT success_probability, {paper_col} AS pnl_pct
+                FROM paper_trades
+                WHERE {paper_col} IS NOT NULL
+                  AND success_probability IS NOT NULL
+                  AND entry_date >= date('now', '-{int(window_days)} days')
+                """
+            ).fetchall()
+        for r in p_rows:
+            pred = (r["success_probability"] or 0) / 100.0
+            if pred <= 0 or pred >= 1:
+                continue
+            outcome = 1 if r["pnl_pct"] > 0 else 0
+            observations.append((pred, outcome, 1.0))
+            paper_n += 1
+
+    if src in ("backtest", "blended"):
+        _migrate_recommender_backtests_columns()
+        if not chosen_run_id:
+            runs = list_recommender_backtest_runs()
+            chosen_run_id = runs[0]["run_id"] if runs else None
+        if chosen_run_id:
+            bt_col = f"return_{hz}d"
+            bt_weight = BACKTEST_BLEND_WEIGHT if src == "blended" else 1.0
+            with get_db() as conn:
+                bt_rows = conn.execute(
+                    f"""
+                    SELECT success_probability, {bt_col} AS ret_pct
+                    FROM recommender_backtests
+                    WHERE run_id = ?
+                      AND {bt_col} IS NOT NULL
+                      AND success_probability IS NOT NULL
+                      AND substr(trade_date, 1, 10) >= date('now', '-{int(window_days)} days')
+                    """,
+                    (chosen_run_id,),
+                ).fetchall()
+            for r in bt_rows:
+                pred = (r["success_probability"] or 0) / 100.0
+                if pred <= 0 or pred >= 1:
+                    continue
+                outcome = 1 if r["ret_pct"] > 0 else 0
+                observations.append((pred, outcome, bt_weight))
+                backtest_n += 1
+
+    n = len(observations)
+    if n == 0:
         return {
             "lookback_days": window_days,
+            "source": src,
+            "backtest_run_id": chosen_run_id,
+            "horizon_days": hz,
+            "paper_n": paper_n,
+            "backtest_n": backtest_n,
             "n": 0,
             "brier_score": None,
             "brier_baseline_50": 0.25,
@@ -107,36 +145,11 @@ def compute_calibration(window_days: int = 180) -> dict:
             ],
         }
 
-    # Convert each row to (predicted_prob, actual_outcome) where actual is 0/1
-    observations = []
-    for r in rows:
-        pred = (r["success_probability"] or 0) / 100.0
-        if pred <= 0 or pred >= 1:
-            # Skip degenerate values (the engine should never emit these but defend)
-            continue
-        # Win = trade made money. paper_trades.pnl_5d_pct is signed P&L for the
-        # position direction (LONG: positive when price up, SHORT: positive when
-        # price down). So pnl > 0 always means "trade was correct".
-        outcome = 1 if r["pnl_5d_pct"] > 0 else 0
-        observations.append((pred, outcome))
-
-    n = len(observations)
-    if n == 0:
-        return {
-            "lookback_days": window_days,
-            "n": 0,
-            "brier_score": None,
-            "calibration_quality": "no_valid_data",
-            "verdict": "no_data",
-            "bins": [],
-        }
-
-    # Brier score
-    brier = sum((p - o) ** 2 for p, o in observations) / n
-    brier_baseline = 0.25  # always predicting 50%
+    total_w = sum(w for _, _, w in observations)
+    brier = sum(w * ((p - o) ** 2) for p, o, w in observations) / total_w
+    brier_baseline = 0.25
     brier_improvement = (brier_baseline - brier) / brier_baseline * 100 if brier_baseline > 0 else 0
 
-    # Calibration quality bands
     if brier <= 0.15:
         quality = "excellent"
     elif brier <= 0.20:
@@ -146,26 +159,26 @@ def compute_calibration(window_days: int = 180) -> dict:
     else:
         quality = "poor"
 
-    # Bin observations
     bin_aggs: dict[tuple[float, float], dict] = {}
     for i in range(len(BIN_EDGES) - 1):
         bin_aggs[(BIN_EDGES[i], BIN_EDGES[i + 1])] = {
-            "pred_sum": 0.0, "outcome_sum": 0, "n": 0,
+            "pred_sum": 0.0, "outcome_sum": 0.0, "w_sum": 0.0, "n": 0,
         }
 
-    for pred, outcome in observations:
+    for pred, outcome, w in observations:
         bucket = _bucket(pred)
         if bucket is None:
             continue
         agg = bin_aggs[bucket]
-        agg["pred_sum"] += pred
-        agg["outcome_sum"] += outcome
+        agg["pred_sum"] += pred * w
+        agg["outcome_sum"] += outcome * w
+        agg["w_sum"] += w
         agg["n"] += 1
 
     bins_out = []
     for (lo, hi), agg in bin_aggs.items():
         bn = agg["n"]
-        if bn == 0:
+        if bn == 0 or agg["w_sum"] <= 0:
             bins_out.append({
                 "label": _bin_label(lo, hi),
                 "low": lo, "high": hi,
@@ -175,8 +188,8 @@ def compute_calibration(window_days: int = 180) -> dict:
                 "gap": None,
             })
             continue
-        pred_avg = agg["pred_sum"] / bn
-        actual_wr = agg["outcome_sum"] / bn
+        pred_avg = agg["pred_sum"] / agg["w_sum"]
+        actual_wr = agg["outcome_sum"] / agg["w_sum"]
         bins_out.append({
             "label": _bin_label(lo, hi),
             "low": lo, "high": hi,
@@ -188,9 +201,8 @@ def compute_calibration(window_days: int = 180) -> dict:
 
     bins_out.sort(key=lambda b: b["low"])
 
-    # Overall stats
-    overall_pred = sum(p for p, _ in observations) / n
-    overall_actual = sum(o for _, o in observations) / n
+    overall_pred = sum(p * w for p, _, w in observations) / total_w
+    overall_actual = sum(o * w for _, o, w in observations) / total_w
     overall_gap = overall_actual - overall_pred
 
     if overall_gap < -0.05:
@@ -202,6 +214,11 @@ def compute_calibration(window_days: int = 180) -> dict:
 
     return {
         "lookback_days": window_days,
+        "source": src,
+        "backtest_run_id": chosen_run_id,
+        "horizon_days": hz,
+        "paper_n": paper_n,
+        "backtest_n": backtest_n,
         "n": n,
         "brier_score": round(brier, 4),
         "brier_baseline_50": brier_baseline,

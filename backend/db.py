@@ -15,7 +15,7 @@ from datetime import datetime
 from contextlib import contextmanager
 
 DEFAULT_HOME = os.path.join(os.path.expanduser("~"), ".tradingagents")
-_DB_STATE_LOCK = threading.Lock()
+_DB_STATE_LOCK = threading.RLock()
 _WAL_INITIALIZED_PATHS: set[str] = set()
 _MIGRATED_PAPER_TRADE_PATHS: set[str] = set()
 _MIGRATED_RECOMMENDER_BT_PATHS: set[str] = set()
@@ -181,21 +181,29 @@ def ensure_db():
                 strategy TEXT,                      -- Human-readable: "Recommendation Engine", "Gap Scanner", "AI Pipeline", etc.
                 direction TEXT,                     -- "LONG" | "SHORT"
                 signal TEXT,                        -- BUY, STRONG BUY, etc.
+                timeframe TEXT DEFAULT '1d',        -- "1d" | "4h" | "2h"
                 score REAL,                         -- from recommendation engine
                 confidence TEXT,                    -- HIGH | MEDIUM | LOW
                 success_probability INTEGER,
                 triggered_signals TEXT,             -- JSON: list of specific signal names that fired
                 entry_price REAL NOT NULL,
+                stop_loss REAL,
+                target_1 REAL,
+                target_2 REAL,
                 entry_date TEXT DEFAULT (date('now')),
                 entry_datetime TEXT DEFAULT (datetime('now')),
                 price_1d REAL,                      -- price 1 trading day later
                 price_3d REAL,
                 price_5d REAL,
                 price_10d REAL,
+                price_15d REAL,
+                price_30d REAL,
                 pnl_1d_pct REAL,
                 pnl_3d_pct REAL,
                 pnl_5d_pct REAL,
                 pnl_10d_pct REAL,
+                pnl_15d_pct REAL,
+                pnl_30d_pct REAL,
                 status TEXT DEFAULT 'active',       -- active | expired | manually_closed
                 notes TEXT,
                 updated_at TEXT DEFAULT (datetime('now'))
@@ -911,23 +919,32 @@ def add_paper_trade(data: dict) -> int:
         except Exception:
             regime_at_entry = None
 
+    tf = str(data.get("timeframe") or "1d").strip().lower()
+    if tf not in ("1d", "2h", "4h"):
+        tf = "1d"
+
     with get_db() as conn:
         cursor = conn.execute(
             """INSERT INTO paper_trades
-            (ticker, source, strategy, direction, signal, score, confidence,
-             success_probability, triggered_signals, entry_price, notes, regime_at_entry)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (ticker, source, strategy, direction, signal, timeframe, score, confidence,
+             success_probability, triggered_signals, entry_price, stop_loss, target_1, target_2,
+             notes, regime_at_entry)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 data.get("ticker"),
                 data.get("source", "manual"),
                 data.get("strategy"),
                 data.get("direction", "LONG"),
                 data.get("signal"),
+                tf,
                 data.get("score"),
                 data.get("confidence"),
                 data.get("success_probability"),
                 triggered,
                 data.get("entry_price"),
+                data.get("stop_loss"),
+                data.get("target_1"),
+                data.get("target_2"),
                 data.get("notes"),
                 regime_at_entry,
             ),
@@ -952,6 +969,14 @@ def _migrate_paper_trades_columns():
                 ("confidence", "TEXT"),
                 ("triggered_signals", "TEXT"),
                 ("regime_at_entry", "TEXT"),  # Market regime when trade was opened
+                ("timeframe", "TEXT DEFAULT '1d'"),
+                ("stop_loss", "REAL"),
+                ("target_1", "REAL"),
+                ("target_2", "REAL"),
+                ("price_15d", "REAL"),
+                ("price_30d", "REAL"),
+                ("pnl_15d_pct", "REAL"),
+                ("pnl_30d_pct", "REAL"),
             ]:
                 if col not in existing:
                     try:
@@ -976,6 +1001,8 @@ def list_paper_trades(status: str | None = None) -> list[dict]:
         result = []
         for r in rows:
             d = dict(r)
+            if not d.get("timeframe"):
+                d["timeframe"] = "1d"
             if d.get("triggered_signals"):
                 try:
                     d["triggered_signals"] = json.loads(d["triggered_signals"])
@@ -987,6 +1014,7 @@ def list_paper_trades(status: str | None = None) -> list[dict]:
 
 def update_paper_trade_prices(trade_id: int, prices: dict):
     """Update tracked prices + P&L percentages for a paper trade."""
+    _migrate_paper_trades_columns()
     with get_db() as conn:
         # Get current trade to calculate P&L
         row = conn.execute("SELECT * FROM paper_trades WHERE id = ?", (trade_id,)).fetchone()
@@ -1007,10 +1035,14 @@ def update_paper_trade_prices(trade_id: int, prices: dict):
                 price_3d = COALESCE(?, price_3d),
                 price_5d = COALESCE(?, price_5d),
                 price_10d = COALESCE(?, price_10d),
+                price_15d = COALESCE(?, price_15d),
+                price_30d = COALESCE(?, price_30d),
                 pnl_1d_pct = COALESCE(?, pnl_1d_pct),
                 pnl_3d_pct = COALESCE(?, pnl_3d_pct),
                 pnl_5d_pct = COALESCE(?, pnl_5d_pct),
                 pnl_10d_pct = COALESCE(?, pnl_10d_pct),
+                pnl_15d_pct = COALESCE(?, pnl_15d_pct),
+                pnl_30d_pct = COALESCE(?, pnl_30d_pct),
                 updated_at = datetime('now')
                WHERE id = ?""",
             (
@@ -1018,10 +1050,14 @@ def update_paper_trade_prices(trade_id: int, prices: dict):
                 prices.get("price_3d"),
                 prices.get("price_5d"),
                 prices.get("price_10d"),
+                prices.get("price_15d"),
+                prices.get("price_30d"),
                 calc_pnl(prices.get("price_1d")),
                 calc_pnl(prices.get("price_3d")),
                 calc_pnl(prices.get("price_5d")),
                 calc_pnl(prices.get("price_10d")),
+                calc_pnl(prices.get("price_15d")),
+                calc_pnl(prices.get("price_30d")),
                 trade_id,
             ),
         )
@@ -1043,7 +1079,7 @@ def delete_paper_trade(trade_id: int):
 # --- Recommender Backtest ---
 
 def _migrate_recommender_backtests_columns():
-    """Add 15d/30d horizon columns to recommender_backtests if missing."""
+    """Add 15d/30d horizon and signal calibration columns to recommender_backtests if missing."""
     db_path = os.path.abspath(get_db_path())
     if db_path in _MIGRATED_RECOMMENDER_BT_PATHS:
         return
@@ -1059,6 +1095,16 @@ def _migrate_recommender_backtests_columns():
                 ("return_30d", "REAL"),
                 ("outcome_15d", "TEXT"),
                 ("outcome_30d", "TEXT"),
+                ("triggered_signals", "TEXT"),
+                ("regime_at_entry", "TEXT"),
+                ("interval", "TEXT DEFAULT '1d'"),
+                ("stop_loss", "REAL"),
+                ("target_1", "REAL"),
+                ("target_2", "REAL"),
+                ("trade_outcome", "TEXT"),
+                ("bars_to_outcome", "INTEGER"),
+                ("max_favorable_pct", "REAL"),
+                ("max_adverse_pct", "REAL"),
             ]:
                 if col not in existing:
                     try:
@@ -1076,6 +1122,14 @@ def save_recommender_backtest_rows(rows: list[dict]):
     if not rows:
         return
     _migrate_recommender_backtests_columns()
+
+    def _serialize_sigs(val):
+        if val is None:
+            return None
+        if isinstance(val, str):
+            return val
+        return json.dumps(val)
+
     params = [
         (
             d.get("run_id"),
@@ -1096,6 +1150,16 @@ def save_recommender_backtest_rows(rows: list[dict]):
             d.get("outcome_5d"),
             d.get("outcome_15d"),
             d.get("outcome_30d"),
+            _serialize_sigs(d.get("triggered_signals")),
+            d.get("regime_at_entry"),
+            d.get("interval") or "1d",
+            d.get("stop_loss"),
+            d.get("target_1"),
+            d.get("target_2"),
+            d.get("trade_outcome"),
+            d.get("bars_to_outcome"),
+            d.get("max_favorable_pct"),
+            d.get("max_adverse_pct"),
         )
         for d in rows
     ]
@@ -1104,8 +1168,10 @@ def save_recommender_backtest_rows(rows: list[dict]):
             """INSERT INTO recommender_backtests
             (run_id, trade_date, ticker, signal, score, confidence, success_probability,
              entry_price, return_1d, return_3d, return_5d, return_10d, return_15d, return_30d,
-             outcome_1d, outcome_5d, outcome_15d, outcome_30d)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+             outcome_1d, outcome_5d, outcome_15d, outcome_30d, triggered_signals, regime_at_entry,
+             interval, stop_loss, target_1, target_2, trade_outcome, bars_to_outcome,
+             max_favorable_pct, max_adverse_pct)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             params,
         )
 
@@ -1117,7 +1183,16 @@ def get_recommender_backtest(run_id: str) -> list[dict]:
             "SELECT * FROM recommender_backtests WHERE run_id = ? ORDER BY trade_date, ticker",
             (run_id,),
         ).fetchall()
-        return [dict(r) for r in rows]
+        result = []
+        for r in rows:
+            d = dict(r)
+            if d.get("triggered_signals"):
+                try:
+                    d["triggered_signals"] = json.loads(d["triggered_signals"])
+                except Exception:
+                    pass
+            result.append(d)
+        return result
 
 
 def list_recommender_backtest_runs() -> list[dict]:
@@ -1125,6 +1200,7 @@ def list_recommender_backtest_runs() -> list[dict]:
     with get_db() as conn:
         rows = conn.execute(
             """SELECT run_id,
+                      COALESCE(MAX(interval), '1d') as interval,
                       MIN(trade_date) as start_date,
                       MAX(trade_date) as end_date,
                       MIN(trade_date) as trade_date,
@@ -1138,6 +1214,10 @@ def list_recommender_backtest_runs() -> list[dict]:
                       SUM(CASE WHEN outcome_30d='win' THEN 1 ELSE 0 END) as wins_30d,
                       SUM(CASE WHEN outcome_30d='loss' THEN 1 ELSE 0 END) as losses_30d,
                       AVG(return_30d) as avg_return_30d,
+                      SUM(CASE WHEN trade_outcome IN ('T1_HIT', 'T2_HIT') THEN 1 ELSE 0 END) as t1_hits,
+                      SUM(CASE WHEN trade_outcome = 'T2_HIT' THEN 1 ELSE 0 END) as t2_hits,
+                      SUM(CASE WHEN trade_outcome = 'STOP_HIT' THEN 1 ELSE 0 END) as stop_hits,
+                      SUM(CASE WHEN trade_outcome IS NOT NULL THEN 1 ELSE 0 END) as plan_total,
                       MAX(created_at) as created_at
                FROM recommender_backtests
                GROUP BY run_id

@@ -61,108 +61,207 @@ TUNED_WEIGHTS_KEY = "recommender_tuned_weights"
 REGIME_WEIGHTS_KEY = "recommender_regime_weights"
 
 
-def _wilson_lower_bound(wins: int, n: int, z: float = 1.28) -> float:
+BACKTEST_BLEND_WEIGHT = 0.35
+VALID_CALIBRATION_SOURCES = ("paper", "backtest", "blended")
+
+
+def _normalize_source(source: Optional[str]) -> str:
+    s = (source or "paper").strip().lower()
+    return s if s in VALID_CALIBRATION_SOURCES else "paper"
+
+
+def _wilson_lower_bound(wins: float, n: float, z: float = 1.28) -> float:
     """Wilson score lower bound at confidence z (1.28 = 80% CI).
 
-    Returns 0.0 for n=0. Always in [0, 1].
+    Accepts integer or effective weighted sample counts. Returns 0.0 for n<=0.
     """
     if n <= 0:
         return 0.0
-    p = wins / n
+    p = max(0.0, min(1.0, wins / n))
     denom = 1 + z * z / n
     center = p + z * z / (2 * n)
     margin = z * math.sqrt((p * (1 - p) + z * z / (4 * n)) / n)
     return max(0.0, (center - margin) / denom)
 
 
-def _is_win_for_signal(signal_direction: str, pnl_5d_pct: float) -> bool:
-    """A bullish signal 'wins' when the trade goes up; bearish when it goes down.
+def _is_win_for_signal(signal_direction: str, stock_return_5d_pct: float) -> bool:
+    """A bullish signal 'wins' when the stock goes up; bearish when it goes down.
 
     `direction` on signal is one of: BULLISH | BEARISH | FADE.
     FADE is a contrarian sell signal (e.g., unfilled gap that should fade).
     """
-    if pnl_5d_pct is None:
+    if stock_return_5d_pct is None:
         return False
     d = (signal_direction or "").upper()
     if d == "BULLISH":
-        return pnl_5d_pct > 0
+        return stock_return_5d_pct > 0
     if d in ("BEARISH", "FADE"):
-        return pnl_5d_pct < 0
+        return stock_return_5d_pct < 0
     # Unknown direction — treat as neutral (never a win, but also doesn't count)
     return False
 
 
-def compute_signal_performance_by_regime(window_days: int = 180) -> dict:
-    """Per-signal win rate split by market regime at entry.
+def _load_signal_observations(
+    window_days: int,
+    source: str = "paper",
+    backtest_run_id: Optional[str] = None,
+    require_regime: bool = False,
+) -> tuple[list[dict], dict]:
+    """Load unified trade rows from paper_trades and/or recommender_backtests.
 
-    Reveals signals whose effectiveness is regime-conditional:
-        - 'Near Major Support' might win 70% in BULL but only 35% in BEAR
-        - 'Volume Spike (Bullish)' might work everywhere except HIGH_VOL
-        - etc.
-
-    Returns:
-        {
-            "lookback_days": 180,
-            "regimes": ["BULL", "BEAR", "SIDEWAYS", "HIGH_VOL"],
-            "by_signal": [
-                {
-                    "signal_type": "Volume Spike (Bullish)",
-                    "weight_key": "volume_bullish",
-                    "by_regime": {
-                        "BULL":     {"n": 12, "wins": 9,  "win_rate": 0.75, "avg_return_5d_pct": 1.6},
-                        "BEAR":     {"n": 4,  "wins": 1,  "win_rate": 0.25, "avg_return_5d_pct": -0.8},
-                        "SIDEWAYS": {"n": 7,  "wins": 4,  "win_rate": 0.57, "avg_return_5d_pct": 0.2},
-                        "HIGH_VOL": {"n": 0,  ...},
-                    },
-                    "regime_spread": 0.50,  // max - min win rate
-                    "is_regime_dependent": true,  // spread > 0.20 with n>=5 in 2+ regimes
-                },
-                ...
-            ]
-        }
+    Each returned row has:
+        src: "paper" | "backtest"
+        weight: float (1.0 for paper/pure-backtest, 0.35 for backtest in blended mode)
+        raw_stock_return_5d: float (un-signed stock % change over 5d)
+        triggered: list[dict]
+        regime: str | None
     """
-    from backend.recommender import DEFAULT_WEIGHTS
-    from backend.db import _migrate_paper_trades_columns
-    import json
+    from backend.db import _migrate_paper_trades_columns, _migrate_recommender_backtests_columns, list_recommender_backtest_runs
 
-    # Ensure regime_at_entry column exists (safe no-op if migration already ran)
+    src = _normalize_source(source)
     _migrate_paper_trades_columns()
+    _migrate_recommender_backtests_columns()
 
-    with get_db() as conn:
-        rows = conn.execute(
-            f"""
-            SELECT direction, signal, pnl_5d_pct, triggered_signals,
-                   entry_date, regime_at_entry
-            FROM paper_trades
-            WHERE pnl_5d_pct IS NOT NULL
-              AND triggered_signals IS NOT NULL
-              AND regime_at_entry IS NOT NULL
-              AND entry_date >= date('now', '-{int(window_days)} days')
-            """
-        ).fetchall()
+    observations: list[dict] = []
+    paper_count = 0
+    backtest_count = 0
+    chosen_run_id: Optional[str] = backtest_run_id
+
+    if src in ("paper", "blended"):
+        regime_clause = "AND regime_at_entry IS NOT NULL" if require_regime else ""
+        with get_db() as conn:
+            p_rows = conn.execute(
+                f"""
+                SELECT direction, signal, pnl_5d_pct, triggered_signals, entry_date, regime_at_entry
+                FROM paper_trades
+                WHERE pnl_5d_pct IS NOT NULL
+                  AND triggered_signals IS NOT NULL
+                  {regime_clause}
+                  AND entry_date >= date('now', '-{int(window_days)} days')
+                """
+            ).fetchall()
+        for r in p_rows:
+            try:
+                triggered = json.loads(r["triggered_signals"]) if r["triggered_signals"] else []
+            except Exception:
+                triggered = []
+            if not isinstance(triggered, list) or not triggered:
+                continue
+            pnl = r["pnl_5d_pct"]
+            if pnl is None:
+                continue
+            trade_dir = (r["direction"] or "LONG").upper()
+            raw_stock_ret = float(pnl) if trade_dir == "LONG" else -float(pnl)
+            observations.append({
+                "src": "paper",
+                "weight": 1.0,
+                "raw_stock_return_5d": raw_stock_ret,
+                "triggered": triggered,
+                "regime": r["regime_at_entry"],
+            })
+            paper_count += 1
+
+    if src in ("backtest", "blended"):
+        if not chosen_run_id:
+            runs = list_recommender_backtest_runs()
+            chosen_run_id = runs[0]["run_id"] if runs else None
+
+        if chosen_run_id:
+            # Ensure older backtest runs without triggered_signals / regime_at_entry are backfilled once from cache
+            with get_db() as conn:
+                missing = conn.execute(
+                    """SELECT 1 FROM recommender_backtests
+                       WHERE run_id = ? AND return_5d IS NOT NULL
+                         AND (triggered_signals IS NULL OR regime_at_entry IS NULL)
+                       LIMIT 1""",
+                    (chosen_run_id,),
+                ).fetchone()
+            if missing:
+                try:
+                    from backend.simulation import backfill_backtest_metadata
+                    backfill_backtest_metadata(run_id=chosen_run_id)
+                except Exception as exc:
+                    print(f"[SignalPerf] backtest backfill skipped: {exc!r}", flush=True)
+
+            regime_clause = "AND regime_at_entry IS NOT NULL" if require_regime else ""
+            with get_db() as conn:
+                bt_rows = conn.execute(
+                    f"""
+                    SELECT signal, return_5d, triggered_signals, trade_date, regime_at_entry
+                    FROM recommender_backtests
+                    WHERE run_id = ?
+                      AND return_5d IS NOT NULL
+                      AND triggered_signals IS NOT NULL
+                      {regime_clause}
+                      AND substr(trade_date, 1, 10) >= date('now', '-{int(window_days)} days')
+                    """,
+                    (chosen_run_id,),
+                ).fetchall()
+
+            bt_weight = BACKTEST_BLEND_WEIGHT if src == "blended" else 1.0
+            for r in bt_rows:
+                try:
+                    triggered = json.loads(r["triggered_signals"]) if r["triggered_signals"] else []
+                except Exception:
+                    triggered = []
+                if not isinstance(triggered, list) or not triggered:
+                    continue
+                ret = r["return_5d"]
+                if ret is None:
+                    continue
+                sig_str = (r["signal"] or "").upper()
+                is_short_trade = "SELL" in sig_str
+                raw_stock_ret = -float(ret) if is_short_trade else float(ret)
+                observations.append({
+                    "src": "backtest",
+                    "weight": bt_weight,
+                    "raw_stock_return_5d": raw_stock_ret,
+                    "triggered": triggered,
+                    "regime": r["regime_at_entry"],
+                })
+                backtest_count += 1
+
+    meta = {
+        "source": src,
+        "backtest_run_id": chosen_run_id,
+        "paper_trades_count": paper_count,
+        "backtest_rows_count": backtest_count,
+        "blend_backtest_weight": BACKTEST_BLEND_WEIGHT if src == "blended" else (1.0 if src == "backtest" else 0.0),
+    }
+    return observations, meta
+
+
+def compute_signal_performance_by_regime(
+    window_days: int = 180,
+    source: str = "paper",
+    backtest_run_id: Optional[str] = None,
+) -> dict:
+    """Per-signal win rate split by market regime at entry."""
+    from backend.recommender import DEFAULT_WEIGHTS
+
+    observations, meta = _load_signal_observations(
+        window_days=window_days,
+        source=source,
+        backtest_run_id=backtest_run_id,
+        require_regime=True,
+    )
 
     REGIMES = ["BULL", "BEAR", "SIDEWAYS", "HIGH_VOL"]
 
-    # signal_key -> regime -> {wins, n, return_sum, label}
+    # signal_key -> regime -> {eff_wins, eff_n, raw_wins, raw_n, return_sum, label}
     agg: dict[str, dict[str, dict]] = {}
+    tagged_count = 0
 
-    for r in rows:
-        regime = r["regime_at_entry"]
+    for obs in observations:
+        regime = obs["regime"]
         if regime not in REGIMES:
             continue
-        try:
-            triggered = json.loads(r["triggered_signals"]) if r["triggered_signals"] else []
-        except Exception:
-            triggered = []
-        if not isinstance(triggered, list):
-            continue
-
-        pnl = r["pnl_5d_pct"]
-        if pnl is None:
-            continue
+        tagged_count += 1
+        raw_stock_ret = obs["raw_stock_return_5d"]
+        w_sample = obs["weight"]
 
         seen_in_trade: set[str] = set()
-        for sig in triggered:
+        for sig in obs["triggered"]:
             if not isinstance(sig, dict):
                 continue
             sig_type = sig.get("type")
@@ -177,13 +276,17 @@ def compute_signal_performance_by_regime(window_days: int = 180) -> dict:
 
             sig_bucket = agg.setdefault(key, {})
             r_bucket = sig_bucket.setdefault(
-                regime, {"wins": 0, "n": 0, "return_sum": 0.0, "label": sig_type}
+                regime,
+                {"eff_wins": 0.0, "eff_n": 0.0, "raw_wins": 0, "raw_n": 0, "return_sum": 0.0, "label": sig_type},
             )
-            won = _is_win_for_signal(sig_dir, pnl)
-            r_bucket["n"] += 1
-            r_bucket["return_sum"] += pnl
+            won = _is_win_for_signal(sig_dir, raw_stock_ret)
+            aligned_ret = raw_stock_ret if (sig_dir or "").upper() == "BULLISH" else -raw_stock_ret
+            r_bucket["eff_n"] += w_sample
+            r_bucket["raw_n"] += 1
+            r_bucket["return_sum"] += aligned_ret * w_sample
             if won:
-                r_bucket["wins"] += 1
+                r_bucket["eff_wins"] += w_sample
+                r_bucket["raw_wins"] += 1
 
     out_signals = []
     for key, default_w in DEFAULT_WEIGHTS.items():
@@ -191,21 +294,24 @@ def compute_signal_performance_by_regime(window_days: int = 180) -> dict:
         label = (next(iter(sig_bucket.values()))["label"]
                  if sig_bucket else _key_to_label(key))
         by_regime = {}
-        win_rates_with_n = []  # for spread calc — only regimes with n>=5
+        win_rates_with_n = []  # for spread calc — only regimes with raw_n>=5
         total_n = 0
         for regime in REGIMES:
             r = sig_bucket.get(regime)
-            if not r:
-                by_regime[regime] = {"n": 0, "wins": 0, "win_rate": None,
+            if not r or r["raw_n"] == 0:
+                by_regime[regime] = {"n": 0, "wins": 0, "eff_n": 0.0, "eff_wins": 0.0, "win_rate": None,
                                      "avg_return_5d_pct": None}
                 continue
-            n = r["n"]
+            n = r["raw_n"]
+            eff_n = r["eff_n"]
             total_n += n
-            avg_ret = r["return_sum"] / n if n else 0.0
-            wr = r["wins"] / n if n else 0.0
+            avg_ret = r["return_sum"] / eff_n if eff_n > 0 else 0.0
+            wr = r["eff_wins"] / eff_n if eff_n > 0 else 0.0
             by_regime[regime] = {
                 "n": n,
-                "wins": r["wins"],
+                "wins": r["raw_wins"],
+                "eff_n": round(eff_n, 2),
+                "eff_wins": round(r["eff_wins"], 2),
                 "win_rate": round(wr, 3),
                 "avg_return_5d_pct": round(avg_ret, 3),
             }
@@ -220,7 +326,7 @@ def compute_signal_performance_by_regime(window_days: int = 180) -> dict:
             is_dependent = False
 
         if total_n == 0:
-            continue  # signal never fired in tagged trades — skip from output
+            continue
 
         out_signals.append({
             "signal_type": label,
@@ -238,70 +344,38 @@ def compute_signal_performance_by_regime(window_days: int = 180) -> dict:
         "lookback_days": window_days,
         "regimes": REGIMES,
         "by_signal": out_signals,
-        "total_tagged_trades": len(rows),
+        "total_tagged_trades": tagged_count,
+        **meta,
     }
 
 
-def compute_signal_performance(window_days: int = 90) -> dict:
-    """Aggregate per-signal stats over closed paper_trades in the lookback window.
-
-    Returns:
-        {
-            "lookback_days": int,
-            "total_closed_trades": int,
-            "signals": [
-                {
-                    "signal_type": "Volume Spike (Bullish)",
-                    "weight_key": "volume_bullish",
-                    "current_weight": 2.0,
-                    "n": 23,
-                    "wins": 16,
-                    "losses": 7,
-                    "win_rate": 0.696,
-                    "wilson_lower_80": 0.561,
-                    "avg_return_5d_pct": 1.84,
-                    "suggested_weight": 2.4,
-                    "delta": +0.4,
-                    "verdict": "TUNE_UP" | "TUNE_DOWN" | "KEEP" | "INSUFFICIENT_DATA",
-                },
-                ...
-            ],
-        }
-    """
+def compute_signal_performance(
+    window_days: int = 90,
+    source: str = "paper",
+    backtest_run_id: Optional[str] = None,
+) -> dict:
+    """Aggregate per-signal stats over closed paper_trades and/or recommender_backtests."""
     from backend.recommender import DEFAULT_WEIGHTS
 
-    # Pull closed trades with non-null 5d P&L
-    with get_db() as conn:
-        rows = conn.execute(
-            f"""
-            SELECT direction, signal, pnl_5d_pct, triggered_signals, entry_date
-            FROM paper_trades
-            WHERE pnl_5d_pct IS NOT NULL
-              AND triggered_signals IS NOT NULL
-              AND entry_date >= date('now', '-{int(window_days)} days')
-            """
-        ).fetchall()
+    observations, meta = _load_signal_observations(
+        window_days=window_days,
+        source=source,
+        backtest_run_id=backtest_run_id,
+        require_regime=False,
+    )
 
-    total_closed = len(rows)
+    total_closed = len(observations)
 
-    # signal_key -> {wins, losses, total, return_sum, signal_type_label}
+    # signal_key -> weighted & raw aggregates
     agg: dict[str, dict] = {}
 
-    for r in rows:
-        try:
-            triggered = json.loads(r["triggered_signals"]) if r["triggered_signals"] else []
-        except Exception:
-            triggered = []
-        if not isinstance(triggered, list):
-            continue
+    for obs in observations:
+        raw_stock_ret = obs["raw_stock_return_5d"]
+        w_sample = obs["weight"]
+        is_paper = obs["src"] == "paper"
 
-        pnl = r["pnl_5d_pct"]
-        if pnl is None:
-            continue
-
-        # De-duplicate signals within a single trade (in case the same type appears twice)
         seen_types_in_trade: set[str] = set()
-        for sig in triggered:
+        for sig in obs["triggered"]:
             if not isinstance(sig, dict):
                 continue
             sig_type = sig.get("type")
@@ -316,12 +390,29 @@ def compute_signal_performance(window_days: int = 90) -> dict:
 
             bucket = agg.setdefault(
                 key,
-                {"wins": 0, "losses": 0, "n": 0, "return_sum": 0.0, "label": sig_type},
+                {
+                    "eff_wins": 0.0,
+                    "eff_n": 0.0,
+                    "wins": 0,
+                    "losses": 0,
+                    "n": 0,
+                    "paper_n": 0,
+                    "backtest_n": 0,
+                    "return_sum": 0.0,
+                    "label": sig_type,
+                },
             )
-            won = _is_win_for_signal(sig_dir, pnl)
+            won = _is_win_for_signal(sig_dir, raw_stock_ret)
+            aligned_ret = raw_stock_ret if (sig_dir or "").upper() == "BULLISH" else -raw_stock_ret
+            bucket["eff_n"] += w_sample
             bucket["n"] += 1
-            bucket["return_sum"] += pnl
+            if is_paper:
+                bucket["paper_n"] += 1
+            else:
+                bucket["backtest_n"] += 1
+            bucket["return_sum"] += aligned_ret * w_sample
             if won:
+                bucket["eff_wins"] += w_sample
                 bucket["wins"] += 1
             else:
                 bucket["losses"] += 1
@@ -332,11 +423,13 @@ def compute_signal_performance(window_days: int = 90) -> dict:
         bucket = agg.get(key)
         label = bucket["label"] if bucket else _key_to_label(key)
         n = bucket["n"] if bucket else 0
+        eff_n = bucket["eff_n"] if bucket else 0.0
+        eff_wins = bucket["eff_wins"] if bucket else 0.0
         wins = bucket["wins"] if bucket else 0
         losses = bucket["losses"] if bucket else 0
-        avg_ret = (bucket["return_sum"] / n) if (bucket and n) else 0.0
-        win_rate = (wins / n) if n else 0.0
-        wilson = _wilson_lower_bound(wins, n)
+        avg_ret = (bucket["return_sum"] / eff_n) if (bucket and eff_n > 0) else 0.0
+        win_rate = (eff_wins / eff_n) if eff_n > 0 else 0.0
+        wilson = _wilson_lower_bound(eff_wins, eff_n)
 
         if n < MIN_SAMPLE_SIZE:
             suggested = default_w
@@ -351,7 +444,6 @@ def compute_signal_performance(window_days: int = 90) -> dict:
             elif delta < 0 and default_w >= 0:
                 verdict = "TUNE_DOWN"
             elif delta < 0 and default_w < 0:
-                # weight is negative; suggested even more negative = stronger bearish
                 verdict = "TUNE_UP"
             else:
                 verdict = "TUNE_DOWN"
@@ -361,6 +453,9 @@ def compute_signal_performance(window_days: int = 90) -> dict:
             "weight_key": key,
             "current_weight": round(default_w, 2),
             "n": n,
+            "paper_n": bucket["paper_n"] if bucket else 0,
+            "backtest_n": bucket["backtest_n"] if bucket else 0,
+            "effective_n": round(eff_n, 1),
             "wins": wins,
             "losses": losses,
             "win_rate": round(win_rate, 3),
@@ -371,13 +466,14 @@ def compute_signal_performance(window_days: int = 90) -> dict:
             "verdict": verdict,
         })
 
-    # Sort: most-traded signals first, then by absolute delta
+    # Sort: most-observed signals first, then by absolute delta
     out_signals.sort(key=lambda s: (-s["n"], -abs(s["delta"])))
 
     return {
         "lookback_days": window_days,
         "total_closed_trades": total_closed,
         "min_sample_size": MIN_SAMPLE_SIZE,
+        **meta,
         "signals": out_signals,
     }
 
@@ -428,13 +524,18 @@ def get_tuned_weights() -> dict[str, float]:
     return {}
 
 
-def apply_tuned_weights(window_days: int = 90, only_keys: Optional[list[str]] = None) -> dict:
-    """Compute signal performance and persist suggested weights to settings.
-
-    If `only_keys` is provided, only those keys are tuned (others stay at default).
-    Returns the active tuned weights after the update.
-    """
-    perf = compute_signal_performance(window_days=window_days)
+def apply_tuned_weights(
+    window_days: int = 90,
+    only_keys: Optional[list[str]] = None,
+    source: str = "paper",
+    backtest_run_id: Optional[str] = None,
+) -> dict:
+    """Compute signal performance and persist suggested weights to settings."""
+    perf = compute_signal_performance(
+        window_days=window_days,
+        source=source,
+        backtest_run_id=backtest_run_id,
+    )
     new_weights = get_tuned_weights()  # start from existing overrides
     applied = []
     for s in perf["signals"]:
@@ -455,7 +556,7 @@ def apply_tuned_weights(window_days: int = 90, only_keys: Optional[list[str]] = 
         })
 
     set_setting(TUNED_WEIGHTS_KEY, json.dumps(new_weights))
-    return {"applied": applied, "active_overrides": new_weights}
+    return {"applied": applied, "active_overrides": new_weights, "source": perf.get("source")}
 
 
 def reset_tuned_weights() -> None:
@@ -464,11 +565,7 @@ def reset_tuned_weights() -> None:
 
 
 def get_active_weights() -> dict[str, float]:
-    """Return DEFAULT_WEIGHTS merged with any user-applied tuned overrides.
-
-    The recommender should call this at the start of every `recommend()` run
-    so signal weights stay in sync with the latest tuning.
-    """
+    """Return DEFAULT_WEIGHTS merged with any user-applied tuned overrides."""
     from backend.recommender import DEFAULT_WEIGHTS
     merged = dict(DEFAULT_WEIGHTS)
     merged.update(get_tuned_weights())
@@ -477,37 +574,21 @@ def get_active_weights() -> dict[str, float]:
 
 # --- Conditional per-regime weights (Tier 4.1) ---
 
-# Min sample size per regime before a regime-specific override is suggested.
-# Lower than MIN_SAMPLE_SIZE (10) because regime data is sparser.
 MIN_SAMPLE_PER_REGIME = 5
-
-# Don't override unless the regime's Wilson-bounded win rate differs from 0.5
-# by more than this. Otherwise the regime is uninformative for that signal.
 REGIME_OVERRIDE_THRESHOLD = 0.10
 
 
-def compute_regime_conditional_weights(window_days: int = 180) -> dict:
-    """For each signal × regime, suggest a regime-specific weight.
-
-    Returns:
-        {
-            "lookback_days": 180,
-            "by_regime": {
-                "BULL":     {"volume_bullish": {"current": 2.0, "suggested": 2.6,
-                                                "n": 12, "wins": 9, "win_rate": 0.75,
-                                                "wilson": 0.56, "verdict": "OVERRIDE"}},
-                "BEAR":     {"volume_bullish": {..., "verdict": "OVERRIDE_DOWN"}},
-                "SIDEWAYS": {...},
-                "HIGH_VOL": {...},
-            },
-            "summary": {
-                "BULL": {"override_count": 3, "trades_observed": 18},
-                ...
-            }
-        }
-    """
-    from backend.recommender import DEFAULT_WEIGHTS
-    perf = compute_signal_performance_by_regime(window_days=window_days)
+def compute_regime_conditional_weights(
+    window_days: int = 180,
+    source: str = "paper",
+    backtest_run_id: Optional[str] = None,
+) -> dict:
+    """For each signal × regime, suggest a regime-specific weight."""
+    perf = compute_signal_performance_by_regime(
+        window_days=window_days,
+        source=source,
+        backtest_run_id=backtest_run_id,
+    )
 
     out_by_regime: dict[str, dict] = {}
     summary: dict[str, dict] = {}
@@ -515,25 +596,25 @@ def compute_regime_conditional_weights(window_days: int = 180) -> dict:
 
     for sig in perf["by_signal"]:
         key = sig["weight_key"]
-        # Use the user's tuned base if present, else the default.
         base_weight = base_tuned.get(key, sig["current_weight"])
 
         for regime, stats in sig["by_regime"].items():
             n = stats.get("n", 0)
             if n < MIN_SAMPLE_PER_REGIME:
                 continue
+            eff_n = float(stats.get("eff_n", n) or n)
+            eff_wins = float(stats.get("eff_wins", stats.get("wins", 0)) or 0)
             wins = stats.get("wins", 0)
-            wilson = _wilson_lower_bound(wins, n)
+            wilson = _wilson_lower_bound(eff_wins, eff_n)
             wr = stats.get("win_rate", 0) or 0
 
-            # Only override if the regime materially shifts win rate
             if abs(wilson - 0.5) < REGIME_OVERRIDE_THRESHOLD:
                 continue
 
             suggested = _suggest_weight(base_weight, wilson)
             delta = suggested - base_weight
             if abs(delta) < 0.25:
-                continue  # not a meaningful change
+                continue
 
             verdict = "OVERRIDE_UP" if delta > 0 and base_weight >= 0 else \
                       "OVERRIDE_DOWN" if delta < 0 and base_weight >= 0 else \
@@ -552,7 +633,6 @@ def compute_regime_conditional_weights(window_days: int = 180) -> dict:
                 "verdict": verdict,
             }
 
-    # Build summary counts
     for regime in ("BULL", "BEAR", "SIDEWAYS", "HIGH_VOL"):
         regime_overrides = out_by_regime.get(regime, {})
         summary[regime] = {
@@ -562,6 +642,8 @@ def compute_regime_conditional_weights(window_days: int = 180) -> dict:
     return {
         "lookback_days": window_days,
         "min_sample_per_regime": MIN_SAMPLE_PER_REGIME,
+        "source": perf.get("source"),
+        "backtest_run_id": perf.get("backtest_run_id"),
         "by_regime": out_by_regime,
         "summary": summary,
     }
@@ -575,7 +657,6 @@ def get_regime_weights() -> dict[str, dict[str, float]]:
     try:
         d = json.loads(raw)
         if isinstance(d, dict):
-            # Coerce inner values to float
             return {regime: {k: float(v) for k, v in (overrides or {}).items()}
                     for regime, overrides in d.items()}
     except Exception:
@@ -583,11 +664,19 @@ def get_regime_weights() -> dict[str, dict[str, float]]:
     return {}
 
 
-def apply_regime_weights(window_days: int = 180,
-                          only_regimes: Optional[list[str]] = None) -> dict:
+def apply_regime_weights(
+    window_days: int = 180,
+    only_regimes: Optional[list[str]] = None,
+    source: str = "paper",
+    backtest_run_id: Optional[str] = None,
+) -> dict:
     """Compute conditional regime weights and persist them to settings."""
-    suggestions = compute_regime_conditional_weights(window_days=window_days)
-    new_regime_weights = get_regime_weights()  # start from existing
+    suggestions = compute_regime_conditional_weights(
+        window_days=window_days,
+        source=source,
+        backtest_run_id=backtest_run_id,
+    )
+    new_regime_weights = get_regime_weights()
     applied_per_regime: dict[str, list] = {}
 
     for regime, overrides in suggestions["by_regime"].items():
@@ -603,7 +692,11 @@ def apply_regime_weights(window_days: int = 180,
             })
 
     set_setting(REGIME_WEIGHTS_KEY, json.dumps(new_regime_weights))
-    return {"applied": applied_per_regime, "active_regime_weights": new_regime_weights}
+    return {
+        "applied": applied_per_regime,
+        "active_regime_weights": new_regime_weights,
+        "source": suggestions.get("source"),
+    }
 
 
 def reset_regime_weights() -> None:

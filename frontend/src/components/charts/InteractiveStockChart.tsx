@@ -38,6 +38,7 @@ interface ChartApiResponse {
   ticker?: string;
   period?: string;
   interval?: string;
+  bar_status?: "FORMING" | "CLOSED" | string;
   source?: string;
   fetched_at?: string;
   fetched_at_ist?: string;
@@ -53,21 +54,33 @@ interface HLine {
   color: string;
 }
 
+export interface TradePlanLines {
+  entry?: number | null;
+  stopLoss?: number | null;
+  target1?: number | null;
+  target2?: number | null;
+}
+
 export interface InteractiveStockChartProps {
   symbol: string;
   height?: number;
   defaultInterval?: string;
   defaultPeriod?: string;
   supportResistance?: { support?: number; resistance?: number };
+  tradePlanLines?: TradePlanLines;
 }
 
 const STORAGE_KEY = "aquapro-chart-indicators";
-const INTERVALS = ["1m", "5m", "15m", "1h", "1d"] as const;
+const INTERVALS = ["1m", "5m", "15m", "1h", "2h", "4h", "1d"] as const;
 const DAILY_PERIODS = ["1mo", "3mo", "6mo", "1y", "2y"] as const;
+const INTRADAY_SWING_PERIODS = ["1mo", "3mo", "6mo", "1y"] as const;
 
 function defaultPeriodForInterval(interval: string, dailyPeriod: string): string {
   if (interval === "1m" || interval === "5m") return "5d";
   if (interval === "15m" || interval === "1h") return "1mo";
+  if (interval === "2h" || interval === "4h") {
+    return dailyPeriod === "2y" ? "1y" : dailyPeriod || "3mo";
+  }
   return dailyPeriod;
 }
 
@@ -124,6 +137,7 @@ export function InteractiveStockChart({
   defaultInterval = "1d",
   defaultPeriod = "6mo",
   supportResistance,
+  tradePlanLines,
 }: InteractiveStockChartProps) {
   const { resolvedTheme } = useTheme();
   const priceRef = useRef<HTMLDivElement>(null);
@@ -134,10 +148,20 @@ export function InteractiveStockChart({
   const [indicatorParams, setIndicatorParams] = useState<Record<string, ParamValues>>(initialSetup.params);
 
   const [tf, setTf] = useState<string>(defaultInterval);
+  const [trackedDefaultTf, setTrackedDefaultTf] = useState<string>(defaultInterval);
+  if (defaultInterval !== trackedDefaultTf) {
+    setTrackedDefaultTf(defaultInterval);
+    setTf(defaultInterval);
+  }
   const [dailyPeriod, setDailyPeriod] = useState<string>(defaultPeriod);
   const [candles, setCandles] = useState<Candle[] | null>(null);
   const [status, setStatus] = useState<"loading" | "ready" | "empty" | "error">("loading");
-  const [chartMeta, setChartMeta] = useState<{ source?: string; latestBar?: string; fetchedAtIst?: string } | null>(null);
+  const [chartMeta, setChartMeta] = useState<{
+    source?: string;
+    latestBar?: string;
+    fetchedAtIst?: string;
+    barStatus?: string;
+  } | null>(null);
   const [fetchNonce, setFetchNonce] = useState(0);
 
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -184,6 +208,7 @@ export function InteractiveStockChart({
           source: resp?.source,
           latestBar: resp?.latest_bar,
           fetchedAtIst: resp?.fetched_at_ist,
+          barStatus: resp?.bar_status,
         });
         const parsed = normalizeCandles(Array.isArray(resp?.data) ? resp.data : []);
         if (parsed.length === 0) {
@@ -443,7 +468,7 @@ export function InteractiveStockChart({
     };
   }, [candles, activeIds, height, isFullscreen, indicatorParams, resolvedTheme, tf]);
 
-  // Apply custom horizontal support/resistance lines on top of rebuilt panes.
+  // Apply custom horizontal support/resistance lines & optional trade plan lines on top of rebuilt panes.
   useEffect(() => {
     for (const { series, line } of createdLinesRef.current) {
       try {
@@ -453,6 +478,31 @@ export function InteractiveStockChart({
       }
     }
     createdLinesRef.current = [];
+    const priceSeries = paneSeriesRef.current.price;
+    if (priceSeries && tradePlanLines) {
+      const planSpecs: { price?: number | null; color: string; title: string }[] = [
+        { price: tradePlanLines.entry, color: "#3b82f6", title: "Entry" },
+        { price: tradePlanLines.stopLoss, color: "#f43f5e", title: "SL" },
+        { price: tradePlanLines.target1, color: "#10b981", title: "T1" },
+        { price: tradePlanLines.target2, color: "#059669", title: "T2" },
+      ];
+      for (const spec of planSpecs) {
+        if (spec.price == null || !Number.isFinite(spec.price) || spec.price <= 0) continue;
+        try {
+          const line = priceSeries.createPriceLine({
+            price: spec.price,
+            color: spec.color,
+            lineWidth: 1,
+            lineStyle: 2,
+            axisLabelVisible: true,
+            title: spec.title,
+          } as never);
+          createdLinesRef.current.push({ series: priceSeries, line });
+        } catch {
+          /* ignore */
+        }
+      }
+    }
     for (const hl of hLines) {
       const series = paneSeriesRef.current[hl.pane];
       if (!series) continue;
@@ -470,7 +520,7 @@ export function InteractiveStockChart({
         /* ignore */
       }
     }
-  }, [hLines, drawNonce]);
+  }, [hLines, tradePlanLines, drawNonce]);
 
   // Track native fullscreen changes cleanly.
   useEffect(() => {
@@ -575,6 +625,18 @@ export function InteractiveStockChart({
                     {chartMeta.latestBar ? ` · ${chartMeta.latestBar}` : ""}
                   </Badge>
                 )}
+                {(tf === "2h" || tf === "4h") && chartMeta?.barStatus && (
+                  <Badge
+                    variant="outline"
+                    className={`px-1.5 py-0 text-[10px] font-mono ${
+                      chartMeta.barStatus === "FORMING"
+                        ? "border-amber-500/60 bg-amber-500/10 text-amber-600 dark:text-amber-400"
+                        : "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+                    }`}
+                  >
+                    {chartMeta.barStatus}
+                  </Badge>
+                )}
               </div>
             )}
           </div>
@@ -587,7 +649,7 @@ export function InteractiveStockChart({
                   key={t}
                   type="button"
                   onClick={() => setTf(t)}
-                  className={`rounded-md px-2 py-1 text-xs font-medium transition-smooth ${
+                  className={`rounded-md px-2 py-1 text-xs font-medium uppercase transition-smooth ${
                     tf === t
                       ? "bg-background shadow-sm text-foreground"
                       : "text-muted-foreground hover:text-foreground"
@@ -598,23 +660,26 @@ export function InteractiveStockChart({
               ))}
             </div>
 
-            {/* Daily period switcher */}
-            {tf === "1d" && (
+            {/* Period switcher for 2H / 4H / 1D */}
+            {(tf === "1d" || tf === "4h" || tf === "2h") && (
               <div className="flex shrink-0 items-center gap-0.5 rounded-lg bg-secondary p-0.5" role="group" aria-label="History window">
-                {DAILY_PERIODS.map((p) => (
-                  <button
-                    key={p}
-                    type="button"
-                    onClick={() => setDailyPeriod(p)}
-                    className={`rounded-md px-2 py-1 text-xs font-medium transition-smooth ${
-                      dailyPeriod === p
-                        ? "bg-background shadow-sm text-foreground"
-                        : "text-muted-foreground hover:text-foreground"
-                    }`}
-                  >
-                    {p}
-                  </button>
-                ))}
+                {(tf === "1d" ? DAILY_PERIODS : INTRADAY_SWING_PERIODS).map((p) => {
+                  const activeP = defaultPeriodForInterval(tf, dailyPeriod);
+                  return (
+                    <button
+                      key={p}
+                      type="button"
+                      onClick={() => setDailyPeriod(p)}
+                      className={`rounded-md px-2 py-1 text-xs font-medium transition-smooth ${
+                        activeP === p
+                          ? "bg-background shadow-sm text-foreground"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {p}
+                    </button>
+                  );
+                })}
               </div>
             )}
 

@@ -9,6 +9,8 @@ from backend.simulation import (
     paper_trading_stats,
     run_recommender_backtest,
     summarize_recommender_backtest_rows,
+    build_simulation_decision_summary,
+    analyze_simulation_with_ai,
 )
 from backend.db import (
     list_paper_trades,
@@ -26,25 +28,41 @@ class OpenTradeRequest(BaseModel):
     source: str = "manual"
     strategy: str | None = None
     signal: str | None = None
+    timeframe: str = "1d"
     score: float | None = None
     confidence: str | None = None
     success_probability: int | None = None
     triggered_signals: list[dict] | None = None
+    stop_loss: float | None = None
+    target_1: float | None = None
+    target_2: float | None = None
     notes: str | None = None
+
+
+class SimulationAdvisorRequest(BaseModel):
+    universe: str = "nifty50"
+    backtest_run_id: str | None = None
+    question: str | None = None
+    include_live_picks: bool = True
+    depth: str = "quick"
 
 
 @router.post("/paper-trade")
 def open_trade(req: OpenTradeRequest):
-    """Open a virtual paper trade at current market price."""
+    """Open a virtual paper trade at current market price for 1d, 4h, or 2h timeframe."""
     return open_paper_trade(
         ticker=req.ticker,
         source=req.source,
         strategy=req.strategy,
         signal=req.signal,
+        timeframe=req.timeframe,
         score=req.score,
         confidence=req.confidence,
         success_probability=req.success_probability,
         triggered_signals=req.triggered_signals,
+        stop_loss=req.stop_loss,
+        target_1=req.target_1,
+        target_2=req.target_2,
         notes=req.notes,
     )
 
@@ -70,7 +88,8 @@ def get_stats():
 
 @router.delete("/paper-trades/{trade_id}")
 def delete_trade(trade_id: int):
-    delete_paper_trade(trade_id)
+    delete_trade_res = delete_paper_trade(trade_id)
+    _ = delete_trade_res
     return {"status": "deleted"}
 
 
@@ -88,14 +107,16 @@ def run_backtest(
     start_date: str | None = Query(None),
     end_date: str | None = Query(None),
     interval_days: int = Query(5, ge=1, le=90),
+    interval: str = Query("1d", description="Candle timeframe: 1d, 2h, or 4h"),
 ):
-    """Run recommendation engine on historical dates and measure 1/3/5/10/15/30d outcomes. FREE."""
+    """Run recommendation engine on historical bars and measure 1/3/5/10/15/30 bar + SL/T1/T2 outcomes. FREE."""
     try:
         return run_recommender_backtest(
             universe=universe,
             start_date=start_date,
             end_date=end_date,
             interval_days=interval_days,
+            interval=interval,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -122,3 +143,31 @@ def get_backtest(run_id: str):
 def list_backtests():
     """List all historical backtest runs."""
     return list_recommender_backtest_runs()
+
+
+# --- Cross-Engine Decision Summary & AI Trade Advisor ---
+
+@router.get("/decision-summary")
+def get_decision_summary(
+    universe: str = Query("nifty50"),
+    backtest_run_id: str | None = Query(None),
+    include_live_picks: bool = Query(False),
+):
+    """Return ₹0-AI cross-engine quant decision matrix across paper, backtest, and forward engines."""
+    return build_simulation_decision_summary(
+        universe=universe,
+        backtest_run_id=backtest_run_id,
+        include_live_picks=include_live_picks,
+    )
+
+
+@router.post("/ai-advisor")
+def run_ai_advisor(req: SimulationAdvisorRequest):
+    """Synthesize paper, historical backtest, forward testing, and live picks with Gemini."""
+    return analyze_simulation_with_ai(
+        universe=req.universe,
+        backtest_run_id=req.backtest_run_id,
+        question=req.question,
+        include_live_picks=req.include_live_picks,
+        depth=req.depth if req.depth in ("quick", "deep") else "quick",
+    )

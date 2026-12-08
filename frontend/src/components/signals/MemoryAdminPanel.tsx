@@ -189,14 +189,14 @@ export function MemoryAdminPanel() {
 
   return (
     <div className="space-y-5">
-      <div className="flex items-center justify-between flex-wrap gap-3">
+      <div className="flex items-center justify-between flex-wrap gap-3 bg-muted/30 border rounded-lg p-3">
         <div>
-          <h2 className="text-lg font-semibold flex items-center gap-2">
-            <Brain className="h-5 w-5 text-violet-600" />
-            Agent Memory Admin
+          <h2 className="text-base font-semibold flex items-center gap-2">
+            <Brain className="h-4 w-4 text-violet-600" />
+            AI Lesson Memory
           </h2>
-          <p className="text-sm text-muted-foreground mt-0.5">
-            Inspect, decay, and prune the BM25 memories that drive the multi-agent pipeline.
+          <p className="text-xs text-muted-foreground mt-0.5">
+            Inspect or prune saved lessons from past trades you logged with &quot;Teach the agent&quot; checked.
           </p>
         </div>
         <Button variant="outline" size="sm" onClick={loadStats} disabled={loading}>

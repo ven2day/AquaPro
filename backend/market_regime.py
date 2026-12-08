@@ -67,20 +67,31 @@ def classify_regime_for_date(target_date: Optional[date] = None) -> dict:
     start = target - timedelta(days=320)
     end = target + timedelta(days=2)
 
+    hist = None
     try:
-        if target_date is None or target_date >= date.today():
-            hist = get_history(NIFTY_SYMBOL, period="2y")
-        else:
-            hist = yf.Ticker(NIFTY_SYMBOL).history(
-                start=start.isoformat(), end=end.isoformat()
-            )
-    except Exception as e:
-        print(f"[Regime] Nifty fetch failed for {target}: {e!r}", flush=True)
-        return {"date": target.isoformat(), "regime": "UNKNOWN", "reasoning": "Could not fetch Nifty data right now."}
+        cached_2y = get_history(NIFTY_SYMBOL, period="2y")
+        if cached_2y is not None and not cached_2y.empty:
+            sliced = cached_2y[cached_2y.index.date <= target]
+            if len(sliced) >= 200 and (target_date is None or target_date >= date.today() or sliced.index.date[-1] >= (target - timedelta(days=10))):
+                hist = sliced
+    except Exception:
+        hist = None
 
-    if hist.empty or len(hist) < 200:
+    if hist is None:
+        try:
+            if target_date is None or target_date >= date.today():
+                hist = get_history(NIFTY_SYMBOL, period="2y")
+            else:
+                hist = yf.Ticker(NIFTY_SYMBOL).history(
+                    start=start.isoformat(), end=end.isoformat()
+                )
+        except Exception as e:
+            print(f"[Regime] Nifty fetch failed for {target}: {e!r}", flush=True)
+            return {"date": target.isoformat(), "regime": "UNKNOWN", "reasoning": "Could not fetch Nifty data right now."}
+
+    if hist is None or hist.empty or len(hist) < 200:
         return {"date": target.isoformat(), "regime": "UNKNOWN",
-                "reasoning": f"insufficient history ({len(hist)} bars)"}
+                "reasoning": f"insufficient history ({0 if hist is None else len(hist)} bars)"}
 
     # Trim to bars on or before target_date
     hist = hist[hist.index.date <= target]

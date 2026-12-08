@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { getConfidenceCalibration } from "@/lib/api";
+import { getConfidenceCalibration, listRecommenderBacktests } from "@/lib/api";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -18,6 +18,16 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+type CalibrationSource = "blended" | "backtest" | "paper";
+
+type BacktestRunSummary = {
+  run_id: string;
+  trade_date: string;
+  start_date?: string | null;
+  end_date?: string | null;
+  signals: number;
+};
+
 type Bin = {
   label: string;
   low: number;
@@ -29,6 +39,11 @@ type Bin = {
 };
 type Calibration = {
   lookback_days: number;
+  source?: string;
+  backtest_run_id?: string | null;
+  horizon_days?: number;
+  paper_n?: number;
+  backtest_n?: number;
   n: number;
   brier_score: number | null;
   brier_baseline_50?: number;
@@ -85,18 +100,37 @@ function pct(x: number | null | undefined, digits = 0): string {
   return `${(x * 100).toFixed(digits)}%`;
 }
 
-export function ConfidenceCalibrationPanel() {
+export function ConfidenceCalibrationPanel({
+  backtestRuns: propBacktestRuns,
+}: {
+  backtestRuns?: BacktestRunSummary[];
+}) {
   const [data, setData] = useState<Calibration | null>(null);
   const [loading, setLoading] = useState(true);
-  const [windowDays, setWindowDays] = useState(180);
+  const [windowDays, setWindowDays] = useState(365);
+  const [source, setSource] = useState<CalibrationSource>("blended");
+  const [selectedRunId, setSelectedRunId] = useState<string>("");
+  const [horizonDays, setHorizonDays] = useState<number>(5);
+  const [localRuns, setLocalRuns] = useState<BacktestRunSummary[]>([]);
+
+  const backtestRuns = propBacktestRuns && propBacktestRuns.length > 0 ? propBacktestRuns : localRuns;
+
+  useEffect(() => {
+    if (propBacktestRuns && propBacktestRuns.length > 0) return;
+    listRecommenderBacktests()
+      .then((runs) => {
+        if (Array.isArray(runs)) setLocalRuns(runs as BacktestRunSummary[]);
+      })
+      .catch(() => {});
+  }, [propBacktestRuns]);
 
   const fetchData = useCallback(
     () =>
-      getConfidenceCalibration(windowDays)
+      getConfidenceCalibration(windowDays, source, selectedRunId || null, horizonDays)
         .then((r) => setData(r as Calibration))
         .catch((e) => toast.error(e.message || "Failed to load calibration"))
         .finally(() => setLoading(false)),
-    [windowDays],
+    [windowDays, source, selectedRunId, horizonDays],
   );
 
   const load = () => {
@@ -114,19 +148,71 @@ export function ConfidenceCalibrationPanel() {
 
   return (
     <div className="space-y-5">
-      <div className="flex items-center justify-between flex-wrap gap-3">
+      <div className="flex items-center justify-between flex-wrap gap-3 bg-muted/30 border rounded-lg p-3">
         <div>
-          <h2 className="text-lg font-semibold flex items-center gap-2">
-            <Gauge className="h-5 w-5 text-cyan-600" />
-            Confidence Calibration
+          <h2 className="text-base font-semibold flex items-center gap-2">
+            <Gauge className="h-4 w-4 text-cyan-600" />
+            Confidence Check (Win Odds Audit)
           </h2>
-          <p className="text-sm text-muted-foreground mt-0.5">
-            Is the recommender&apos;s stated probability honest? Brier score + reliability diagram from your closed trades.
+          <p className="text-xs text-muted-foreground mt-0.5">
+            Are the engine&apos;s predicted win probabilities honest, or inflated?
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           <select
-            className="border rounded-md px-2 py-1.5 text-sm"
+            aria-label="Confidence calibration source"
+            className="border rounded-md px-2 py-1 text-xs sm:text-sm bg-background"
+            value={source}
+            onChange={(e) => {
+              const next = e.target.value as CalibrationSource;
+              setLoading(true);
+              setSource(next);
+              if (next !== "paper" && windowDays < 365) {
+                setWindowDays(365);
+              }
+            }}
+          >
+            <option value="blended">Blended (Paper 1.0x + Backtest 0.35x)</option>
+            <option value="backtest">1Y Backtest Only</option>
+            <option value="paper">Live Paper Trades Only</option>
+          </select>
+          {source !== "paper" && backtestRuns.length > 0 && (
+            <select
+              aria-label="Backtest run"
+              className="border rounded-md px-2 py-1 text-xs sm:text-sm bg-background max-w-[230px]"
+              value={selectedRunId}
+              onChange={(e) => {
+                setLoading(true);
+                setSelectedRunId(e.target.value);
+              }}
+            >
+              <option value="">
+                Latest ({backtestRuns[0].run_id} · {backtestRuns[0].signals} trades)
+              </option>
+              {backtestRuns.map((run) => (
+                <option key={run.run_id} value={run.run_id}>
+                  {run.run_id} · {run.start_date || run.trade_date}→{run.end_date || run.trade_date}
+                </option>
+              ))}
+            </select>
+          )}
+          <select
+            aria-label="Evaluation horizon"
+            className="border rounded-md px-2 py-1 text-xs sm:text-sm bg-background"
+            value={horizonDays}
+            onChange={(e) => {
+              setLoading(true);
+              setHorizonDays(parseInt(e.target.value, 10));
+            }}
+          >
+            <option value={5}>+5d Horizon</option>
+            <option value={10}>+10d Horizon</option>
+            <option value={15}>+15d Horizon (Backtest)</option>
+            <option value={30}>+30d Horizon (Backtest)</option>
+          </select>
+          <select
+            aria-label="Lookback window"
+            className="border rounded-md px-2 py-1 text-xs sm:text-sm bg-background"
             value={windowDays}
             onChange={(e) => {
               setLoading(true);
@@ -146,71 +232,73 @@ export function ConfidenceCalibrationPanel() {
         </div>
       </div>
 
-      <Card className="border-cyan-200 bg-cyan-50/30 dark:border-cyan-800 dark:bg-cyan-950/20">
-        <CardContent className="p-4">
-          <div className="flex items-start gap-3">
-            <div className="p-1.5 rounded-lg bg-cyan-100 dark:bg-cyan-950/40 flex-shrink-0">
-              <Gauge className="h-5 w-5 text-cyan-700 dark:text-cyan-300" />
-            </div>
-            <div className="flex-1 min-w-0">
-              <h3 className="font-semibold text-sm mb-2">How to use Confidence Calibration</h3>
-              <ol className="text-sm text-muted-foreground space-y-1.5 list-decimal list-inside">
-                <li><span className="text-foreground font-medium">Read the verdict pill:</span> &quot;Overconfident&quot; means the recommender&apos;s % is inflated — derate it.</li>
-                <li><span className="text-foreground font-medium">Check Brier improvement:</span> 20%+ improvement over the 50% baseline means the engine has real signal.</li>
-                <li><span className="text-foreground font-medium">Scan the bin table:</span> Only trust the bucket where actual ≈ predicted.</li>
-                <li><span className="text-foreground font-medium">Need data:</span> Stable picture after ~50 closed trades.</li>
-              </ol>
-            </div>
-          </div>
-        </CardContent>
-      </Card>
+      {/* Plain-English Takeaway */}
+      {data && data.n > 0 && (
+        <div className="rounded-lg border border-cyan-200 bg-cyan-50/40 dark:border-cyan-800 dark:bg-cyan-950/20 px-4 py-3 text-sm">
+          <p className="font-medium text-foreground">
+            {data.verdict === "overconfident"
+              ? `Overconfident by ${Math.abs((data.calibration_gap ?? 0) * 100).toFixed(1)}%: Over +${data.horizon_days ?? horizonDays}d, the engine predicted ${pct(data.overall_predicted_avg, 1)} win odds on average, but actually won ${pct(data.overall_actual_win_rate, 1)}. Mentally trim stated win odds by ~${Math.round(Math.abs((data.calibration_gap ?? 0) * 100))}%.`
+              : data.verdict === "underconfident"
+              ? `Conservative by +${Math.abs((data.calibration_gap ?? 0) * 100).toFixed(1)}%: Actual win rate (${pct(data.overall_actual_win_rate, 1)}) beat what the engine claimed (${pct(data.overall_predicted_avg, 1)}).`
+              : `Well-calibrated: Predicted win odds (${pct(data.overall_predicted_avg, 1)}) match actual outcomes (${pct(data.overall_actual_win_rate, 1)}) within ±5%.`}
+          </p>
+        </div>
+      )}
 
       <Card>
         <CardContent className="p-5">
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
             <div>
-              <p className="text-xs text-muted-foreground">Verdict</p>
+              <p className="text-xs text-muted-foreground">Honesty Verdict (+{data?.horizon_days ?? horizonDays}d)</p>
               <div className="flex items-center gap-2 mt-1">
                 <VerdictIcon className={`h-5 w-5 ${verdict.color}`} />
                 <span className={`text-base font-semibold ${verdict.color}`}>{verdict.label}</span>
               </div>
               <p className="text-xs text-muted-foreground mt-1">
-                Gap: {data?.calibration_gap != null
+                Reality vs claim: {data?.calibration_gap != null
                   ? `${data.calibration_gap > 0 ? "+" : ""}${(data.calibration_gap * 100).toFixed(1)}%`
                   : "—"}
               </p>
             </div>
             <div>
-              <p className="text-xs text-muted-foreground">Brier score</p>
+              <p className="text-xs text-muted-foreground" title="Mean squared probability error. 0 = perfect, 0.25 = coin flip">
+                Error Score (Brier)
+              </p>
               <p className="text-2xl font-bold">{data?.brier_score?.toFixed(3) ?? "—"}</p>
               <Badge variant="outline" className={`text-xs ${QUALITY_STYLES[data?.calibration_quality || "no_data"]}`}>
-                {data?.calibration_quality?.replace(/_/g, " ") || "no data"}
+                {data?.calibration_quality?.replace(/_/g, " ") || "no data"} · &lt;0.20 good
               </Badge>
             </div>
             <div>
-              <p className="text-xs text-muted-foreground">Improvement vs baseline</p>
+              <p className="text-xs text-muted-foreground">Skill vs 50/50 Guess</p>
               <p className="text-2xl font-bold">
                 {data?.brier_improvement_pct != null
                   ? `${data.brier_improvement_pct > 0 ? "+" : ""}${data.brier_improvement_pct.toFixed(1)}%`
                   : "—"}
               </p>
-              <p className="text-xs text-muted-foreground">vs always-predict-50%</p>
+              <p className="text-xs text-muted-foreground">Higher = better probability edge</p>
             </div>
             <div>
-              <p className="text-xs text-muted-foreground">Sample size</p>
+              <p className="text-xs text-muted-foreground">Trades checked</p>
               <p className="text-2xl font-bold">{data?.n ?? 0}</p>
-              <p className="text-xs text-muted-foreground">closed trades</p>
+              <p className="text-xs text-muted-foreground">
+                {source === "paper"
+                  ? `${data?.paper_n ?? data?.n ?? 0} live trades`
+                  : source === "backtest"
+                  ? `${data?.backtest_n ?? data?.n ?? 0} backtest rows`
+                  : `${data?.paper_n ?? 0} live · ${data?.backtest_n ?? 0} bt`}
+              </p>
             </div>
           </div>
 
           {data && data.n > 0 && (
             <div className="grid grid-cols-2 gap-4 mt-4 pt-4 border-t">
               <div>
-                <p className="text-xs text-muted-foreground">Engine says (avg)</p>
+                <p className="text-xs text-muted-foreground">Engine claimed (avg win odds)</p>
                 <p className="text-xl font-semibold">{pct(data.overall_predicted_avg, 1)}</p>
               </div>
               <div>
-                <p className="text-xs text-muted-foreground">Reality (actual win rate)</p>
+                <p className="text-xs text-muted-foreground">Actual outcome (real win rate)</p>
                 <p className="text-xl font-semibold">{pct(data.overall_actual_win_rate, 1)}</p>
               </div>
             </div>
@@ -228,7 +316,7 @@ export function ConfidenceCalibrationPanel() {
         <CardContent>
           {activeBins.length === 0 ? (
             <div className="text-center text-muted-foreground py-12 text-sm">
-              {loading ? <Loader2 className="h-5 w-5 animate-spin inline" /> : "No closed trades in window."}
+              {loading ? <Loader2 className="h-5 w-5 animate-spin inline" /> : "No settled observations in window."}
             </div>
           ) : (
             <div className="space-y-3">

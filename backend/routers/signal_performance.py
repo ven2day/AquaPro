@@ -20,13 +20,17 @@ router = APIRouter(prefix="/api/signal-performance", tags=["signal-performance"]
 
 
 @router.get("/")
-def get_performance(window_days: int = 90):
-    """Return per-signal win rate, avg return, and suggested weight delta.
-
-    Args:
-        window_days: lookback window for closed trades (default 90).
-    """
-    return compute_signal_performance(window_days=window_days)
+def get_performance(
+    window_days: int = 90,
+    source: str = "paper",
+    backtest_run_id: Optional[str] = None,
+):
+    """Return per-signal win rate, avg return, and suggested weight delta."""
+    return compute_signal_performance(
+        window_days=window_days,
+        source=source,
+        backtest_run_id=backtest_run_id,
+    )
 
 
 @router.get("/active-weights")
@@ -38,12 +42,19 @@ def get_active():
 class ApplyRequest(BaseModel):
     window_days: int = 90
     only_keys: Optional[list[str]] = None  # if None, apply all suggested changes
+    source: str = "paper"
+    backtest_run_id: Optional[str] = None
 
 
 @router.post("/apply")
 def apply(req: ApplyRequest):
     """Persist suggested weight changes. Recommender will use these on the next run."""
-    return apply_tuned_weights(window_days=req.window_days, only_keys=req.only_keys)
+    return apply_tuned_weights(
+        window_days=req.window_days,
+        only_keys=req.only_keys,
+        source=req.source,
+        backtest_run_id=req.backtest_run_id,
+    )
 
 
 @router.post("/reset")
@@ -53,13 +64,28 @@ def reset():
     return {"status": "ok", "message": "Tuned weights cleared"}
 
 
+@router.post("/backfill-backtest")
+def backfill_backtest(run_id: Optional[str] = None):
+    """Populate triggered_signals and regime_at_entry on saved historical backtest rows."""
+    from backend.simulation import backfill_backtest_metadata
+    return backfill_backtest_metadata(run_id=run_id)
+
+
 # --- Per-regime conditional weights (Tier 4.1) ---
 
 
 @router.get("/regime-suggestions")
-def regime_suggestions(window_days: int = 180):
+def regime_suggestions(
+    window_days: int = 180,
+    source: str = "paper",
+    backtest_run_id: Optional[str] = None,
+):
     """Compute per-regime weight suggestions (does NOT persist)."""
-    return compute_regime_conditional_weights(window_days=window_days)
+    return compute_regime_conditional_weights(
+        window_days=window_days,
+        source=source,
+        backtest_run_id=backtest_run_id,
+    )
 
 
 @router.get("/regime-active")
@@ -71,12 +97,19 @@ def regime_active():
 class ApplyRegimeRequest(BaseModel):
     window_days: int = 180
     only_regimes: Optional[list[str]] = None  # e.g., ["HIGH_VOL"] to apply only that one
+    source: str = "paper"
+    backtest_run_id: Optional[str] = None
 
 
 @router.post("/regime-apply")
 def regime_apply(req: ApplyRegimeRequest):
     """Persist per-regime suggestions. Recommender uses them on the next run."""
-    return apply_regime_weights(window_days=req.window_days, only_regimes=req.only_regimes)
+    return apply_regime_weights(
+        window_days=req.window_days,
+        only_regimes=req.only_regimes,
+        source=req.source,
+        backtest_run_id=req.backtest_run_id,
+    )
 
 
 @router.post("/regime-reset")
