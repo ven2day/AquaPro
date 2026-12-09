@@ -15,6 +15,8 @@ import type { WatchlistItem } from "@/lib/types";
 import {
   useRecommendationWorkflowStore,
   type CanonicalStrategyKey,
+  type OrderBlockZone,
+  type FlowConfluence,
   type RecommendationsPayload as StoreRecommendationsPayload,
 } from "@/lib/store";
 import {
@@ -59,6 +61,8 @@ type Recommendation = {
   concentration_breach?: boolean;
   event_warning?: string;
   upcoming_events?: unknown[];
+  order_block?: OrderBlockZone | null;
+  flow_confluence?: FlowConfluence | null;
 };
 
 // GET /api/recommend/ (backend/recommender.py recommend).
@@ -245,6 +249,34 @@ export function TodayPicks({ universe: defaultUniverse = "nifty100_plus_csv" }: 
                           {pick.success_probability}% odds
                         </Badge>
                         <StrategyTagPills tags={inferStrategyTags(pick.signals, pick.strategy_tags)} max={3} />
+                        {pick.flow_confluence && pick.flow_confluence.total_checks > 0 && (
+                          <Badge
+                            variant="outline"
+                            className={`h-4 px-1.5 text-[10px] font-mono ${
+                              pick.flow_confluence.side === "BULL"
+                                ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                                : pick.flow_confluence.side === "BEAR"
+                                  ? "border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300"
+                                  : "border-slate-400/40 text-muted-foreground"
+                            }`}
+                            title={`VWAP ₹${pick.flow_confluence.vwap ?? "-"} · POC ₹${pick.flow_confluence.poc ?? "-"} · Buy ${pick.flow_confluence.buy_pct ?? "-"}% · Book Imb ${pick.flow_confluence.book_imbalance_pct ?? "-"}%`}
+                          >
+                            Flow {pick.flow_confluence.label}
+                          </Badge>
+                        )}
+                        {pick.order_block && (
+                          <Badge
+                            variant="outline"
+                            className={`h-4 px-1.5 text-[10px] font-mono ${
+                              pick.order_block.status === "IN_ZONE"
+                                ? "border-emerald-500 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                : "border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300"
+                            }`}
+                            title={`${pick.order_block.bull ? "Bull" : "Bear"} OB ₹${pick.order_block.bot}–${pick.order_block.top} · OB SL ₹${pick.order_block.ob_sl ?? "-"}`}
+                          >
+                            {pick.order_block.bull ? "Bull" : "Bear"} OB {pick.order_block.status} Q{pick.order_block.quality}
+                          </Badge>
+                        )}
                       </div>
                     </div>
                   </div>

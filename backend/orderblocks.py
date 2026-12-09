@@ -1,0 +1,653 @@
+"""Order Block Zone Detector, OB Quality Scorer, and Flow Confluence Engine.
+
+Pure Python/NumPy port of `tredye-noti`'s closed-candle Order Block rules (`OB_RULES`),
+OB-anchored stop-loss calibration (far edge ± 0.5 × ATR), Volume-at-Price Point of Control (POC),
+VWAP, and 5-Check Order-Flow Confluence (`VWAP`, `POC`, `Buy%`, `CVD`, `Book Imbalance`)
+with P90 universe normalization — adapted for AquaPro's 1D / 4H / 2H swings and DhanHQ v2 feeds.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Any, Iterable, Optional, Sequence
+
+import numpy as np
+
+OB_RULES: dict[str, Any] = {
+    "impulse_mult": 1.8,
+    "atr_lookback": 14,
+    "max_dist_pct_intraday": 2.5,
+    "max_dist_pct_daily": 5.5,
+    "max_zone_atr": 2.5,
+    "ideal_zone_atr": (0.5, 1.5),
+    "aging_bars": 30,
+    "stale_bars": 60,
+    "strong_impulse": 5.0,
+    "extreme_impulse": 8.0,
+    "stop_atr": 0.5,
+    "late_minute_ist": 14 * 60 + 30,
+}
+
+NEUTRAL_BANDS: dict[str, float] = {
+    "price_pct": 0.03,
+    "buy_pct": 1.0,
+    "imb_pct": 2.0,
+    "cvd_vol_frac": 0.001,
+}
+
+
+def _ist_minute_from_ts(ts: Any) -> Optional[int]:
+    if ts is None:
+        return None
+    try:
+        if hasattr(ts, "hour") and hasattr(ts, "minute"):
+            return int(ts.hour) * 60 + int(ts.minute)
+        s = str(ts)
+        if " " in s and ":" in s:
+            hhmm = s.split(" ")[1][:5]
+            hh, mm = hhmm.split(":")
+            return int(hh) * 60 + int(mm)
+        if "T" in s and ":" in s:
+            hhmm = s.split("T")[1][:5]
+            hh, mm = hhmm.split(":")
+            return int(hh) * 60 + int(mm)
+    except Exception:
+        return None
+    return None
+
+
+def _fmt_ts(ts: Any) -> Optional[str]:
+    if ts is None:
+        return None
+    try:
+        if hasattr(ts, "strftime"):
+            return ts.strftime("%Y-%m-%d %H:%M") if (ts.hour or ts.minute) else ts.strftime("%Y-%m-%d")
+        return str(ts)[:16]
+    except Exception:
+        return str(ts)
+
+
+def detect_order_blocks(
+    opens: Sequence[float] | np.ndarray,
+    highs: Sequence[float] | np.ndarray,
+    lows: Sequence[float] | np.ndarray,
+    closes: Sequence[float] | np.ndarray,
+    volumes: Sequence[float] | np.ndarray | None = None,
+    timestamps: Sequence[Any] | None = None,
+    max_blocks: int = 6,
+    atr_lookback: int = 14,
+) -> list[dict[str, Any]]:
+    """Detect closed-candle Bullish/Bearish Order Blocks without look-ahead bias."""
+    o_arr = np.asarray(opens, dtype=float)
+    h_arr = np.asarray(highs, dtype=float)
+    l_arr = np.asarray(lows, dtype=float)
+    c_arr = np.asarray(closes, dtype=float)
+    n = len(c_arr)
+    if n < 8 or len(o_arr) != n or len(h_arr) != n or len(l_arr) != n:
+        return []
+    v_arr = np.asarray(volumes, dtype=float) if volumes is not None and len(volumes) == n else np.zeros(n, dtype=float)
+
+    ranges = np.maximum(0.0, h_arr - l_arr)
+    ranges = np.where(np.isfinite(ranges), ranges, 0.0)
+    prefix = np.concatenate(([0.0], np.cumsum(ranges)))
+
+    def _trailing_avg_range(idx: int) -> float:
+        start = max(0, idx - max(1, atr_lookback))
+        cnt = idx - start
+        avg = float(prefix[idx] - prefix[start]) / cnt if cnt > 0 else 0.0
+        if avg > 0 and math.isfinite(avg):
+            return avg
+        cc = float(c_arr[idx]) if math.isfinite(c_arr[idx]) else 100.0
+        return max(1e-6, abs(cc) * 0.0005)
+
+    impulse_mult = float(OB_RULES["impulse_mult"])
+    candidates: list[dict[str, Any]] = []
+
+    for l_idx in range(3, n - 1):
+        ro, rh, rl, rc = float(o_arr[l_idx]), float(h_arr[l_idx]), float(l_arr[l_idx]), float(c_arr[l_idx])
+        if not (math.isfinite(ro) and math.isfinite(rh) and math.isfinite(rl) and math.isfinite(rc)):
+            continue
+        avg_range = _trailing_avg_range(l_idx)
+        prev_start = max(0, l_idx - 6)
+        prev_hi = float(np.nanmax(h_arr[prev_start : l_idx + 1]))
+        prev_lo = float(np.nanmin(l_arr[prev_start : l_idx + 1]))
+        next_end = min(n, l_idx + 4)
+        if next_end <= l_idx + 1:
+            continue
+        next_closes = c_arr[l_idx + 1 : next_end]
+        if not np.any(np.isfinite(next_closes)):
+            continue
+
+        for bull in (True, False):
+            # Bullish OB requires down candle; Bearish OB requires up candle
+            if bull and rc >= ro:
+                continue
+            if (not bull) and rc <= ro:
+                continue
+
+            if bull:
+                extreme_close = float(np.nanmax(next_closes))
+                broke_structure = extreme_close > prev_hi
+                move = extreme_close - rl
+            else:
+                extreme_close = float(np.nanmin(next_closes))
+                broke_structure = extreme_close < prev_lo
+                move = rh - extreme_close
+
+            if not broke_structure or move < impulse_mult * avg_range:
+                continue
+
+            rel_matches = np.where(next_closes == extreme_close)[0]
+            rel_idx = int(rel_matches[0]) if len(rel_matches) > 0 else 0
+            break_idx = l_idx + 1 + rel_idx
+            top = rh
+            bot = rl
+
+            post_l = l_arr[break_idx + 1 :]
+            post_h = h_arr[break_idx + 1 :]
+            post_c = c_arr[break_idx + 1 :]
+            if len(post_c) > 0:
+                if bull:
+                    mit = bool(np.any(post_l <= top))
+                    invalidated = bool(np.any(post_c < bot))
+                else:
+                    mit = bool(np.any(post_h >= bot))
+                    invalidated = bool(np.any(post_c > top))
+            else:
+                mit = False
+                invalidated = False
+
+            vol = float(np.nansum(v_arr[l_idx : break_idx + 1]))
+            candidates.append(
+                {
+                    "bull": bull,
+                    "side": "BULL" if bull else "BEAR",
+                    "action": "BUY" if bull else "SELL",
+                    "ob_idx": l_idx,
+                    "break_idx": break_idx,
+                    "date_str": _fmt_ts(timestamps[l_idx]) if timestamps is not None and l_idx < len(timestamps) else None,
+                    "top": round(top, 2),
+                    "bot": round(bot, 2),
+                    "mid": round((top + bot) / 2.0, 2),
+                    "vol": round(vol, 0),
+                    "str": round(move / avg_range, 2),
+                    "mit": mit,
+                    "invalidated": invalidated,
+                }
+            )
+
+    # Sort: unmitigated first, then highest impulse strength
+    candidates.sort(key=lambda x: (1 if x["mit"] else 0, -x["str"]))
+
+    selected: list[dict[str, Any]] = []
+    for ob in candidates:
+        overlaps = any(
+            ex["bull"] == ob["bull"] and ob["bot"] <= ex["top"] and ob["top"] >= ex["bot"]
+            for ex in selected
+        )
+        if not overlaps:
+            selected.append(ob)
+            if len(selected) >= max_blocks:
+                break
+    return selected
+
+
+def compute_ob_distance_pct(ltp: float, ob: dict[str, Any]) -> Optional[float]:
+    if not ltp or ltp <= 0 or not ob:
+        return None
+    bot = float(ob["bot"])
+    top = float(ob["top"])
+    if bot <= ltp <= top:
+        return 0.0
+    if ltp > top:
+        return round((ltp - top) / ltp * 100.0, 3)
+    return round((bot - ltp) / ltp * 100.0, 3)
+
+
+def score_ob_quality(
+    ob: dict[str, Any],
+    atr: float,
+    age_bars: int,
+    ltp: float,
+    vwap: Optional[float] = None,
+    bar_minute_ist: Optional[int] = None,
+    is_intraday: bool = False,
+) -> tuple[int, list[str], Optional[float]]:
+    """Score Order Block quality (0-100) using empirical backtest rules (`OB_RULES`)."""
+    q = 100
+    notes: list[str] = []
+    zone_atr = ((float(ob["top"]) - float(ob["bot"])) / atr) if atr and atr > 0 else None
+    ideal_lo, ideal_hi = OB_RULES["ideal_zone_atr"]
+
+    if zone_atr is not None:
+        if zone_atr < ideal_lo:
+            q -= 10
+            notes.append("thin zone")
+        elif zone_atr >= ideal_hi:
+            q -= 10
+            notes.append("wide zone")
+
+    if age_bars >= OB_RULES["stale_bars"]:
+        q -= 25
+        notes.append("stale")
+    elif age_bars >= OB_RULES["aging_bars"]:
+        q -= 10
+        notes.append("aging")
+
+    ob_str = float(ob.get("str") or 0.0)
+    if ob_str >= OB_RULES["extreme_impulse"]:
+        q -= 35
+        notes.append("extreme impulse")
+    elif ob_str >= OB_RULES["strong_impulse"]:
+        q -= 20
+        notes.append("strong impulse")
+
+    if vwap is not None and vwap > 0 and ltp > 0:
+        with_vwap = ltp > vwap if ob["bull"] else ltp < vwap
+        if not with_vwap:
+            q -= 15
+            notes.append("against VWAP")
+
+    if is_intraday and bar_minute_ist is not None and bar_minute_ist >= OB_RULES["late_minute_ist"]:
+        q -= 15
+        notes.append("after 14:30")
+
+    return max(0, q), notes, (round(zone_atr, 2) if zone_atr is not None else None)
+
+
+def locate_actionable_order_block(
+    opens: Sequence[float] | np.ndarray,
+    highs: Sequence[float] | np.ndarray,
+    lows: Sequence[float] | np.ndarray,
+    closes: Sequence[float] | np.ndarray,
+    volumes: Sequence[float] | np.ndarray | None = None,
+    direction: Optional[int] = None,
+    timestamps: Sequence[Any] | None = None,
+    atr14: Optional[float] = None,
+    vwap: Optional[float] = None,
+    max_dist_pct: Optional[float] = None,
+    is_intraday: bool = False,
+) -> dict[str, Any]:
+    """Identify the best actionable Bull/Bear Order Block and OB-anchored SL (far edge ± 0.5×ATR)."""
+    c_arr = np.asarray(closes, dtype=float)
+    h_arr = np.asarray(highs, dtype=float)
+    l_arr = np.asarray(lows, dtype=float)
+    n = len(c_arr)
+    if n < 8:
+        return {"primary": None, "best_bull": None, "best_bear": None, "zones": []}
+
+    ltp = float(c_arr[-1])
+    if not math.isfinite(ltp) or ltp <= 0:
+        return {"primary": None, "best_bull": None, "best_bear": None, "zones": []}
+
+    lookback = int(OB_RULES["atr_lookback"])
+    if atr14 is None or not math.isfinite(atr14) or atr14 <= 0:
+        tail_r = np.maximum(0.0, h_arr[-lookback:] - l_arr[-lookback:])
+        atr_val = float(np.nanmean(tail_r)) if len(tail_r) else ltp * 0.015
+        if not math.isfinite(atr_val) or atr_val <= 0:
+            atr_val = ltp * 0.015
+    else:
+        atr_val = float(atr14)
+
+    eff_max_dist = (
+        float(max_dist_pct)
+        if max_dist_pct is not None
+        else float(OB_RULES["max_dist_pct_intraday"] if is_intraday else OB_RULES["max_dist_pct_daily"])
+    )
+    bar_min_ist = _ist_minute_from_ts(timestamps[-1]) if timestamps is not None and len(timestamps) > 0 else None
+
+    raw_obs = detect_order_blocks(
+        opens=opens,
+        highs=highs,
+        lows=lows,
+        closes=closes,
+        volumes=volumes,
+        timestamps=timestamps,
+        max_blocks=8,
+        atr_lookback=lookback,
+    )
+
+    enriched: list[dict[str, Any]] = []
+    for ob in raw_obs:
+        dist_pct = compute_ob_distance_pct(ltp, ob)
+        in_zone = float(ob["bot"]) <= ltp <= float(ob["top"])
+        on_valid_side = (ltp >= float(ob["bot"])) if ob["bull"] else (ltp <= float(ob["top"]))
+
+        if in_zone and not ob["invalidated"]:
+            status = "IN_ZONE"
+        elif not ob["mit"]:
+            status = "UNTESTED"
+        elif ob["mit"] and not ob["invalidated"] and on_valid_side:
+            status = "RETESTED_HELD"
+        else:
+            status = "MITIGATED"
+
+        age_bars = max(0, (n - 1) - int(ob["break_idx"]))
+        quality, q_notes, zone_atr = score_ob_quality(
+            ob,
+            atr=atr_val,
+            age_bars=age_bars,
+            ltp=ltp,
+            vwap=vwap,
+            bar_minute_ist=bar_min_ist,
+            is_intraday=is_intraday,
+        )
+        zone_width = max(float(ob["top"]) - float(ob["bot"]), ltp * 0.0015)
+        pad = atr_val * float(OB_RULES["stop_atr"]) if atr_val > 0 else zone_width * 0.25
+        ob_sl = round((float(ob["bot"]) - pad) if ob["bull"] else (float(ob["top"]) + pad), 2)
+
+        enriched.append(
+            {
+                **ob,
+                "dist_pct": dist_pct,
+                "in_zone": in_zone,
+                "on_valid_side": on_valid_side,
+                "status": status,
+                "age_bars": age_bars,
+                "zone_atr": zone_atr,
+                "quality": quality,
+                "quality_notes": q_notes,
+                "ob_sl": ob_sl,
+            }
+        )
+
+    status_rank = {"IN_ZONE": 0, "UNTESTED": 1, "RETESTED_HELD": 2, "MITIGATED": 3}
+
+    def _pick_best(is_bull: bool) -> Optional[dict[str, Any]]:
+        valid = [
+            ob
+            for ob in enriched
+            if ob["bull"] == is_bull
+            and ob["on_valid_side"]
+            and not ob["invalidated"]
+            and ob["status"] != "MITIGATED"
+            and (ob["dist_pct"] is None or ob["dist_pct"] <= eff_max_dist)
+            and (ob["zone_atr"] is None or ob["zone_atr"] < OB_RULES["max_zone_atr"])
+        ]
+        if not valid:
+            return None
+        valid.sort(
+            key=lambda ob: (
+                status_rank.get(ob["status"], 3),
+                -int(ob["quality"]),
+                ob["dist_pct"] if ob["dist_pct"] is not None else 999.0,
+            )
+        )
+        return valid[0]
+
+    best_bull = _pick_best(True)
+    best_bear = _pick_best(False)
+
+    if direction == 1:
+        primary = best_bull
+    elif direction == -1:
+        primary = best_bear
+    else:
+        cands = [x for x in (best_bull, best_bear) if x is not None]
+        if cands:
+            cands.sort(
+                key=lambda ob: (
+                    status_rank.get(ob["status"], 3),
+                    -int(ob["quality"]),
+                    ob["dist_pct"] if ob["dist_pct"] is not None else 999.0,
+                )
+            )
+            primary = cands[0]
+        else:
+            active_any = [ob for ob in enriched if not ob["invalidated"] and ob["status"] != "MITIGATED"]
+            primary = active_any[0] if active_any else None
+
+    zones_for_chart = [
+        {
+            "side": z["side"],
+            "bull": z["bull"],
+            "bot": z["bot"],
+            "top": z["top"],
+            "mid": z["mid"],
+            "status": z["status"],
+            "quality": z["quality"],
+            "quality_notes": z["quality_notes"],
+            "dist_pct": z["dist_pct"],
+            "age_bars": z["age_bars"],
+            "ob_sl": z["ob_sl"],
+            "date_str": z["date_str"],
+            "str": z["str"],
+        }
+        for z in sorted(
+            [ob for ob in enriched if not ob["invalidated"] and ob["status"] != "MITIGATED"],
+            key=lambda ob: (status_rank.get(ob["status"], 3), -int(ob["quality"])),
+        )[:4]
+    ]
+
+    return {
+        "primary": (
+            {
+                "side": primary["side"],
+                "bull": primary["bull"],
+                "bot": primary["bot"],
+                "top": primary["top"],
+                "mid": primary["mid"],
+                "status": primary["status"],
+                "quality": primary["quality"],
+                "quality_notes": primary["quality_notes"],
+                "dist_pct": primary["dist_pct"],
+                "age_bars": primary["age_bars"],
+                "ob_sl": primary["ob_sl"],
+                "date_str": primary["date_str"],
+                "str": primary["str"],
+            }
+            if primary
+            else None
+        ),
+        "best_bull": best_bull,
+        "best_bear": best_bear,
+        "zones": zones_for_chart,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Volume Profile (POC + VWAP) & 5-Check Flow Confluence Engine
+# ---------------------------------------------------------------------------
+
+def compute_volume_profile_metrics(
+    opens: Sequence[float] | np.ndarray,
+    highs: Sequence[float] | np.ndarray,
+    lows: Sequence[float] | np.ndarray,
+    closes: Sequence[float] | np.ndarray,
+    volumes: Sequence[float] | np.ndarray,
+    lookback_bars: int = 24,
+    num_bins: int = 24,
+) -> dict[str, Optional[float]]:
+    """Compute VWAP, Point of Control (POC), Buy%, and signed-volume CVD proxy from OHLCV bars."""
+    n = len(closes)
+    if n == 0:
+        return {"vwap": None, "poc": None, "buy_pct": None, "cvd": None, "volume": None}
+
+    sl = slice(max(0, n - max(1, lookback_bars)), n)
+    o = np.asarray(opens[sl], dtype=float)
+    h = np.asarray(highs[sl], dtype=float)
+    l = np.asarray(lows[sl], dtype=float)
+    c = np.asarray(closes[sl], dtype=float)
+    v = np.asarray(volumes[sl], dtype=float)
+
+    valid = np.isfinite(c) & (c > 0) & np.isfinite(v) & (v >= 0)
+    if not np.any(valid):
+        return {"vwap": None, "poc": None, "buy_pct": None, "cvd": None, "volume": None}
+
+    o, h, l, c, v = o[valid], h[valid], l[valid], c[valid], v[valid]
+    total_vol = float(np.sum(v))
+    if total_vol <= 0:
+        return {"vwap": round(float(c[-1]), 2), "poc": round(float(c[-1]), 2), "buy_pct": 50.0, "cvd": 0.0, "volume": 0.0}
+
+    typical = np.where(np.isfinite(h) & np.isfinite(l), (h + l + c) / 3.0, c)
+    vwap = float(np.sum(typical * v) / total_vol)
+
+    # Volume-at-price histogram -> Point of Control (POC)
+    lo_min = float(np.nanmin(np.where(np.isfinite(l), l, c)))
+    hi_max = float(np.nanmax(np.where(np.isfinite(h), h, c)))
+    if hi_max <= lo_min:
+        poc = float(c[-1])
+    else:
+        bins = max(8, min(num_bins, 40))
+        edges = np.linspace(lo_min, hi_max, bins + 1)
+        hist_vol = np.zeros(bins, dtype=float)
+        for bh, bl, bc, bv in zip(h, l, c, v):
+            if bv <= 0:
+                continue
+            b_lo = bl if math.isfinite(bl) else bc
+            b_hi = bh if math.isfinite(bh) else bc
+            # Spread bar volume evenly across buckets touched by [b_lo, b_hi]
+            idx_start = max(0, min(bins - 1, int((b_lo - lo_min) / (hi_max - lo_min) * (bins - 1))))
+            idx_end = max(idx_start, min(bins - 1, int((b_hi - lo_min) / (hi_max - lo_min) * (bins - 1))))
+            share = bv / (idx_end - idx_start + 1)
+            hist_vol[idx_start : idx_end + 1] += share
+        poc_idx = int(np.argmax(hist_vol))
+        poc = float((edges[poc_idx] + edges[poc_idx + 1]) / 2.0)
+
+    # Estimate aggressive buy vs sell volume from bar close location within [low, high] + close vs open
+    buy_vol = 0.0
+    sell_vol = 0.0
+    for bo, bh, bl, bc, bv in zip(o, h, l, c, v):
+        if bv <= 0:
+            continue
+        rng = bh - bl
+        if math.isfinite(rng) and rng > 1e-6:
+            buy_frac = max(0.0, min(1.0, (bc - bl) / rng))
+        else:
+            buy_frac = 0.75 if bc > bo else (0.25 if bc < bo else 0.5)
+        buy_vol += bv * buy_frac
+        sell_vol += bv * (1.0 - buy_frac)
+
+    buy_pct = round(buy_vol / total_vol * 100.0, 1)
+    cvd = round(buy_vol - sell_vol, 0)
+    return {
+        "vwap": round(vwap, 2),
+        "poc": round(poc, 2),
+        "buy_pct": buy_pct,
+        "cvd": cvd,
+        "volume": round(total_vol, 0),
+    }
+
+
+def _classify_signed(value: Optional[float], band: float = 0.0) -> Optional[int]:
+    if value is None or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+        return None
+    val = float(value)
+    if abs(val) <= band:
+        return 0
+    return 1 if val > 0 else -1
+
+
+def evaluate_flow_confluence(
+    ltp: Optional[float],
+    vwap: Optional[float] = None,
+    poc: Optional[float] = None,
+    buy_pct: Optional[float] = None,
+    cvd: Optional[float] = None,
+    volume: Optional[float] = None,
+    book_imbalance_pct: Optional[float] = None,
+) -> dict[str, Any]:
+    """Evaluate Tredye's 5-check Order-Flow Confluence with neutral bands."""
+    checks: list[dict[str, Any]] = []
+
+    def _pct_from(level: Optional[float]) -> Optional[float]:
+        if ltp is None or level is None or ltp <= 0 or level <= 0:
+            return None
+        return (float(ltp) - float(level)) / float(level) * 100.0
+
+    vwap_dir = _classify_signed(_pct_from(vwap), NEUTRAL_BANDS["price_pct"])
+    if vwap_dir is not None:
+        checks.append({"key": "vwap", "label": "LTP > VWAP", "dir": vwap_dir})
+
+    poc_dir = _classify_signed(_pct_from(poc), NEUTRAL_BANDS["price_pct"])
+    if poc_dir is not None:
+        checks.append({"key": "poc", "label": "LTP > POC", "dir": poc_dir})
+
+    buy_edge = (float(buy_pct) - 50.0) if (buy_pct is not None and math.isfinite(float(buy_pct))) else None
+    buy_dir = _classify_signed(buy_edge, NEUTRAL_BANDS["buy_pct"])
+    if buy_dir is not None:
+        checks.append({"key": "buy_pct", "label": "Buy% > 50", "dir": buy_dir})
+
+    cvd_band = (float(volume) * NEUTRAL_BANDS["cvd_vol_frac"]) if (volume is not None and float(volume) > 0) else 0.0
+    cvd_dir = _classify_signed(cvd, cvd_band)
+    if cvd_dir is not None:
+        checks.append({"key": "cvd", "label": "CVD > 0", "dir": cvd_dir})
+
+    imb_dir = _classify_signed(book_imbalance_pct, NEUTRAL_BANDS["imb_pct"])
+    if imb_dir is not None:
+        checks.append({"key": "imb", "label": "Book Imb > 0", "dir": imb_dir})
+
+    bull = sum(1 for c in checks if c["dir"] > 0)
+    bear = sum(1 for c in checks if c["dir"] < 0)
+    neutral = len(checks) - bull - bear
+    n_checks = len(checks)
+    score = bull - bear
+    side = "BULL" if score > 0 else ("BEAR" if score < 0 else "FLAT")
+    agree = bull if side == "BULL" else (bear if side == "BEAR" else max(bull, bear))
+
+    rupee_flow_cr = round((float(cvd) * float(ltp)) / 1e7, 2) if (cvd is not None and ltp is not None) else 0.0
+    label = f"{agree}/{n_checks} {side}" if n_checks > 0 else "NO FLOW"
+
+    return {
+        "side": side,
+        "agree": agree,
+        "total_checks": n_checks,
+        "bull": bull,
+        "bear": bear,
+        "neutral": neutral,
+        "score": score,
+        "label": label,
+        "vwap": round(float(vwap), 2) if vwap is not None and math.isfinite(float(vwap)) else None,
+        "poc": round(float(poc), 2) if poc is not None and math.isfinite(float(poc)) else None,
+        "buy_pct": round(float(buy_pct), 1) if buy_pct is not None and math.isfinite(float(buy_pct)) else None,
+        "cvd": round(float(cvd), 0) if cvd is not None and math.isfinite(float(cvd)) else None,
+        "book_imbalance_pct": round(float(book_imbalance_pct), 1)
+        if book_imbalance_pct is not None and math.isfinite(float(book_imbalance_pct))
+        else None,
+        "rupee_flow_cr": rupee_flow_cr,
+        "checks": checks,
+    }
+
+
+def apply_p90_flow_strength(items: Iterable[dict[str, Any]]) -> None:
+    """Populate 0-100 P90-normalized `strength_score` in-place on `item['flow_confluence']`."""
+    flows = [it.get("flow_confluence") for it in items if isinstance(it.get("flow_confluence"), dict)]
+    if not flows:
+        return
+
+    def _p90(vals: list[Optional[float]], floor: float) -> float:
+        clean = sorted(abs(float(v)) for v in vals if v is not None and math.isfinite(float(v)) and abs(float(v)) > 0)
+        if not clean:
+            return floor
+        idx = min(len(clean) - 1, int(len(clean) * 0.9))
+        return max(floor, clean[idx])
+
+    p90_buy = _p90([((f["buy_pct"] - 50.0) if f.get("buy_pct") is not None else None) for f in flows], 5.0)
+    p90_cvd = _p90([f.get("rupee_flow_cr") for f in flows], 1e-6)
+    p90_imb = _p90([f.get("book_imbalance_pct") for f in flows], 10.0)
+
+    vwap_dists: list[Optional[float]] = []
+    for it in items:
+        fc = it.get("flow_confluence")
+        p = it.get("price")
+        if isinstance(fc, dict) and p and fc.get("vwap"):
+            vwap_dists.append((float(p) - float(fc["vwap"])) / float(fc["vwap"]) * 100.0)
+        else:
+            vwap_dists.append(None)
+    p90_vwap = _p90(vwap_dists, 0.25)
+
+    def _clamp01(v: float) -> float:
+        return max(0.0, min(1.0, v))
+
+    for it, vd in zip(items, vwap_dists):
+        fc = it.get("flow_confluence")
+        if not isinstance(fc, dict):
+            continue
+        d = 1.0 if fc.get("side") == "BULL" else (-1.0 if fc.get("side") == "BEAR" else 0.0)
+        n_chk = int(fc.get("total_checks") or 0)
+        conf_pts = (int(fc.get("agree") or 0) / n_chk * 40.0) if n_chk > 0 else 0.0
+        buy_pts = _clamp01((((fc.get("buy_pct") or 50.0) - 50.0) * d) / p90_buy) * 20.0
+        cvd_pts = _clamp01(((fc.get("rupee_flow_cr") or 0.0) * d) / p90_cvd) * 20.0
+        imb_pts = _clamp01(((fc.get("book_imbalance_pct") or 0.0) * d) / p90_imb) * 10.0
+        vwap_pts = _clamp01(((vd or 0.0) * d) / p90_vwap) * 10.0
+        fc["strength_score"] = int(round(conf_pts + buy_pts + cvd_pts + imb_pts + vwap_pts))

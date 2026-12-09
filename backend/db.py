@@ -1119,6 +1119,12 @@ def _migrate_recommender_backtests_columns():
                 ("trough_pct", "REAL"),
                 ("trough_bar", "INTEGER"),
                 ("recovery_bar", "INTEGER"),
+                ("sl_mode", "TEXT DEFAULT 'atr'"),
+                ("sl_source", "TEXT"),
+                ("ob_bot", "REAL"),
+                ("ob_top", "REAL"),
+                ("ob_status", "TEXT"),
+                ("ob_quality", "INTEGER"),
             ]:
                 if col not in existing:
                     try:
@@ -1179,6 +1185,12 @@ def save_recommender_backtest_rows(rows: list[dict]):
             d.get("trough_pct"),
             d.get("trough_bar"),
             d.get("recovery_bar"),
+            d.get("sl_mode") or "atr",
+            d.get("sl_source"),
+            d.get("ob_bot"),
+            d.get("ob_top"),
+            d.get("ob_status"),
+            d.get("ob_quality"),
         )
         for d in rows
     ]
@@ -1189,8 +1201,9 @@ def save_recommender_backtest_rows(rows: list[dict]):
              entry_price, return_1d, return_3d, return_5d, return_10d, return_15d, return_30d,
              outcome_1d, outcome_5d, outcome_15d, outcome_30d, triggered_signals, regime_at_entry,
              interval, stop_loss, target_1, target_2, trade_outcome, bars_to_outcome,
-             max_favorable_pct, max_adverse_pct, peak_pct, peak_bar, trough_pct, trough_bar, recovery_bar)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+             max_favorable_pct, max_adverse_pct, peak_pct, peak_bar, trough_pct, trough_bar, recovery_bar,
+             sl_mode, sl_source, ob_bot, ob_top, ob_status, ob_quality)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             params,
         )
 
@@ -1220,6 +1233,7 @@ def list_recommender_backtest_runs() -> list[dict]:
         rows = conn.execute(
             """SELECT run_id,
                       COALESCE(MAX(interval), '1d') as interval,
+                      COALESCE(MAX(sl_mode), 'atr') as sl_mode,
                       MIN(trade_date) as start_date,
                       MAX(trade_date) as end_date,
                       MIN(trade_date) as trade_date,

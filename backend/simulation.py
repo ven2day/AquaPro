@@ -9,6 +9,7 @@ import uuid
 from datetime import datetime, timedelta, date
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from backend.market_cache import get_history, is_bar_forming, prefetch_histories
+from backend.orderblocks import locate_actionable_order_block
 from tradingagents.utils.ticker import InvalidTickerError, normalize_ticker
 
 _ORIG_YF_TICKER = yf.Ticker
@@ -495,6 +496,7 @@ def _evaluate_stock_at_index(
     date_strs: list[str],
     target_idx_pos: int,
     interval: str = "1d",
+    sl_mode: str = "atr",
 ) -> dict | None:
     """Compute recommender signal at `target_idx_pos` and measure forward returns & target outcomes."""
     import numpy as np
@@ -569,6 +571,31 @@ def _evaluate_stock_at_index(
         risk = max(stop_loss - current_close, current_close * 0.008)
         target_1 = round(current_close - 1.5 * risk, 2)
         target_2 = round(current_close - 2.5 * risk, 2)
+
+    # Strictly causal Order Block detection up to target_idx_pos
+    eff_sl_mode = "ob_anchored" if (sl_mode or "atr").strip().lower() == "ob_anchored" else "atr"
+    sl_source = "ATR"
+    ob_info = locate_actionable_order_block(
+        opens=opens[: target_idx_pos + 1],
+        highs=highs[: target_idx_pos + 1],
+        lows=lows[: target_idx_pos + 1],
+        closes=closes[: target_idx_pos + 1],
+        volumes=volumes[: target_idx_pos + 1],
+        direction=direction,
+        timestamps=date_strs[: target_idx_pos + 1],
+        atr14=atr14,
+        is_intraday=is_intraday,
+    )
+    ob_primary = ob_info.get("primary")
+    if eff_sl_mode == "ob_anchored" and ob_primary and ob_primary.get("ob_sl") is not None:
+        ob_sl = float(ob_primary["ob_sl"])
+        cand_risk = (current_close - ob_sl) if direction == 1 else (ob_sl - current_close)
+        if 0.008 * current_close <= cand_risk <= 0.14 * current_close:
+            stop_loss = round(ob_sl, 2)
+            risk = cand_risk
+            target_1 = round(current_close + (1.5 if direction == 1 else -1.5) * risk, 2)
+            target_2 = round(current_close + (2.5 if direction == 1 else -2.5) * risk, 2)
+            sl_source = "OB_0.5ATR"
 
     # === OUTCOME MEASUREMENT ===
     future_len = len(closes) - (target_idx_pos + 1)
@@ -698,6 +725,12 @@ def _evaluate_stock_at_index(
         "stop_loss": stop_loss,
         "target_1": target_1,
         "target_2": target_2,
+        "sl_mode": eff_sl_mode,
+        "sl_source": sl_source,
+        "ob_bot": ob_primary["bot"] if ob_primary else None,
+        "ob_top": ob_primary["top"] if ob_primary else None,
+        "ob_status": ob_primary["status"] if ob_primary else None,
+        "ob_quality": ob_primary["quality"] if ob_primary else None,
         "trade_outcome": trade_outcome,
         "bars_to_outcome": bars_to_outcome,
         "max_favorable_pct": round(best_fav, 2),
@@ -718,7 +751,7 @@ def _evaluate_stock_at_index(
     }
 
 
-def _analyze_stock_at_date(ticker: str, target_date: date, hist=None) -> dict | None:
+def _analyze_stock_at_date(ticker: str, target_date: date, hist=None, sl_mode: str = "atr") -> dict | None:
     """Replay the recommender logic for a stock AS OF a specific past date.
 
     Uses historical prices up to (and including) target_date to compute signals,
@@ -755,6 +788,7 @@ def _analyze_stock_at_date(ticker: str, target_date: date, hist=None) -> dict | 
             volumes=hist["Volume"].to_numpy(dtype=float),
             date_strs=date_strs,
             target_idx_pos=target_idx_pos,
+            sl_mode=sl_mode,
         )
     except Exception:
         return None
@@ -1161,8 +1195,24 @@ def summarize_recommender_backtest_rows(rows: list[dict]) -> dict:
     h5 = horizons["5d"]
     h15 = horizons["15d"]
     h30 = horizons["30d"]
+    sl_mode_detected = "ob_anchored" if any((r.get("sl_mode") or "").lower() == "ob_anchored" for r in rows) else "atr"
+    ob_matched_rows = [r for r in rows if r.get("ob_bot") is not None and r.get("ob_top") is not None]
+    ob_used_count = sum(1 for r in rows if r.get("sl_source") == "OB_0.5ATR")
+    in_zone_rows = [r for r in rows if r.get("ob_status") == "IN_ZONE"]
+    in_zone_15d = [float(r["return_15d"]) for r in in_zone_rows if r.get("return_15d") is not None]
+    in_zone_plan = [r for r in in_zone_rows if r.get("trade_outcome")]
+    in_zone_stops = sum(1 for r in in_zone_plan if r.get("trade_outcome") == "STOP_HIT")
+    ob_stats = {
+        "ob_matched": len(ob_matched_rows),
+        "ob_used_count": ob_used_count,
+        "in_zone_count": len(in_zone_rows),
+        "in_zone_win_15d": round(sum(1 for v in in_zone_15d if v > 0) / len(in_zone_15d) * 100, 1) if in_zone_15d else None,
+        "in_zone_stop_hit_rate": round(in_zone_stops / len(in_zone_plan) * 100, 1) if in_zone_plan else None,
+    }
     return {
         "interval": iv,
+        "sl_mode": sl_mode_detected,
+        "ob_stats": ob_stats,
         "total_signals": len(rows),
         "wins_5d": h5["wins"],
         "losses_5d": h5["losses"],
@@ -1209,18 +1259,24 @@ def run_recommender_backtest(
     end_date: str | None = None,
     interval_days: int = 5,
     interval: str = "1d",
+    sl_mode: str = "atr",
+    _hist_map_override: dict | None = None,
 ) -> dict:
     """Run the recommendation engine on historical bars (1d, 2h, or 4h) and measure forward outcomes.
 
     FREE — no AI API cost, pure price math using cached DhanHQ/yfinance OHLCV.
     For 2h/4h bars, only closed candles are evaluated (forming candle is stripped) and
     `interval_days` controls bar sampling cadence (every N closed bars).
+    `sl_mode`: `'atr'` (default) or `'ob_anchored'` (Order Block far edge ± 0.5×ATR).
     """
     from backend.universe_store import resolve_universe_tickers
 
     iv = (interval or "1d").strip().lower()
     if iv not in ("1d", "2h", "4h"):
         raise ValueError("interval must be '1d', '2h', or '4h'")
+    sl_m = (sl_mode or "atr").strip().lower()
+    if sl_m not in ("atr", "ob_anchored"):
+        raise ValueError("sl_mode must be 'atr' or 'ob_anchored'")
     is_intraday = iv in ("2h", "4h")
 
     stocks = resolve_universe_tickers(universe, base_universes=UNIVERSES, default_key="nifty50")
@@ -1247,7 +1303,14 @@ def run_recommender_backtest(
 
     sym_by_ticker = {t: normalize_ticker(t) for t in stocks}
     hist_map: dict = {}
-    if getattr(yf, "Ticker", None) is _ORIG_YF_TICKER:
+    if _hist_map_override is not None:
+        hist_map = _hist_map_override
+        if not any(s in hist_map for s in sym_by_ticker.values()):
+            sym_by_ticker = {
+                s.replace(".NS", "").replace(".BO", "").upper(): s
+                for s in hist_map.keys()
+            }
+    elif getattr(yf, "Ticker", None) is _ORIG_YF_TICKER:
         hist_map = prefetch_histories(
             list(sym_by_ticker.values()),
             period=cache_period,
@@ -1324,6 +1387,7 @@ def run_recommender_backtest(
                     date_strs=date_strs,
                     target_idx_pos=pos,
                     interval=iv,
+                    sl_mode=sl_m,
                 )
                 if res:
                     res["run_id"] = run_id
@@ -1379,6 +1443,7 @@ def run_recommender_backtest(
                         date_strs=date_strs,
                         target_idx_pos=pos,
                         interval="1d",
+                        sl_mode=sl_m,
                     )
                     if res:
                         res["run_id"] = run_id
@@ -1386,7 +1451,7 @@ def run_recommender_backtest(
         else:
             for d in dates:
                 with ThreadPoolExecutor(max_workers=10) as executor:
-                    futures = [executor.submit(_analyze_stock_at_date, ticker, d) for ticker in stocks]
+                    futures = [executor.submit(_analyze_stock_at_date, ticker, d, None, sl_m) for ticker in stocks]
                     for f in as_completed(futures):
                         result = f.result()
                         if result:
@@ -1419,10 +1484,12 @@ def run_recommender_backtest(
 
     summary = summarize_recommender_backtest_rows(all_results)
     summary["interval"] = iv
+    summary["sl_mode"] = sl_m
     return {
         "run_id": run_id,
         "universe": universe,
         "interval": iv,
+        "sl_mode": sl_m,
         "start_date": start.strftime("%Y-%m-%d"),
         "end_date": end.strftime("%Y-%m-%d"),
         "interval_days": interval_days,
@@ -1430,6 +1497,117 @@ def run_recommender_backtest(
         "dates": sampled_labels,
         **summary,
         "rows": all_results,
+    }
+
+
+def compare_ob_vs_atr_backtest(
+    universe: str = "nifty50",
+    start_date: str | None = None,
+    end_date: str | None = None,
+    interval_days: int = 5,
+    interval: str = "1d",
+    _hist_map_override: dict | None = None,
+) -> dict:
+    """Run paired A/B backtest comparing Current ATR SL vs OB Far-Edge 0.5xATR SL on identical bars."""
+    from backend.universe_store import resolve_universe_tickers
+
+    iv = (interval or "1d").strip().lower()
+    if iv not in ("1d", "2h", "4h"):
+        raise ValueError("interval must be '1d', '2h', or '4h'")
+    is_intraday = iv in ("2h", "4h")
+
+    end = date.today() if not end_date else datetime.strptime(end_date, "%Y-%m-%d").date()
+    start = (end - timedelta(days=90 if is_intraday else 365)) if not start_date else datetime.strptime(start_date, "%Y-%m-%d").date()
+    if end < start:
+        raise ValueError("end_date must be on or after start_date")
+
+    hist_map = _hist_map_override
+    if hist_map is None and getattr(yf, "Ticker", None) is _ORIG_YF_TICKER:
+        stocks = resolve_universe_tickers(universe, base_universes=UNIVERSES, default_key="nifty50")
+        syms = [normalize_ticker(t) for t in stocks]
+        if is_intraday:
+            span = max(0, (date.today() - start).days) + 45
+            cache_period = "6mo" if span <= 120 else "1y"
+        else:
+            span = max(0, (date.today() - start).days) + 220
+            cache_period = "2y" if span <= 700 else "5y"
+        hist_map = prefetch_histories(syms, period=cache_period, interval=iv, max_workers=8, force_refresh=False)
+
+    atr_res = run_recommender_backtest(
+        universe=universe,
+        start_date=start.strftime("%Y-%m-%d"),
+        end_date=end.strftime("%Y-%m-%d"),
+        interval_days=interval_days,
+        interval=iv,
+        sl_mode="atr",
+        _hist_map_override=hist_map,
+    )
+    ob_res = run_recommender_backtest(
+        universe=universe,
+        start_date=start.strftime("%Y-%m-%d"),
+        end_date=end.strftime("%Y-%m-%d"),
+        interval_days=interval_days,
+        interval=iv,
+        sl_mode="ob_anchored",
+        _hist_map_override=hist_map,
+    )
+
+    def _compact(res: dict) -> dict:
+        return {
+            "run_id": res.get("run_id"),
+            "sl_mode": res.get("sl_mode"),
+            "total_signals": res.get("total_signals", 0),
+            "dates_tested": res.get("dates_tested", 0),
+            "start_date": res.get("start_date"),
+            "end_date": res.get("end_date"),
+            "target_stats": res.get("target_stats") or {},
+            "stop_recovery": res.get("stop_recovery") or {},
+            "ob_stats": res.get("ob_stats") or {},
+            "horizons": res.get("horizons") or {},
+            "win_rate_5d": res.get("win_rate_5d", 0.0),
+            "win_rate_15d": res.get("win_rate_15d", 0.0),
+            "win_rate_30d": res.get("win_rate_30d", 0.0),
+            "avg_return_5d": res.get("avg_return_5d", 0.0),
+            "avg_return_15d": res.get("avg_return_15d", 0.0),
+            "avg_return_30d": res.get("avg_return_30d", 0.0),
+        }
+
+    a_t = atr_res.get("target_stats") or {}
+    o_t = ob_res.get("target_stats") or {}
+    a_sr = atr_res.get("stop_recovery") or {}
+    o_sr = ob_res.get("stop_recovery") or {}
+    o_ob = ob_res.get("ob_stats") or {}
+
+    stop_hit_diff = round(float(o_t.get("stop_hit_rate", 0.0)) - float(a_t.get("stop_hit_rate", 0.0)), 1)
+    rec30_diff = round(float(o_sr.get("recovered_30d_pct", 0.0)) - float(a_sr.get("recovered_30d_pct", 0.0)), 1)
+    t1_diff = round(float(o_t.get("t1_hit_rate", 0.0)) - float(a_t.get("t1_hit_rate", 0.0)), 1)
+    ret15_diff = round(float(ob_res.get("avg_return_15d", 0.0)) - float(atr_res.get("avg_return_15d", 0.0)), 2)
+    ret30_diff = round(float(ob_res.get("avg_return_30d", 0.0)) - float(atr_res.get("avg_return_30d", 0.0)), 2)
+    ob_used = int(o_ob.get("ob_used_count", 0) or 0)
+
+    if ob_used == 0:
+        verdict = "No actionable OB zones overlapped signals in this window — SL fell back to ATR."
+    elif stop_hit_diff < -0.5 and t1_diff >= -1.0:
+        verdict = f"OB Far-Edge 0.5×ATR SL cut false stop-outs by {abs(stop_hit_diff):.1f}% ({ob_used} OB-anchored setups) with T1 hit {t1_diff:+.1f}%."
+    elif stop_hit_diff < 0:
+        verdict = f"OB SL reduced stop-outs by {abs(stop_hit_diff):.1f}% across {ob_used} OB setups (T1 Δ {t1_diff:+.1f}%, Rec +30d Δ {rec30_diff:+.1f}%)."
+    else:
+        verdict = f"ATR SL held tighter or fewer stops in this sample (OB Stop Δ {stop_hit_diff:+.1f}%, T1 Δ {t1_diff:+.1f}% across {ob_used} OB setups)."
+
+    return {
+        "universe": universe,
+        "interval": iv,
+        "atr": _compact(atr_res),
+        "ob_anchored": _compact(ob_res),
+        "delta": {
+            "stop_hit_rate_diff": stop_hit_diff,
+            "recovered_30d_pct_diff": rec30_diff,
+            "t1_hit_rate_diff": t1_diff,
+            "avg_return_15d_diff": ret15_diff,
+            "avg_return_30d_diff": ret30_diff,
+            "ob_used_count": ob_used,
+            "verdict": verdict,
+        },
     }
 
 
@@ -1610,6 +1788,16 @@ def _extract_compact_picks(rec_payload: dict | None, limit: int = 8) -> list[dic
             }
             if compact_di:
                 pick["dhan_intel"] = compact_di
+        ob = item.get("order_block")
+        if isinstance(ob, dict):
+            pick["order_block"] = {
+                k: ob.get(k) for k in ("side", "bot", "top", "status", "quality", "ob_sl") if ob.get(k) is not None
+            }
+        fc = item.get("flow_confluence")
+        if isinstance(fc, dict):
+            pick["flow_confluence"] = {
+                k: fc.get(k) for k in ("label", "side", "agree", "total_checks", "strength_score", "book_imbalance_pct") if fc.get(k) is not None
+            }
         out.append(pick)
         if len(out) >= limit:
             break

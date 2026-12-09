@@ -733,6 +733,41 @@ export function UnifiedSignalTable({
                       <TableCell>
                         <div className="space-y-1 max-w-md">
                           <StrategyTagPills tags={tags} />
+                          {(rec.order_block || (rec.flow_confluence && rec.flow_confluence.total_checks > 0)) && (
+                            <div className="flex flex-wrap items-center gap-1">
+                              {rec.order_block && (
+                                <Badge
+                                  variant="outline"
+                                  className={`h-4 px-1.5 text-[10px] font-mono ${
+                                    rec.order_block.status === "IN_ZONE"
+                                      ? "border-emerald-500 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                      : rec.order_block.bull
+                                        ? "border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300"
+                                        : "border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300"
+                                  }`}
+                                  title={`${rec.order_block.bull ? "Bull" : "Bear"} OB ₹${rec.order_block.bot}–${rec.order_block.top} · OB SL ₹${rec.order_block.ob_sl ?? "-"}`}
+                                >
+                                  {rec.order_block.bull ? "Bull" : "Bear"} OB ₹{rec.order_block.bot}–{rec.order_block.top} · {rec.order_block.status} · Q{rec.order_block.quality}
+                                </Badge>
+                              )}
+                              {rec.flow_confluence && rec.flow_confluence.total_checks > 0 && (
+                                <Badge
+                                  variant="outline"
+                                  className={`h-4 px-1.5 text-[10px] font-mono ${
+                                    rec.flow_confluence.side === "BULL"
+                                      ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                                      : rec.flow_confluence.side === "BEAR"
+                                        ? "border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300"
+                                        : "border-slate-400/40 text-muted-foreground"
+                                  }`}
+                                  title={`VWAP ₹${rec.flow_confluence.vwap ?? "-"} · POC ₹${rec.flow_confluence.poc ?? "-"} · Buy ${rec.flow_confluence.buy_pct ?? "-"}% · Book Imb ${rec.flow_confluence.book_imbalance_pct ?? "-"}%`}
+                                >
+                                  Flow {rec.flow_confluence.label}
+                                  {rec.flow_confluence.strength_score != null ? ` · ${rec.flow_confluence.strength_score}` : ""}
+                                </Badge>
+                              )}
+                            </div>
+                          )}
                           <p className="text-[11px] text-muted-foreground line-clamp-1">
                             {summarizePlainly(rec)}
                           </p>
@@ -755,6 +790,11 @@ export function UnifiedSignalTable({
                                   T1 ₹{tp.target_1}
                                 </span>
                               </div>
+                              {tp.ob_stop_loss != null && (
+                                <div className="text-[10px] text-amber-600 dark:text-amber-400">
+                                  OB SL ₹{tp.ob_stop_loss}
+                                </div>
+                              )}
                               {rec.dhan_intel?.predicted_next_open != null && (
                                 <div
                                   className="text-[10px] text-primary font-medium"
@@ -878,6 +918,74 @@ export function UnifiedSignalTable({
                                   No individual strategy threshold is firing on the latest {ivLabel} candle.
                                 </p>
                               )}
+
+                              {(rec.order_block || rec.flow_confluence) && (
+                                <div className="rounded-lg border border-sky-500/25 bg-sky-500/5 p-2.5 space-y-1.5">
+                                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                                    <span className="font-semibold text-[11px] text-sky-700 dark:text-sky-300">
+                                      Order Block Zone &amp; Flow Confluence
+                                    </span>
+                                    {rec.flow_confluence && rec.flow_confluence.total_checks > 0 && (
+                                      <span className="font-mono text-[11px] font-semibold">
+                                        Flow: {rec.flow_confluence.label}
+                                        {rec.flow_confluence.strength_score != null
+                                          ? ` · Strength ${rec.flow_confluence.strength_score}/100`
+                                          : ""}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="flex flex-wrap gap-1.5 text-[11px]">
+                                    {rec.order_block && (
+                                      <Badge variant="outline" className="text-[10px] h-5 font-mono">
+                                        {rec.order_block.bull ? "Bull" : "Bear"} OB ₹{rec.order_block.bot}–{rec.order_block.top} · {rec.order_block.status} · Q{rec.order_block.quality}/100
+                                        {rec.order_block.quality_notes && rec.order_block.quality_notes.length > 0
+                                          ? ` (${rec.order_block.quality_notes.join(", ")})`
+                                          : ""}
+                                      </Badge>
+                                    )}
+                                    {rec.flow_confluence?.vwap != null && (
+                                      <Badge variant="outline" className="text-[10px] h-5 font-mono">
+                                        VWAP ₹{rec.flow_confluence.vwap}
+                                      </Badge>
+                                    )}
+                                    {rec.flow_confluence?.poc != null && (
+                                      <Badge variant="outline" className="text-[10px] h-5 font-mono">
+                                        POC ₹{rec.flow_confluence.poc}
+                                      </Badge>
+                                    )}
+                                    {rec.flow_confluence?.buy_pct != null && (
+                                      <Badge variant="outline" className="text-[10px] h-5 font-mono">
+                                        Buy {rec.flow_confluence.buy_pct}%
+                                      </Badge>
+                                    )}
+                                    {rec.flow_confluence?.book_imbalance_pct != null && (
+                                      <Badge variant="outline" className="text-[10px] h-5 font-mono">
+                                        Book Imb {rec.flow_confluence.book_imbalance_pct >= 0 ? "+" : ""}
+                                        {rec.flow_confluence.book_imbalance_pct}%
+                                      </Badge>
+                                    )}
+                                  </div>
+                                  {rec.flow_confluence?.checks && rec.flow_confluence.checks.length > 0 && (
+                                    <div className="flex flex-wrap gap-1">
+                                      {rec.flow_confluence.checks.map((chk) => (
+                                        <span
+                                          key={chk.key}
+                                          className={`rounded px-1.5 py-0.5 text-[10px] font-mono ${
+                                            chk.dir > 0
+                                              ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                              : chk.dir < 0
+                                                ? "bg-rose-500/15 text-rose-700 dark:text-rose-300"
+                                                : "bg-muted text-muted-foreground"
+                                          }`}
+                                        >
+                                          {chk.dir > 0 ? "▲" : chk.dir < 0 ? "▼" : "•"} {chk.label}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+
                               {rec.dhan_intel && (
                                 <div className="rounded-lg border border-orange-500/25 bg-orange-500/5 p-2.5 space-y-1.5">
                                   <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -970,6 +1078,11 @@ export function UnifiedSignalTable({
                                   <div className="rounded border border-rose-500/30 bg-rose-500/5 p-2">
                                     <div className="text-[10px] text-rose-600 dark:text-rose-400 font-sans">Stop Loss</div>
                                     <div className="font-semibold text-rose-600 dark:text-rose-400">₹{tp.stop_loss}</div>
+                                    {tp.ob_stop_loss != null && (
+                                      <div className="text-[10px] text-amber-600 dark:text-amber-400 mt-0.5">
+                                        OB SL ₹{tp.ob_stop_loss}
+                                      </div>
+                                    )}
                                   </div>
                                   <div className="rounded border border-emerald-500/30 bg-emerald-500/5 p-2">
                                     <div className="text-[10px] text-emerald-600 dark:text-emerald-400 font-sans">Target 1</div>

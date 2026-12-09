@@ -8,6 +8,7 @@ from backend.simulation import (
     refresh_paper_trade_prices,
     paper_trading_stats,
     run_recommender_backtest,
+    compare_ob_vs_atr_backtest,
     summarize_recommender_backtest_rows,
     build_simulation_decision_summary,
     analyze_simulation_with_ai,
@@ -109,10 +110,33 @@ def run_backtest(
     end_date: str | None = Query(None),
     interval_days: int = Query(5, ge=1, le=90),
     interval: str = Query("1d", description="Candle timeframe: 1d, 2h, or 4h"),
+    sl_mode: str = Query("atr", description="Stop-loss mode: 'atr' or 'ob_anchored'"),
 ):
     """Run recommendation engine on historical bars and measure 1/3/5/10/15/30 bar + SL/T1/T2 outcomes. FREE."""
     try:
         return run_recommender_backtest(
+            universe=universe,
+            start_date=start_date,
+            end_date=end_date,
+            interval_days=interval_days,
+            interval=interval,
+            sl_mode=sl_mode,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/compare-ob-sl")
+def compare_ob_sl(
+    universe: str = Query("nifty50"),
+    start_date: str | None = Query(None),
+    end_date: str | None = Query(None),
+    interval_days: int = Query(5, ge=1, le=90),
+    interval: str = Query("1d", description="Candle timeframe: 1d, 2h, or 4h"),
+):
+    """Run paired A/B backtest comparing Current ATR SL vs OB Far-Edge 0.5xATR SL on identical bars."""
+    try:
+        return compare_ob_vs_atr_backtest(
             universe=universe,
             start_date=start_date,
             end_date=end_date,

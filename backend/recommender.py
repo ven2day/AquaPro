@@ -20,6 +20,12 @@ from backend.market_cache import (
     peek_history_meta,
     prefetch_histories,
 )
+from backend.orderblocks import (
+    apply_p90_flow_strength,
+    compute_volume_profile_metrics,
+    evaluate_flow_confluence,
+    locate_actionable_order_block,
+)
 from tradingagents.utils.market_calendar import IST
 
 
@@ -274,6 +280,7 @@ def _analyze_stock(
         cache_hit = False if force_refresh else bool((meta or {}).get("age_seconds", 0) > 1.0)
         stale_bar = is_bar_date_stale(latest_bar_date)
 
+        opens = hist["Open"].values
         closes = hist["Close"].values
         highs = hist["High"].values
         lows = hist["Low"].values
@@ -527,6 +534,37 @@ def _analyze_stock(
         strategy_tags = extract_strategy_tags(signals)
         plain_summary = build_plain_summary(direction, signals)
 
+        vp = compute_volume_profile_metrics(
+            opens=opens,
+            highs=highs,
+            lows=lows,
+            closes=closes,
+            volumes=volumes,
+            lookback_bars=(32 if is_intraday else 20),
+        )
+        ob_dir = 1 if score >= 0 else -1
+        ob_info = locate_actionable_order_block(
+            opens=opens,
+            highs=highs,
+            lows=lows,
+            closes=closes,
+            volumes=volumes,
+            direction=ob_dir,
+            timestamps=hist.index,
+            atr14=atr14,
+            vwap=vp.get("vwap"),
+            is_intraday=is_intraday,
+        )
+        primary_ob = ob_info.get("primary")
+        flow_confluence = evaluate_flow_confluence(
+            ltp=current_close,
+            vwap=vp.get("vwap"),
+            poc=vp.get("poc"),
+            buy_pct=vp.get("buy_pct"),
+            cvd=vp.get("cvd"),
+            volume=vp.get("volume"),
+        )
+
         return {
             "ticker": ticker,
             "symbol": symbol,
@@ -555,11 +593,15 @@ def _analyze_stock(
                 "entry_zone_low": entry_zone_low,
                 "entry_zone_high": entry_zone_high,
                 "stop_loss": stop_loss,
+                "ob_stop_loss": primary_ob["ob_sl"] if primary_ob else None,
                 "target_1": target_1,
                 "target_2": target_2,
                 "atr_14": round(atr14, 2),
                 "rr_ratio": rr_mult,
             },
+            "order_block": primary_ob,
+            "order_block_zones": ob_info.get("zones", []),
+            "flow_confluence": flow_confluence,
             "data_fetched_at": data_fetched_at,
             "data_fetched_at_ist": data_fetched_at_ist,
             "latest_bar_date": latest_bar_date,
@@ -860,6 +902,8 @@ def recommend(
             )
         except Exception as e:
             print(f"[Recommender] Dhan intelligence enrichment failed: {e}", flush=True)
+
+    apply_p90_flow_strength(final_by_ticker.values())
 
     for t_upper, result in list(final_by_ticker.items()):
         if result["bullish_signal_count"] >= min_signals or result["bearish_signal_count"] >= min_signals:

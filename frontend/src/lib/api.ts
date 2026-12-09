@@ -378,6 +378,7 @@ export const runRecommenderBacktest = (params: {
   end_date?: string;
   interval_days?: number;
   interval?: "1d" | "2h" | "4h";
+  sl_mode?: "atr" | "ob_anchored";
 }) => {
   const q = new URLSearchParams();
   if (params.universe) q.set("universe", params.universe);
@@ -385,7 +386,24 @@ export const runRecommenderBacktest = (params: {
   if (params.end_date) q.set("end_date", params.end_date);
   if (params.interval_days) q.set("interval_days", String(params.interval_days));
   if (params.interval) q.set("interval", params.interval);
-  return fetchAPI(`/api/simulation/recommender-backtest?${q.toString()}`, { method: "POST" });
+  if (params.sl_mode) q.set("sl_mode", params.sl_mode);
+  return fetchAPI(`/api/simulation/recommender-backtest?${q.toString()}`, { method: "POST", timeoutMs: 60000 });
+};
+
+export const compareObVsAtrBacktest = (params: {
+  universe?: string;
+  start_date?: string;
+  end_date?: string;
+  interval_days?: number;
+  interval?: "1d" | "2h" | "4h";
+}) => {
+  const q = new URLSearchParams();
+  if (params.universe) q.set("universe", params.universe);
+  if (params.start_date) q.set("start_date", params.start_date);
+  if (params.end_date) q.set("end_date", params.end_date);
+  if (params.interval_days) q.set("interval_days", String(params.interval_days));
+  if (params.interval) q.set("interval", params.interval);
+  return fetchAPI(`/api/simulation/compare-ob-sl?${q.toString()}`, { method: "POST", timeoutMs: 90000 });
 };
 
 export const getRecommenderBacktestResult = (runId: string) =>

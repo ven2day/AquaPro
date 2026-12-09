@@ -155,6 +155,22 @@ def get_chart_data(
 
     bar_status = "FORMING" if (iv in ("2h", "4h") and is_bar_forming(hist.index[-1], iv)) else "CLOSED"
 
+    ob_info = {"primary": None, "zones": []}
+    try:
+        from backend.orderblocks import locate_actionable_order_block
+
+        ob_info = locate_actionable_order_block(
+            opens=opens,
+            highs=highs,
+            lows=lows,
+            closes=closes,
+            volumes=vols,
+            timestamps=hist.index,
+            is_intraday=(iv in ("1m", "5m", "15m", "1h", "2h", "4h")),
+        )
+    except Exception:
+        pass
+
     return {
         "ticker": symbol,
         "period": eff_period,
@@ -166,6 +182,8 @@ def get_chart_data(
         "latest_bar": meta.get("latest_bar"),
         "cache_hit": meta.get("cache_hit"),
         "is_stale_bar": meta.get("is_stale_bar"),
+        "order_blocks": ob_info.get("zones", []),
+        "primary_order_block": ob_info.get("primary"),
         "data": data,
     }
 

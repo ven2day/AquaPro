@@ -11,6 +11,7 @@ import {
   deletePaperTrade,
   closePaperTrade,
   runRecommenderBacktest,
+  compareObVsAtrBacktest,
   listRecommenderBacktests,
   getRecommenderBacktestResult,
   getSimulationDecisionSummary,
@@ -213,7 +214,21 @@ interface RecommenderBacktestRow {
   outcome_5d: "win" | "loss" | null;
   outcome_15d?: "win" | "loss" | null;
   outcome_30d?: "win" | "loss" | null;
+  sl_mode?: "atr" | "ob_anchored" | string | null;
+  sl_source?: "ATR" | "OB_0.5ATR" | string | null;
+  ob_bot?: number | null;
+  ob_top?: number | null;
+  ob_status?: string | null;
+  ob_quality?: number | null;
   created_at?: string;
+}
+
+interface BacktestObStats {
+  ob_matched: number;
+  ob_used_count: number;
+  in_zone_count: number;
+  in_zone_win_15d?: number | null;
+  in_zone_stop_hit_rate?: number | null;
 }
 
 interface BacktestTargetStats {
@@ -332,6 +347,7 @@ interface RecommenderBacktestResult {
   run_id: string;
   universe?: string;
   interval?: "1d" | "2h" | "4h";
+  sl_mode?: "atr" | "ob_anchored" | string;
   start_date?: string | null;
   end_date?: string | null;
   interval_days?: number;
@@ -351,6 +367,7 @@ interface RecommenderBacktestResult {
   avg_return_30d?: number;
   target_stats?: BacktestTargetStats;
   stop_recovery?: StopRecoveryStats;
+  ob_stats?: BacktestObStats;
   horizons?: Record<string, BacktestHorizonSummary>;
   by_signal: Record<string, SignalBreakdown>;
   by_ticker?: BacktestTickerHoldRow[];
@@ -359,10 +376,45 @@ interface RecommenderBacktestResult {
   rows?: RecommenderBacktestRow[];
 }
 
+interface ObCompareSide {
+  run_id: string;
+  sl_mode: string;
+  total_signals: number;
+  dates_tested: number;
+  start_date?: string | null;
+  end_date?: string | null;
+  target_stats?: BacktestTargetStats;
+  stop_recovery?: StopRecoveryStats;
+  ob_stats?: BacktestObStats;
+  win_rate_5d?: number;
+  win_rate_15d?: number;
+  win_rate_30d?: number;
+  avg_return_5d?: number;
+  avg_return_15d?: number;
+  avg_return_30d?: number;
+}
+
+interface ObCompareResult {
+  universe: string;
+  interval: string;
+  atr: ObCompareSide;
+  ob_anchored: ObCompareSide;
+  delta: {
+    stop_hit_rate_diff: number;
+    recovered_30d_pct_diff: number;
+    t1_hit_rate_diff: number;
+    avg_return_15d_diff: number;
+    avg_return_30d_diff: number;
+    ob_used_count: number;
+    verdict: string;
+  };
+}
+
 // GET /api/simulation/recommender-backtest-history → list_recommender_backtest_runs() in backend/db.py
 interface RecommenderBacktestRun {
   run_id: string;
   interval?: "1d" | "2h" | "4h";
+  sl_mode?: string;
   trade_date: string;
   start_date?: string | null;
   end_date?: string | null;
@@ -774,11 +826,14 @@ function SimulationPageInner() {
 
   // Historical backtest state (defaults to 1-year window)
   const [bt_timeframe, setBtTimeframe] = useState<"1d" | "2h" | "4h">("1d");
+  const [bt_slMode, setBtSlMode] = useState<"atr" | "ob_anchored">("atr");
   const [bt_start, setBtStart] = useState(() => isoDaysAgo(365));
   const [bt_end, setBtEnd] = useState(() => isoToday());
   const [bt_interval, setBtInterval] = useState(5);
   const [bt_running, setBtRunning] = useState(false);
   const [bt_result, setBtResult] = useState<RecommenderBacktestResult | null>(null);
+  const [obCompareLoading, setObCompareLoading] = useState(false);
+  const [obCompareResult, setObCompareResult] = useState<ObCompareResult | null>(null);
   const [bt_history, setBtHistory] = useState<RecommenderBacktestRun[]>([]);
   const [bt_selectedDate, setBtSelectedDate] = useState<string>("ALL");
   const [bt_signalFilter, setBtSignalFilter] = useState<string>("ALL");
@@ -964,14 +1019,16 @@ function SimulationPageInner() {
         end_date: bt_end || undefined,
         interval_days: bt_interval,
         interval: bt_timeframe,
+        sl_mode: bt_slMode,
       })) as RecommenderBacktestResult;
       setBtResult(result);
       const isIntraday = (result.interval || bt_timeframe) !== "1d";
       const wr15 = result.win_rate_15d ?? result.horizons?.["15d"]?.win_rate ?? 0;
       const wr30 = result.win_rate_30d ?? result.horizons?.["30d"]?.win_rate ?? 0;
       const t1Rate = result.target_stats?.t1_hit_rate;
+      const slLabel = bt_slMode === "ob_anchored" ? "OB 0.5×ATR SL" : "ATR SL";
       toast.success(
-        `Backtest (${(result.interval || bt_timeframe).toUpperCase()}) complete: ${result.total_signals} signals across ${result.dates_tested ?? 0} ${isIntraday ? "bars" : "dates"} (+15d: ${wr15}%, +30d: ${wr30}%${t1Rate != null ? `, T1 hit: ${t1Rate}%` : ""})`
+        `Backtest (${(result.interval || bt_timeframe).toUpperCase()} · ${slLabel}) complete: ${result.total_signals} signals (+15d: ${wr15}%, +30d: ${wr30}%${t1Rate != null ? `, T1 hit: ${t1Rate}%` : ""})`
       );
       void loadBacktestHistory();
       void loadDecisionSummary(bt_universe, result.run_id);
@@ -979,6 +1036,37 @@ function SimulationPageInner() {
       toast.error(errorMessage(e, "Backtest failed"));
     } finally {
       setBtRunning(false);
+    }
+  };
+
+  const handleCompareObVsAtr = async () => {
+    if (bt_start && bt_end && bt_end < bt_start) {
+      toast.error("End date must be on or after start date");
+      return;
+    }
+    setObCompareLoading(true);
+    setObCompareResult(null);
+    try {
+      const cmp = (await compareObVsAtrBacktest({
+        universe: bt_universe,
+        start_date: bt_start || undefined,
+        end_date: bt_end || undefined,
+        interval_days: bt_interval,
+        interval: bt_timeframe,
+      })) as ObCompareResult;
+      setObCompareResult(cmp);
+      if (cmp?.ob_anchored?.run_id) {
+        const loaded = (await getRecommenderBacktestResult(cmp.ob_anchored.run_id)) as RecommenderBacktestResult;
+        setBtResult(loaded);
+        setBtSlMode("ob_anchored");
+        void loadDecisionSummary(bt_universe, cmp.ob_anchored.run_id);
+      }
+      toast.success(cmp?.delta?.verdict || "ATR vs OB-Anchored SL comparison complete");
+      void loadBacktestHistory();
+    } catch (e) {
+      toast.error(errorMessage(e, "ATR vs OB comparison failed"));
+    } finally {
+      setObCompareLoading(false);
     }
   };
 
@@ -1008,6 +1096,11 @@ function SimulationPageInner() {
       "confidence",
       "entry_price",
       "stop_loss",
+      "sl_source",
+      "ob_bot",
+      "ob_top",
+      "ob_status",
+      "ob_quality",
       "target_1",
       "target_2",
       "trade_outcome",
@@ -1039,6 +1132,11 @@ function SimulationPageInner() {
           r.confidence,
           r.entry_price,
           r.stop_loss ?? "",
+          r.sl_source ?? "",
+          r.ob_bot ?? "",
+          r.ob_top ?? "",
+          r.ob_status ?? "",
+          r.ob_quality ?? "",
           r.target_1 ?? "",
           r.target_2 ?? "",
           r.trade_outcome ?? "",
@@ -1681,6 +1779,28 @@ function SimulationPageInner() {
                       </Button>
                     ))}
                   </div>
+                  <div className="inline-flex items-center gap-1 rounded-lg border border-border bg-muted/40 p-0.5" title="Stop-loss calibration method">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={bt_slMode === "atr" ? "default" : "ghost"}
+                      className="h-7 px-2 text-xs font-mono"
+                      onClick={() => setBtSlMode("atr")}
+                      disabled={bt_running || obCompareLoading}
+                    >
+                      SL: ATR
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={bt_slMode === "ob_anchored" ? "default" : "ghost"}
+                      className="h-7 px-2 text-xs font-mono"
+                      onClick={() => setBtSlMode("ob_anchored")}
+                      disabled={bt_running || obCompareLoading}
+                    >
+                      SL: OB 0.5×ATR
+                    </Button>
+                  </div>
                   <Button
                     type="button"
                     size="sm"
@@ -1690,7 +1810,22 @@ function SimulationPageInner() {
                   >
                     {showCustomBtDates ? "Hide Dates" : `${bt_start} → ${bt_end}`}
                   </Button>
-                  <Button onClick={handleRunBacktest} disabled={bt_running} size="sm" className="h-8">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-8 text-xs font-mono"
+                    onClick={handleCompareObVsAtr}
+                    disabled={bt_running || obCompareLoading}
+                    title="Run paired A/B backtest comparing Current ATR SL vs OB Far-Edge 0.5×ATR SL"
+                  >
+                    {obCompareLoading ? (
+                      <><Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" />Comparing...</>
+                    ) : (
+                      <>Compare ATR vs OB SL</>
+                    )}
+                  </Button>
+                  <Button onClick={handleRunBacktest} disabled={bt_running || obCompareLoading} size="sm" className="h-8">
                     {bt_running ? (
                       <><Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" />Running...</>
                     ) : (
@@ -1755,6 +1890,95 @@ function SimulationPageInner() {
               )}
             </CardContent>
           </Card>
+
+          {obCompareResult && (
+            <Card className="border-sky-500/40 bg-sky-500/[0.03]">
+              <CardContent className="p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-sm font-semibold">
+                      ATR SL vs OB Far-Edge 0.5×ATR SL — Paired A/B Proof ({obCompareResult.interval.toUpperCase()})
+                    </p>
+                    <p className="text-xs text-muted-foreground">{obCompareResult.delta.verdict}</p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={bt_result?.run_id === obCompareResult.atr.run_id ? "default" : "outline"}
+                      className="h-7 px-2.5 text-xs font-mono"
+                      onClick={() => void handleLoadHistoricalRun(obCompareResult.atr.run_id)}
+                    >
+                      Inspect ATR Run
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={bt_result?.run_id === obCompareResult.ob_anchored.run_id ? "default" : "outline"}
+                      className="h-7 px-2.5 text-xs font-mono"
+                      onClick={() => void handleLoadHistoricalRun(obCompareResult.ob_anchored.run_id)}
+                    >
+                      Inspect OB Run
+                    </Button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs">
+                  <div className="rounded-lg border border-border bg-background p-3 space-y-1">
+                    <div className="font-semibold text-muted-foreground uppercase text-[11px]">Current ATR SL</div>
+                    <div className="font-mono tabular-nums space-y-0.5">
+                      <div>Stop Hit Rate: <strong>{obCompareResult.atr.target_stats?.stop_hit_rate ?? 0}%</strong></div>
+                      <div>T1 Hit (1.5R): <strong>{obCompareResult.atr.target_stats?.t1_hit_rate ?? 0}%</strong></div>
+                      <div>Stopped → Rec +30d: <strong>{obCompareResult.atr.stop_recovery?.recovered_30d_pct ?? 0}%</strong></div>
+                      <div>Avg +15d / +30d: <strong>{obCompareResult.atr.avg_return_15d ?? 0}% / {obCompareResult.atr.avg_return_30d ?? 0}%</strong></div>
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-emerald-500/35 bg-emerald-500/[0.04] p-3 space-y-1">
+                    <div className="font-semibold text-emerald-700 dark:text-emerald-300 uppercase text-[11px]">
+                      OB Far-Edge 0.5×ATR SL ({obCompareResult.delta.ob_used_count} OB setups)
+                    </div>
+                    <div className="font-mono tabular-nums space-y-0.5">
+                      <div>Stop Hit Rate: <strong>{obCompareResult.ob_anchored.target_stats?.stop_hit_rate ?? 0}%</strong></div>
+                      <div>T1 Hit (1.5R): <strong>{obCompareResult.ob_anchored.target_stats?.t1_hit_rate ?? 0}%</strong></div>
+                      <div>Stopped → Rec +30d: <strong>{obCompareResult.ob_anchored.stop_recovery?.recovered_30d_pct ?? 0}%</strong></div>
+                      <div>Avg +15d / +30d: <strong>{obCompareResult.ob_anchored.avg_return_15d ?? 0}% / {obCompareResult.ob_anchored.avg_return_30d ?? 0}%</strong></div>
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-sky-500/35 bg-sky-500/[0.04] p-3 space-y-1">
+                    <div className="font-semibold text-sky-700 dark:text-sky-300 uppercase text-[11px]">Delta (OB − ATR)</div>
+                    <div className="font-mono tabular-nums space-y-0.5">
+                      <div>
+                        Stop Hit Δ:{" "}
+                        <strong className={obCompareResult.delta.stop_hit_rate_diff <= 0 ? "text-emerald-500" : "text-rose-500"}>
+                          {obCompareResult.delta.stop_hit_rate_diff > 0 ? "+" : ""}{obCompareResult.delta.stop_hit_rate_diff}%
+                        </strong>
+                      </div>
+                      <div>
+                        T1 Hit Δ:{" "}
+                        <strong className={obCompareResult.delta.t1_hit_rate_diff >= 0 ? "text-emerald-500" : "text-rose-500"}>
+                          {obCompareResult.delta.t1_hit_rate_diff > 0 ? "+" : ""}{obCompareResult.delta.t1_hit_rate_diff}%
+                        </strong>
+                      </div>
+                      <div>
+                        Rec +30d Δ:{" "}
+                        <strong>
+                          {obCompareResult.delta.recovered_30d_pct_diff > 0 ? "+" : ""}{obCompareResult.delta.recovered_30d_pct_diff}%
+                        </strong>
+                      </div>
+                      <div>
+                        In-Zone OB +15d Win:{" "}
+                        <strong>
+                          {obCompareResult.ob_anchored.ob_stats?.in_zone_win_15d != null
+                            ? `${obCompareResult.ob_anchored.ob_stats.in_zone_win_15d}%`
+                            : "—"}
+                        </strong>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+          )}
 
           {/* Result */}
           {bt_result && (() => {
@@ -1880,6 +2104,22 @@ function SimulationPageInner() {
                     <Badge variant="outline" className="font-mono text-[10px] px-1.5 py-0">
                       {tfBadge}
                     </Badge>
+                    <Badge
+                      variant="outline"
+                      className={`font-mono text-[10px] px-1.5 py-0 ${
+                        bt_result.sl_mode === "ob_anchored"
+                          ? "border-sky-500/40 bg-sky-500/10 text-sky-600 dark:text-sky-300"
+                          : ""
+                      }`}
+                    >
+                      SL: {bt_result.sl_mode === "ob_anchored" ? "OB 0.5×ATR" : "ATR"}
+                    </Badge>
+                    {bt_result.ob_stats && bt_result.ob_stats.ob_matched > 0 && (
+                      <Badge variant="outline" className="font-mono text-[10px] px-1.5 py-0 border-emerald-500/35 text-emerald-600 dark:text-emerald-300">
+                        OB Matched {bt_result.ob_stats.ob_matched} · In-Zone {bt_result.ob_stats.in_zone_count}
+                        {bt_result.ob_stats.in_zone_win_15d != null ? ` (+15d ${bt_result.ob_stats.in_zone_win_15d}%)` : ""}
+                      </Badge>
+                    )}
                     {bt_result.start_date && bt_result.end_date && (
                       <span>
                         Window: <strong className="text-foreground">{bt_result.start_date}</strong> to{" "}
@@ -2754,7 +2994,24 @@ function SimulationPageInner() {
                                   <TableCell className="text-right text-xs">{r.score}</TableCell>
                                   <TableCell className="text-right text-xs font-mono">₹{r.entry_price}</TableCell>
                                   <TableCell className="text-right text-xs font-mono text-rose-500">
-                                    {r.stop_loss != null ? `₹${r.stop_loss}` : "—"}
+                                    <div>{r.stop_loss != null ? `₹${r.stop_loss}` : "—"}</div>
+                                    {(r.sl_source || (r.ob_bot != null && r.ob_top != null)) && (
+                                      <div className="text-[9px] text-muted-foreground leading-tight mt-0.5">
+                                        {r.sl_source === "OB_0.5ATR" ? (
+                                          <span className="text-sky-500 font-semibold">OB 0.5×ATR</span>
+                                        ) : r.sl_source ? (
+                                          <span>{r.sl_source}</span>
+                                        ) : null}
+                                        {r.ob_bot != null && r.ob_top != null && (
+                                          <span
+                                            className="block"
+                                            title={`OB ${r.ob_status || ""} Q${r.ob_quality ?? "-"}`}
+                                          >
+                                            OB ₹{r.ob_bot}–{r.ob_top}
+                                          </span>
+                                        )}
+                                      </div>
+                                    )}
                                   </TableCell>
                                   <TableCell className="text-right text-xs font-mono text-emerald-500">
                                     {r.target_1 != null ? `₹${r.target_1}` : "—"}

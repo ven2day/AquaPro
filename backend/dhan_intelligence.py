@@ -21,12 +21,15 @@ from datetime import datetime, timezone
 from typing import Any, Iterable, Optional
 
 from tradingagents.utils.market_calendar import IST
+from backend.brokers.dhan_instruments import resolve_instrument
+from backend.orderblocks import apply_p90_flow_strength, evaluate_flow_confluence
 
 _CACHE_LOCK = threading.Lock()
 _MOVERS_CACHE: dict[str, Any] = {"ts": 0.0, "data": {}}
 _NEWS_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 _TECH_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 _COMPANY_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_QUOTE_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 _LAST_AUTO_CAS_TS: float = 0.0
 
 MOVERS_TTL_SECONDS = 180.0       # 3 minutes
@@ -34,6 +37,7 @@ NEWS_TTL_SECONDS = 300.0         # 5 minutes
 TECH_DAILY_TTL_SECONDS = 900.0   # 15 minutes
 TECH_INTRADAY_TTL_SECONDS = 300.0  # 5 minutes
 COMPANY_TTL_SECONDS = 43200.0    # 12 hours
+QUOTE_TTL_SECONDS = 45.0         # 45 seconds live market quote & depth imbalance
 
 # Cap uncached per-stock REST calls per scan so cold scans finish in ~1.5-2s
 MAX_UNCACHED_TECH_CALLS_PER_SCAN = 6
@@ -50,6 +54,7 @@ def clear_dhan_intelligence_cache() -> None:
         _NEWS_CACHE.clear()
         _TECH_CACHE.clear()
         _COMPANY_CACHE.clear()
+        _QUOTE_CACHE.clear()
         _LAST_AUTO_CAS_TS = 0.0
 
 
@@ -739,6 +744,108 @@ def get_cas_imbalance_map(auto_subscribe_symbols: Optional[list[str]] = None) ->
 
 
 # ---------------------------------------------------------------------------
+# 6. Market Quote + Order-Book Depth Imbalance & Session VWAP (DhanHQ v2)
+# ---------------------------------------------------------------------------
+
+def fetch_quote_depth_map(
+    client: Any,
+    target_symbols: list[str],
+    sym_set: set[str],
+    sec_to_sym: dict[str, str],
+    force_refresh: bool = False,
+) -> dict[str, dict[str, Any]]:
+    """Fetch live DhanHQ v2 quote + 5-level depth imbalance + session average_price (VWAP)."""
+    now = time.monotonic()
+    result_map: dict[str, dict[str, Any]] = {}
+    uncached: list[str] = []
+
+    with _CACHE_LOCK:
+        for s in target_symbols:
+            clean = _clean_symbol(s)
+            if not clean:
+                continue
+            cached = _QUOTE_CACHE.get(clean)
+            if not force_refresh and cached and (now - cached[0]) < QUOTE_TTL_SECONDS:
+                if cached[1]:
+                    result_map[clean] = dict(cached[1])
+            else:
+                uncached.append(clean)
+
+    # Pre-filter using resolve_instrument because DhanClient.get_quote raises on any unresolved symbol
+    resolvable = [s for s in uncached[:45] if resolve_instrument(s) is not None]
+    if not resolvable:
+        return result_map
+
+    try:
+        raw = client.get_quote(resolvable)
+    except Exception:
+        return result_map
+
+    if not isinstance(raw, dict):
+        return result_map
+
+    root = raw.get("data") if isinstance(raw.get("data"), dict) else raw
+    if not isinstance(root, dict):
+        return result_map
+
+    # Support {"NSE_EQ": {sec_id: {...}}} or flat {sec_id/symbol: {...}}
+    candidate_maps: list[dict[str, Any]] = []
+    for val in root.values():
+        if isinstance(val, dict) and any(isinstance(v, dict) for v in val.values()):
+            candidate_maps.append(val)
+    if not candidate_maps:
+        candidate_maps = [root]
+
+    for seg_map in candidate_maps:
+        for k, q in seg_map.items():
+            if not isinstance(q, dict):
+                continue
+            k_str = str(k).strip()
+            sym = sec_to_sym.get(k_str)
+            if not sym:
+                cs = _clean_symbol(k_str)
+                if cs in sym_set or cs in resolvable:
+                    sym = cs
+            if not sym:
+                continue
+
+            ltp = _to_float(q.get("last_price") or q.get("ltp"))
+            avg_price = _to_float(q.get("average_price") or q.get("avg_price") or q.get("vwap"))
+            tbq = _to_float(q.get("buy_quantity") or q.get("total_buy_quantity")) or 0.0
+            tsq = _to_float(q.get("sell_quantity") or q.get("total_sell_quantity")) or 0.0
+            vol = _to_float(q.get("volume"))
+
+            if tbq <= 0 and tsq <= 0 and isinstance(q.get("depth"), dict):
+                depth_obj = q["depth"]
+                for lvl in (depth_obj.get("buy") or []):
+                    if isinstance(lvl, dict):
+                        tbq += _to_float(lvl.get("quantity") or lvl.get("qty")) or 0.0
+                for lvl in (depth_obj.get("sell") or []):
+                    if isinstance(lvl, dict):
+                        tsq += _to_float(lvl.get("quantity") or lvl.get("qty")) or 0.0
+
+            tot_book = tbq + tsq
+            imb_pct = round((tbq - tsq) / tot_book * 100.0, 1) if tot_book > 0 else None
+
+            if ltp is None and avg_price is None and imb_pct is None and vol is None:
+                continue
+
+            entry = {
+                "dhan_ltp": round(ltp, 2) if ltp and ltp > 0 else None,
+                "dhan_vwap": round(avg_price, 2) if avg_price and avg_price > 0 else None,
+                "tbq": round(tbq, 0),
+                "tsq": round(tsq, 0),
+                "book_imbalance_pct": imb_pct,
+                "volume": round(vol, 0) if vol is not None else None,
+            }
+            with _CACHE_LOCK:
+                _QUOTE_CACHE[sym] = (now, entry)
+            result_map[sym] = entry
+
+    return result_map
+
+
+# ---------------------------------------------------------------------------
 # Unified Enrichment & Price-Prediction Projector
 # ---------------------------------------------------------------------------
 
@@ -837,6 +944,15 @@ def enrich_universe_with_dhan_intelligence(
     # 3. Live CAS Order-Book Imbalance (auto-subscribing top candidates during 15:10-15:35 IST)
     cas_map = get_cas_imbalance_map(auto_subscribe_symbols=news_targets[:25])
 
+    # 3b. Live DhanHQ v2 Market Quote Depth Imbalance & Session VWAP (average_price)
+    quote_map = fetch_quote_depth_map(
+        client,
+        target_symbols=news_targets,
+        sym_set=sym_set,
+        sec_to_sym=sec_to_sym,
+        force_refresh=force_refresh,
+    )
+
     # 4 & 5. Per-candidate 24-Technicals & Company Info (with strict per-scan uncached budget)
     tech_network_calls = 0
     company_network_calls = 0
@@ -848,6 +964,7 @@ def enrich_universe_with_dhan_intelligence(
     tech_hits = 0
     company_hits = 0
     cas_hits = 0
+    quote_depth_hits = 0
 
     scale = 0.75 if interval in ("2h", "4h") else 1.0
 
@@ -1045,8 +1162,38 @@ def enrich_universe_with_dhan_intelligence(
                     "weight": w,
                 })
 
+        # --- Stream F: Market Quote Depth Imbalance & Session VWAP ---
+        qd = quote_map.get(clean)
+        if qd:
+            quote_depth_hits += 1
+
+        existing_fc = item.get("flow_confluence") if isinstance(item.get("flow_confluence"), dict) else None
+        merged_fc = existing_fc
+        if qd:
+            eff_ltp = (qd.get("dhan_ltp") if qd.get("dhan_ltp") else None) or price
+            eff_vwap = qd.get("dhan_vwap") or (existing_fc.get("vwap") if existing_fc else None)
+            eff_poc = existing_fc.get("poc") if existing_fc else None
+            eff_buy = existing_fc.get("buy_pct") if existing_fc else None
+            eff_cvd = existing_fc.get("cvd") if existing_fc else None
+            eff_imb = (
+                qd.get("book_imbalance_pct")
+                if qd.get("book_imbalance_pct") is not None
+                else (existing_fc.get("book_imbalance_pct") if existing_fc else None)
+            )
+            eff_vol = qd.get("volume")
+            merged_fc = evaluate_flow_confluence(
+                ltp=eff_ltp,
+                vwap=eff_vwap,
+                poc=eff_poc,
+                buy_pct=eff_buy,
+                cvd=eff_cvd,
+                volume=eff_vol,
+                book_imbalance_pct=eff_imb,
+            )
+            item["flow_confluence"] = merged_fc
+
         # Apply score adjustments & build price projection when any Dhan stream matched
-        has_any_dhan = bool(new_signals or mover_tags or nw or tech_info or comp_info or cas)
+        has_any_dhan = bool(new_signals or mover_tags or nw or tech_info or comp_info or cas or qd)
         if not has_any_dhan:
             continue
 
@@ -1130,10 +1277,29 @@ def enrich_universe_with_dhan_intelligence(
             "cas_buy_sell_ratio": cas.get("buy_sell_ratio") if cas else None,
             "cas_imbalance_qty": cas.get("imbalance_qty") if cas else None,
             "btst_signal": cas.get("btst_signal") if cas else None,
+            "flow_label": merged_fc.get("label") if merged_fc else None,
+            "flow_side": merged_fc.get("side") if merged_fc else None,
+            "flow_agree": merged_fc.get("agree") if merged_fc else None,
+            "flow_total": merged_fc.get("total_checks") if merged_fc else None,
+            "flow_strength": merged_fc.get("strength_score") if merged_fc else None,
+            "book_imbalance_pct": (
+                qd.get("book_imbalance_pct")
+                if qd and qd.get("book_imbalance_pct") is not None
+                else (merged_fc.get("book_imbalance_pct") if merged_fc else None)
+            ),
+            "vwap": merged_fc.get("vwap") if merged_fc else None,
+            "poc": merged_fc.get("poc") if merged_fc else None,
             "predicted_next_open": predicted_next_open,
             "predicted_price_range": pred_range,
             "prediction_basis": " + ".join(basis_parts) if basis_parts else None,
         }
+
+    apply_p90_flow_strength(items_by_ticker.values())
+    for item in items_by_ticker.values():
+        di = item.get("dhan_intel")
+        fc = item.get("flow_confluence")
+        if isinstance(di, dict) and isinstance(fc, dict):
+            di["flow_strength"] = fc.get("strength_score")
 
     return {
         "enabled": True,
@@ -1143,5 +1309,6 @@ def enrich_universe_with_dhan_intelligence(
         "tech_24_evaluated": tech_hits,
         "company_fundamentals_evaluated": company_hits,
         "cas_live_matched": cas_hits,
+        "quote_depth_matched": quote_depth_hits,
         "cas_window_active": is_cas_auction_window_ist(),
     }

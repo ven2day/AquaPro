@@ -30,6 +30,47 @@ export type CanonicalStrategyKey =
   | "dhan_catalyst"
   | "cas_auction";
 
+export interface OrderBlockZone {
+  side: "BULL" | "BEAR";
+  bull: boolean;
+  bot: number;
+  top: number;
+  mid: number;
+  status: "IN_ZONE" | "UNTESTED" | "RETESTED_HELD" | "MITIGATED";
+  quality: number;
+  quality_notes?: string[];
+  dist_pct?: number | null;
+  age_bars?: number;
+  ob_sl?: number;
+  date_str?: string | null;
+  str?: number;
+}
+
+export interface FlowCheck {
+  key: "vwap" | "poc" | "buy_pct" | "cvd" | "imb" | string;
+  label: string;
+  dir: number;
+}
+
+export interface FlowConfluence {
+  side: "BULL" | "BEAR" | "FLAT";
+  agree: number;
+  total_checks: number;
+  bull: number;
+  bear: number;
+  neutral: number;
+  score: number;
+  label: string;
+  vwap?: number | null;
+  poc?: number | null;
+  buy_pct?: number | null;
+  cvd?: number | null;
+  book_imbalance_pct?: number | null;
+  rupee_flow_cr?: number | null;
+  strength_score?: number | null;
+  checks?: FlowCheck[];
+}
+
 export interface DhanIntelItem {
   news_sentiment?: "POSITIVE" | "NEGATIVE" | "NEUTRAL" | null;
   latest_headline?: string | null;
@@ -54,6 +95,14 @@ export interface DhanIntelItem {
   cas_buy_sell_ratio?: number | null;
   cas_imbalance_qty?: number | null;
   btst_signal?: "BULLISH_BTST" | "BEARISH_CLOSE" | null;
+  flow_label?: string | null;
+  flow_side?: "BULL" | "BEAR" | "FLAT" | null;
+  flow_agree?: number | null;
+  flow_total?: number | null;
+  flow_strength?: number | null;
+  book_imbalance_pct?: number | null;
+  vwap?: number | null;
+  poc?: number | null;
   predicted_next_open?: number | null;
   predicted_price_range?: [number, number] | null;
   prediction_basis?: string | null;
@@ -67,6 +116,7 @@ export interface DhanIntelligenceSummary {
   tech_24_evaluated?: number;
   company_fundamentals_evaluated?: number;
   cas_live_matched?: number;
+  quote_depth_matched?: number;
   cas_window_active?: boolean;
 }
 
@@ -107,11 +157,15 @@ export interface RecommendationItem {
     entry_zone_low?: number;
     entry_zone_high?: number;
     stop_loss: number;
+    ob_stop_loss?: number | null;
     target_1: number;
     target_2?: number;
     atr_14: number;
     rr_ratio: number;
   };
+  order_block?: OrderBlockZone | null;
+  order_block_zones?: OrderBlockZone[];
+  flow_confluence?: FlowConfluence | null;
   data_fetched_at?: string;
   data_fetched_at_ist?: string;
   latest_bar_date?: string;

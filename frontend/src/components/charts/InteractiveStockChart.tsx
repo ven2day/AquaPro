@@ -25,6 +25,7 @@ import { IndicatorPicker } from "./IndicatorPicker";
 import { IndicatorSettings } from "./IndicatorSettings";
 import { INDICATOR_BY_ID, mergeParams, type ParamValues } from "@/lib/indicator-registry";
 import type { Candle } from "@/lib/indicators";
+import type { OrderBlockZone } from "@/lib/store";
 
 interface RawChartPoint {
   time: string;
@@ -46,6 +47,8 @@ interface ChartApiResponse {
   latest_bar?: string;
   cache_hit?: boolean;
   data?: RawChartPoint[];
+  order_blocks?: OrderBlockZone[];
+  primary_order_block?: OrderBlockZone | null;
 }
 
 interface HLine {
@@ -170,6 +173,9 @@ export function InteractiveStockChart({
   const [settingsId, setSettingsId] = useState<string | null>(null);
   const [linesOpen, setLinesOpen] = useState(false);
   const [hLines, setHLines] = useState<HLine[]>([]);
+  const [obZones, setObZones] = useState<OrderBlockZone[]>([]);
+  const [primaryOb, setPrimaryOb] = useState<OrderBlockZone | null>(null);
+  const [showObZones, setShowObZones] = useState(true);
   const [legend, setLegend] = useState<
     { top: number; rows: { name: string; values: { text: string; color: string }[] }[] }[]
   >([]);
@@ -211,6 +217,8 @@ export function InteractiveStockChart({
           fetchedAtIst: resp?.fetched_at_ist,
           barStatus: resp?.bar_status,
         });
+        setObZones(Array.isArray(resp?.order_blocks) ? resp.order_blocks : []);
+        setPrimaryOb(resp?.primary_order_block ?? null);
         const parsed = normalizeCandles(Array.isArray(resp?.data) ? resp.data : []);
         if (parsed.length === 0) {
           if (!silent) {
@@ -504,6 +512,46 @@ export function InteractiveStockChart({
         }
       }
     }
+    if (priceSeries && showObZones && obZones.length > 0) {
+      for (const ob of obZones.slice(0, 2)) {
+        const obColor = ob.bull ? "#10b981" : "#f43f5e";
+        const tag = `${ob.bull ? "Bull" : "Bear"} OB ${ob.status === "IN_ZONE" ? "★" : ""}Q${ob.quality}`;
+        for (const spec of [
+          { price: ob.top, title: `${tag} Top` },
+          { price: ob.bot, title: `${tag} Bot` },
+        ]) {
+          if (!Number.isFinite(spec.price) || spec.price <= 0) continue;
+          try {
+            const line = priceSeries.createPriceLine({
+              price: spec.price,
+              color: obColor,
+              lineWidth: 1,
+              lineStyle: 2,
+              axisLabelVisible: true,
+              title: spec.title,
+            } as never);
+            createdLinesRef.current.push({ series: priceSeries, line });
+          } catch {
+            /* ignore */
+          }
+        }
+      }
+      if (primaryOb?.ob_sl && Number.isFinite(primaryOb.ob_sl) && primaryOb.ob_sl > 0) {
+        try {
+          const slLine = priceSeries.createPriceLine({
+            price: primaryOb.ob_sl,
+            color: "#f59e0b",
+            lineWidth: 1,
+            lineStyle: 3,
+            axisLabelVisible: true,
+            title: "OB SL",
+          } as never);
+          createdLinesRef.current.push({ series: priceSeries, line: slLine });
+        } catch {
+          /* ignore */
+        }
+      }
+    }
     for (const hl of hLines) {
       const series = paneSeriesRef.current[hl.pane];
       if (!series) continue;
@@ -521,7 +569,7 @@ export function InteractiveStockChart({
         /* ignore */
       }
     }
-  }, [hLines, tradePlanLines, drawNonce]);
+  }, [hLines, tradePlanLines, drawNonce, showObZones, obZones, primaryOb]);
 
   // Track native fullscreen changes cleanly.
   useEffect(() => {
@@ -638,6 +686,19 @@ export function InteractiveStockChart({
                     {chartMeta.barStatus}
                   </Badge>
                 )}
+                {primaryOb && (
+                  <Badge
+                    variant="outline"
+                    className={`px-1.5 py-0 text-[10px] font-mono ${
+                      primaryOb.bull
+                        ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                        : "border-rose-500/50 bg-rose-500/10 text-rose-700 dark:text-rose-300"
+                    }`}
+                    title={`OB SL ₹${primaryOb.ob_sl ?? "-"} · Strength ${primaryOb.str ?? "-"}x`}
+                  >
+                    {primaryOb.bull ? "Bull" : "Bear"} OB ₹{primaryOb.bot}–{primaryOb.top} · {primaryOb.status} · Q{primaryOb.quality}
+                  </Badge>
+                )}
               </div>
             )}
           </div>
@@ -715,6 +776,22 @@ export function InteractiveStockChart({
                 </Badge>
               )}
             </Button>
+
+            {obZones.length > 0 && (
+              <Button
+                type="button"
+                variant={showObZones ? "secondary" : "outline"}
+                size="sm"
+                onClick={() => setShowObZones((v) => !v)}
+                className="gap-1.5 shrink-0"
+                title="Toggle closed-candle Bull/Bear Order Block zones & OB SL"
+              >
+                OB Zones
+                <Badge variant="outline" className="ml-0.5 px-1.5 py-0 text-[10px]">
+                  {obZones.length}
+                </Badge>
+              </Button>
+            )}
 
             <Button
               type="button"
