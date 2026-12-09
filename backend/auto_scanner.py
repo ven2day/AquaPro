@@ -215,8 +215,22 @@ def _save_scan_alerts(scan_id: str, recs: dict[str, Any]) -> list[dict[str, Any]
     return saved_preview
 
 
-def list_scan_alerts(horizon: str | None = None, limit: int = 30) -> list[dict[str, Any]]:
-    fetch_cap = max(50, min(500, limit * 8))
+def list_scan_alerts(
+    horizon: str | None = None,
+    limit: int = 30,
+    universe: str | None = None,
+) -> list[dict[str, Any]]:
+    allowed_tickers: set[str] | None = None
+    if universe:
+        try:
+            from backend.universe_store import resolve_universe_tickers
+
+            resolved = resolve_universe_tickers(universe)
+            allowed_tickers = {normalize_ticker(t).upper() for t in resolved if t}
+        except Exception:
+            allowed_tickers = None
+
+    fetch_cap = max(120, min(500, limit * 15)) if allowed_tickers is not None else max(50, min(500, limit * 8))
     with get_db() as conn:
         if horizon and horizon.upper() in ("SHORT_TERM", "LONG_TERM"):
             rows = conn.execute(
@@ -235,7 +249,10 @@ def list_scan_alerts(horizon: str | None = None, limit: int = 30) -> list[dict[s
     seen_pairs: set[tuple[str, str]] = set()
     for r in rows:
         d = dict(r)
-        pair = (str(d.get("ticker", "")).upper(), str(d.get("horizon", "")).upper())
+        ticker_up = str(d.get("ticker", "")).upper()
+        if allowed_tickers is not None and ticker_up not in allowed_tickers:
+            continue
+        pair = (ticker_up, str(d.get("horizon", "")).upper())
         if pair in seen_pairs:
             continue
         seen_pairs.add(pair)
@@ -529,16 +546,18 @@ def run_auto_scan_cycle(
     }
 
 
-def get_auto_scanner_status() -> dict[str, Any]:
+def get_auto_scanner_status(universe: str | None = None) -> dict[str, Any]:
     from backend.market_cache import get_data_freshness_report
 
     _ensure_runtime_hydrated()
     cfg = get_auto_scan_config()
+    eff_universe = universe or cfg["universe"]
     queued_count = len(list_staged_paper_orders(status="queued"))
-    alerts_count = len(list_scan_alerts(limit=50))
-    freshness = get_data_freshness_report(universe=cfg["universe"], period="1y")
+    alerts_count = len(list_scan_alerts(limit=50, universe=eff_universe))
+    freshness = get_data_freshness_report(universe=eff_universe, period="1y")
     return {
         "config": cfg,
+        "active_universe": eff_universe,
         "runtime": dict(_RUNTIME_STATUS),
         "market_open": bool(is_market_open()),
         "queued_orders_count": queued_count,

@@ -717,7 +717,12 @@ export const startCasFeed = (symbols: string[], universe?: string) =>
 export const stopCasFeed = () => fetchAPI(`/api/dhan/cas/stop`, { method: "POST", body: JSON.stringify({}) });
 
 // Zero-AI Auto-Scanner Loop & Next-Day Paper Order Queue
-export const getAutoScannerStatus = () => fetchAPI(`/api/auto-scanner/status`);
+export const getAutoScannerStatus = (universe?: string) => {
+  const qs = new URLSearchParams();
+  if (universe) qs.set("universe", universe);
+  const query = qs.toString();
+  return fetchAPI(`/api/auto-scanner/status${query ? `?${query}` : ""}`);
+};
 export const saveAutoScannerConfig = (data: {
   enabled?: boolean;
   universe?: string;
@@ -735,9 +740,10 @@ export const runAutoScannerNow = (universe?: string, minSignals?: number, forceR
   qs.set("force_refresh", String(forceRefresh));
   return fetchAPI(`/api/auto-scanner/run-now?${qs.toString()}`, { method: "POST" });
 };
-export const getAutoScanAlerts = (horizon?: "SHORT_TERM" | "LONG_TERM", limit = 30) => {
+export const getAutoScanAlerts = (horizon?: "SHORT_TERM" | "LONG_TERM", limit = 30, universe?: string) => {
   const qs = new URLSearchParams({ limit: String(limit) });
   if (horizon) qs.set("horizon", horizon);
+  if (universe) qs.set("universe", universe);
   return fetchAPI(`/api/auto-scanner/alerts?${qs.toString()}`);
 };
 export const getStagedPaperOrders = (status?: string) =>

@@ -43,9 +43,9 @@ class StageOrderRequest(BaseModel):
 
 
 @router.get("/status")
-def status():
+def status(universe: Optional[str] = Query(None)):
     """Return auto-scanner loop configuration, runtime status, and queue counts."""
-    return get_auto_scanner_status()
+    return get_auto_scanner_status(universe=universe)
 
 
 @router.put("/config")
@@ -69,9 +69,10 @@ def run_now(
 def alerts(
     horizon: Optional[str] = Query(None, description="SHORT_TERM | LONG_TERM"),
     limit: int = Query(30, ge=1, le=100),
+    universe: Optional[str] = Query(None, description="Optional universe slug filter"),
 ):
     """List latest Short-Term and Long-Term buy candidates saved by the scanner."""
-    items = list_scan_alerts(horizon=horizon, limit=limit)
+    items = list_scan_alerts(horizon=horizon, limit=limit, universe=universe)
     return {"alerts": items, "count": len(items)}
 
 

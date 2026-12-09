@@ -170,24 +170,24 @@ export default function DashboardPage() {
 
           {/* Tabbed Workspace replaces long vertical scroll wall */}
           <Tabs defaultValue="desk" className="space-y-2.5">
-            <TabsList className="flex flex-wrap !h-auto min-h-8 gap-1 w-full justify-start p-1">
-              <TabsTrigger value="desk" className="gap-1.5 text-xs">
+            <TabsList className="flex flex-wrap !h-auto min-h-9 gap-1.5 w-full justify-start p-1.5 bg-card/85 border border-border rounded-xl">
+              <TabsTrigger value="desk" className="flex-none gap-1.5 text-xs px-3 py-1.5 rounded-lg">
                 <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
                 Verdict &amp; Top Picks
               </TabsTrigger>
-              <TabsTrigger value="nextday" className="gap-1.5 text-xs">
+              <TabsTrigger value="nextday" className="flex-none gap-1.5 text-xs px-3 py-1.5 rounded-lg">
                 <Clock className="h-3.5 w-3.5" aria-hidden="true" />
                 Next-Day Loop &amp; Queue
               </TabsTrigger>
-              <TabsTrigger value="chart" className="gap-1.5 text-xs">
+              <TabsTrigger value="chart" className="flex-none gap-1.5 text-xs px-3 py-1.5 rounded-lg">
                 <CandlestickChart className="h-3.5 w-3.5" aria-hidden="true" />
                 Live Chart ({activeChartSymbol})
               </TabsTrigger>
-              <TabsTrigger value="macro" className="gap-1.5 text-xs">
+              <TabsTrigger value="macro" className="flex-none gap-1.5 text-xs px-3 py-1.5 rounded-lg">
                 <LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" />
                 Sectors, Events &amp; Risk
               </TabsTrigger>
-              <TabsTrigger value="tools" className="gap-1.5 text-xs">
+              <TabsTrigger value="tools" className="flex-none gap-1.5 text-xs px-3 py-1.5 rounded-lg">
                 <Compass className="h-3.5 w-3.5" aria-hidden="true" />
                 Desk Shortcuts &amp; Playbook
               </TabsTrigger>

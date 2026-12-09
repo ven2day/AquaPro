@@ -22,6 +22,16 @@ import { toast } from "sonner";
 import { errorMessage, formatISTDateTime, formatISTTime } from "@/lib/utils";
 import { useVisibleInterval } from "@/hooks/useVisibleInterval";
 import {
+  useRecommendationWorkflowStore,
+} from "@/lib/store";
+import {
+  CanonicalSignalBadge,
+  StrategyTagPills,
+  inferStrategyTags,
+} from "@/components/signals/UnifiedSignalView";
+import {
+  ArrowRight,
+  CandlestickChart,
   Clock,
   Play,
   RefreshCw,
@@ -45,6 +55,7 @@ interface ScanConfig {
 
 interface ScannerStatusPayload {
   config: ScanConfig;
+  active_universe?: string;
   runtime: {
     running: boolean;
     last_scan_at: string | null;
@@ -113,6 +124,9 @@ interface StagedOrderRow {
 }
 
 export function NextDayDeskPanel() {
+  const workflow = useRecommendationWorkflowStore();
+  const activeUniverse = workflow.universe || "nifty100_plus_csv";
+
   const [status, setStatus] = useState<ScannerStatusPayload | null>(null);
   const [stAlerts, setStAlerts] = useState<AlertRow[]>([]);
   const [ltAlerts, setLtAlerts] = useState<AlertRow[]>([]);
@@ -132,9 +146,9 @@ export function NextDayDeskPanel() {
   const loadAll = useCallback(async () => {
     try {
       const [st, alertsSt, alertsLt, ord] = (await Promise.all([
-        getAutoScannerStatus(),
-        getAutoScanAlerts("SHORT_TERM", 12),
-        getAutoScanAlerts("LONG_TERM", 12),
+        getAutoScannerStatus(activeUniverse),
+        getAutoScanAlerts("SHORT_TERM", 12, activeUniverse),
+        getAutoScanAlerts("LONG_TERM", 12, activeUniverse),
         getStagedPaperOrders(),
       ])) as [
         ScannerStatusPayload,
@@ -149,7 +163,7 @@ export function NextDayDeskPanel() {
     } catch {
       // ignore initial failure cleanly
     }
-  }, []);
+  }, [activeUniverse]);
 
   useEffect(() => {
     void loadAll();
@@ -163,7 +177,7 @@ export function NextDayDeskPanel() {
   const handleScanNow = async () => {
     setScanning(true);
     try {
-      const res = (await runAutoScannerNow()) as {
+      const res = (await runAutoScannerNow(activeUniverse)) as {
         short_term_count?: number;
         long_term_count?: number;
         orders_filled?: number;
@@ -276,16 +290,23 @@ export function NextDayDeskPanel() {
           <div>
             <CardTitle className="text-base flex items-center gap-2">
               <Clock className="h-4 w-4 text-primary" aria-hidden="true" />
-              Zero-Credit Auto-Scanner Loop &amp; Tomorrow Queue
+              Scheduled Auto-Scan Loop &amp; 09:15 Paper Queue
             </CardTitle>
             <p className="text-xs text-muted-foreground mt-0.5">
-              Pure technical/statistical scan + virtual paper orders only. Uses ₹0 Google Gemini credits.
+              Same ₹0 technical engine as Top Picks &amp; Live Signals — runs on a timer, alerts Telegram, and stages 09:15 AM IST virtual orders.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant="outline" className="text-[11px] border-emerald-500/40 text-emerald-600 dark:text-emerald-400">
               AI Credits Used: ₹0
             </Badge>
+            <Link
+              href="/recommendations"
+              className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2.5 h-8 text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-secondary/70 transition-colors"
+            >
+              Live Signals
+              <ArrowRight className="h-3 w-3" aria-hidden="true" />
+            </Link>
             <Button type="button" size="sm" onClick={handleScanNow} disabled={scanning}>
               {scanning ? (
                 <>
@@ -318,8 +339,11 @@ export function NextDayDeskPanel() {
               <span>Universe</span>
               <UniversePicker
                 variant="select"
-                value={cfg.universe}
-                onChange={(slug) => void updateConfig({ universe: slug })}
+                value={activeUniverse}
+                onChange={(slug) => {
+                  workflow.setUniverse(slug);
+                  void updateConfig({ universe: slug });
+                }}
                 disabled={savingCfg}
               />
             </div>
@@ -391,7 +415,7 @@ export function NextDayDeskPanel() {
         )}
       </Card>
 
-      {/* Split Horizon Alerts: Short-Term Tomorrow vs Long-Term Positional */}
+      {/* Split Horizon Alerts: Short-Term Tomorrow vs Long-Term Positional (Unified Signal UI) */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {[
           {
@@ -399,62 +423,84 @@ export function NextDayDeskPanel() {
             icon: TrendingUp,
             rows: stAlerts,
             horizon: "SHORT_TERM" as const,
-            hint: "Breakouts, Volume spikes, Gap reversals & Support bounces",
+            hint: "Breakouts, Volume surges, Opening Gaps & Support/RSI bounces — filtered to your active universe",
           },
           {
             title: "Long-Term Buys (Positional Trend)",
             icon: Layers,
             rows: visibleLtAlerts,
             horizon: "LONG_TERM" as const,
-            hint: "Price > 50 SMA > 200 SMA, healthy RSI & seasonal trend",
+            hint: "Price > 50 SMA > 200 SMA, healthy RSI & seasonal trend — filtered to your active universe",
           },
         ].map((col) => (
           <Card key={col.horizon}>
             <CardHeader className="pb-2">
-              <CardTitle className="text-sm flex items-center gap-2">
-                <col.icon className="h-4 w-4 text-primary" aria-hidden="true" />
-                {col.title}
-              </CardTitle>
+              <div className="flex items-center justify-between gap-2">
+                <CardTitle className="text-sm flex items-center gap-2">
+                  <col.icon className="h-4 w-4 text-primary" aria-hidden="true" />
+                  {col.title}
+                </CardTitle>
+                <Badge variant="outline" className="text-[10px] tabular-nums">
+                  {col.rows.length} setup{col.rows.length === 1 ? "" : "s"}
+                </Badge>
+              </div>
               <p className="text-[11px] text-muted-foreground">{col.hint}</p>
             </CardHeader>
-            <CardContent className="space-y-2 max-h-80 overflow-y-auto">
+            <CardContent className="space-y-2 max-h-96 overflow-y-auto">
               {col.rows.length === 0 ? (
                 <p className="text-xs text-muted-foreground py-4 text-center">
                   {(status?.runtime?.cycles_completed ?? 0) > 0
-                    ? `No ${col.horizon === "LONG_TERM" ? "Long-Term positional" : "Short-Term"} setups matched min_signals in the latest scan.`
+                    ? `No ${col.horizon === "LONG_TERM" ? "Long-Term positional" : "Short-Term"} setups found for this universe yet. Click "Run Scan Now (₹0)" to scan it.`
                     : `No alerts saved yet. Click "Run Scan Now (₹0)" above.`}
                 </p>
               ) : (
-                col.rows.slice(0, 6).map((a) => (
-                  <div
-                    key={`${col.horizon}-${a.id}`}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 p-2.5 text-xs tabular-nums"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <Link href={`/technicals`} className="font-semibold hover:underline">
-                          {a.ticker}
-                        </Link>
-                        <Badge variant="outline" className="text-[10px]">
-                          {a.setup_type}
-                        </Badge>
-                        <span className="text-muted-foreground">{a.success_probability}%</span>
+                col.rows.slice(0, 6).map((a) => {
+                  const strategyTags = inferStrategyTags(a.reasons);
+                  return (
+                    <div
+                      key={`${col.horizon}-${a.id}`}
+                      className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-border/70 bg-card/60 hover:bg-muted/35 p-2.5 text-xs tabular-nums transition-colors"
+                    >
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Link href={`/charts?symbol=${encodeURIComponent(a.ticker)}`} className="font-semibold hover:text-primary hover:underline">
+                            {a.ticker}
+                          </Link>
+                          <CanonicalSignalBadge direction={a.direction || "BUY"} size="xs" />
+                          <span className="text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                            {a.success_probability}% odds
+                          </span>
+                          <StrategyTagPills tags={strategyTags} max={3} />
+                        </div>
+                        <div className="text-[11px] text-muted-foreground">
+                          Entry <span className="text-foreground font-medium">₹{a.entry_limit}</span>
+                          {" · "}
+                          SL <span className="text-rose-500">₹{a.stop_loss}</span>
+                          {" · "}
+                          T1 <span className="text-emerald-500">₹{a.target_1}</span>
+                        </div>
                       </div>
-                      <div className="text-[11px] text-muted-foreground mt-0.5">
-                        Entry ₹{a.entry_limit} · SL ₹{a.stop_loss} · T1 ₹{a.target_1}
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <Link
+                          href={`/charts?symbol=${encodeURIComponent(a.ticker)}`}
+                          title={`Open ${a.ticker} chart`}
+                          className="inline-flex items-center justify-center h-7 w-7 rounded-md border border-border text-muted-foreground hover:text-foreground hover:bg-secondary/70 transition-colors"
+                        >
+                          <CandlestickChart className="h-3.5 w-3.5" aria-hidden="true" />
+                        </Link>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="h-7 text-[11px] border-emerald-500/40 hover:bg-emerald-500/10 hover:text-emerald-700 dark:hover:text-emerald-300"
+                          onClick={() => handleStageAlert(a, col.horizon)}
+                        >
+                          Stage Buy
+                        </Button>
                       </div>
                     </div>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      className="h-7 text-[11px]"
-                      onClick={() => handleStageAlert(a, col.horizon)}
-                    >
-                      Stage Buy
-                    </Button>
-                  </div>
-                ))
+                  );
+                })
               )}
             </CardContent>
           </Card>
