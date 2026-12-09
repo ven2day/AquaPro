@@ -907,3 +907,42 @@ def test_ai_ops_per_call_cost_and_30usd_budget_limit(isolated_home, monkeypatch)
         assert rst.status_code == 200
         assert rst.json()["budget"]["limit_usd"] == 30.0
         assert rst.json()["budget"]["remaining_usd"] == 30.0
+
+
+def test_df_to_json_vectorized_equivalence():
+    import json as _json
+    import numpy as np
+    import pandas as pd
+    from backend.market_cache import _df_to_json
+
+    def _legacy_df_to_json(df: pd.DataFrame) -> str:
+        rows = []
+        for idx, row in df.iterrows():
+            ts = idx.isoformat() if hasattr(idx, "isoformat") else str(idx)
+            rows.append([
+                ts,
+                None if pd.isna(row.get("Open")) else float(row["Open"]),
+                None if pd.isna(row.get("High")) else float(row["High"]),
+                None if pd.isna(row.get("Low")) else float(row["Low"]),
+                None if pd.isna(row.get("Close")) else float(row["Close"]),
+                0.0 if pd.isna(row.get("Volume")) else float(row["Volume"]),
+            ])
+        return _json.dumps(rows, separators=(",", ":"))
+
+    idx = pd.date_range("2026-01-05 09:15", periods=5, freq="1h", tz="Asia/Kolkata")
+    df = pd.DataFrame(
+        {
+            "Open": [100.0, np.nan, 102.5, 103, None],
+            "High": [105.0, 106.0, np.nan, 104.0, 107.25],
+            "Low": [99.5, 100.1, 101.0, np.nan, 102.0],
+            "Close": [104.2, 101.5, 102.0, 103.5, np.nan],
+            "Volume": [12345, np.nan, 0, 5000.0, None],
+        },
+        index=idx,
+    )
+    assert _df_to_json(df) == _legacy_df_to_json(df)
+
+    # Also verify missing columns (e.g. missing Volume & High) and empty frame
+    df_partial = df[["Open", "Close"]].copy()
+    assert _df_to_json(df_partial) == _legacy_df_to_json(df_partial)
+    assert _df_to_json(df.iloc[0:0]) == _legacy_df_to_json(df.iloc[0:0])

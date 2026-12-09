@@ -68,18 +68,23 @@ _LIVE_THREAD: Optional[threading.Thread] = None
 
 
 def _df_to_json(df: pd.DataFrame) -> str:
-    rows = []
-    for idx, row in df.iterrows():
-        ts = idx.isoformat() if hasattr(idx, "isoformat") else str(idx)
-        rows.append([
-            ts,
-            None if pd.isna(row.get("Open")) else float(row["Open"]),
-            None if pd.isna(row.get("High")) else float(row["High"]),
-            None if pd.isna(row.get("Low")) else float(row["Low"]),
-            None if pd.isna(row.get("Close")) else float(row["Close"]),
-            0.0 if pd.isna(row.get("Volume")) else float(row["Volume"]),
-        ])
-    return json.dumps(rows, separators=(",", ":"))
+    n = len(df)
+    if n == 0:
+        return "[]"
+    ts = [i.isoformat() if hasattr(i, "isoformat") else str(i) for i in df.index]
+
+    def _col_float_or_none(col: str) -> list:
+        if col not in df.columns:
+            return [None] * n
+        s = df[col].astype(float)
+        return s.astype(object).where(s.notna(), None).tolist()
+
+    o = _col_float_or_none("Open")
+    h = _col_float_or_none("High")
+    l = _col_float_or_none("Low")
+    c = _col_float_or_none("Close")
+    v = df["Volume"].fillna(0.0).astype(float).tolist() if "Volume" in df.columns else [0.0] * n
+    return json.dumps(list(map(list, zip(ts, o, h, l, c, v))), separators=(",", ":"))
 
 
 def _json_to_df(raw: str) -> pd.DataFrame:
