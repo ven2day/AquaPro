@@ -17,6 +17,7 @@ from contextlib import contextmanager
 DEFAULT_HOME = os.path.join(os.path.expanduser("~"), ".tradingagents")
 _DB_STATE_LOCK = threading.RLock()
 _WAL_INITIALIZED_PATHS: set[str] = set()
+_SCHEMA_READY_PATHS: set[str] = set()
 _MIGRATED_PAPER_TRADE_PATHS: set[str] = set()
 _MIGRATED_RECOMMENDER_BT_PATHS: set[str] = set()
 
@@ -55,9 +56,14 @@ def _restrict_permissions(db_path: str) -> None:
 def ensure_db():
     db_path = get_db_path()
     norm_path = os.path.abspath(db_path)
-    if not os.path.exists(db_path):
+    if os.path.exists(db_path):
+        with _DB_STATE_LOCK:
+            if norm_path in _SCHEMA_READY_PATHS:
+                return
+    else:
         with _DB_STATE_LOCK:
             _WAL_INITIALIZED_PATHS.discard(norm_path)
+            _SCHEMA_READY_PATHS.discard(norm_path)
             _MIGRATED_PAPER_TRADE_PATHS.discard(norm_path)
             _MIGRATED_RECOMMENDER_BT_PATHS.discard(norm_path)
     os.makedirs(os.path.dirname(db_path), mode=0o700, exist_ok=True)
@@ -489,6 +495,9 @@ def ensure_db():
         """)
     _migrate_paper_trades_columns()
     _migrate_recommender_backtests_columns()
+    with _DB_STATE_LOCK:
+        if norm_path not in _SCHEMA_READY_PATHS:
+            _SCHEMA_READY_PATHS.add(norm_path)
 
 
 @contextmanager
