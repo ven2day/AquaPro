@@ -36,7 +36,7 @@ AUTO_SCAN_CONFIG_KEY = "auto_scan_config"
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "enabled": False,
-    "universe": "nifty100",
+    "universe": "nifty100_plus_csv",
     "interval_minutes": 15,
     "min_signals": 2,
     "telegram_alerts": False,
@@ -134,7 +134,7 @@ def get_auto_scan_config() -> dict[str, Any]:
     except Exception:
         valid_universes = {"nifty50", "nifty100", "bse250"}
     if cfg.get("universe") not in valid_universes:
-        cfg["universe"] = "nifty100"
+        cfg["universe"] = "nifty100_plus_csv" if "nifty100_plus_csv" in valid_universes else "nifty100"
     return cfg
 
 

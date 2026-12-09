@@ -53,7 +53,7 @@ _RUN_LOCK = threading.Lock()
 def _default_config() -> dict[str, Any]:
     return {
         "enabled": False,
-        "universe": "nifty50",
+        "universe": "nifty100_plus_csv",
         "strategies": list(VALID_STRATEGIES),
         "hold_days": 3,
         "stop_loss_pct": 3.0,

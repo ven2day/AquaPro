@@ -20,6 +20,14 @@ export interface RecommendationSignal {
 
 export type RecommendationInterval = "1d" | "2h" | "4h";
 
+export type CanonicalStrategyKey =
+  | "breakout"
+  | "volume"
+  | "sr_bounce"
+  | "gap"
+  | "trend"
+  | "seasonal";
+
 export interface RecommendationItem {
   ticker: string;
   symbol: string;
@@ -33,6 +41,11 @@ export interface RecommendationItem {
   confidence: "HIGH" | "MEDIUM" | "LOW";
   success_probability: number;
   signals: RecommendationSignal[];
+  strategy_tags?: CanonicalStrategyKey[];
+  plain_summary?: string;
+  in_nifty100?: boolean;
+  in_custom_csv?: boolean;
+  csv_lists?: string[];
   bullish_signal_count: number;
   bearish_signal_count: number;
   near_support: number;
@@ -85,12 +98,20 @@ export interface DataFreshnessSummary {
   sources?: Record<string, number>;
 }
 
+export interface UniverseBreakdown {
+  total_symbols: number;
+  nifty100_symbols: number;
+  custom_csv_symbols: number;
+  custom_lists_count: number;
+}
+
 export interface RecommendationsPayload {
   universe: string;
   interval?: RecommendationInterval;
   include_forming?: boolean;
   total_analyzed: number;
   total_with_signals: number;
+  universe_breakdown?: UniverseBreakdown;
   market_bias: unknown;
   today_market_events: unknown[];
   concentration_summary: unknown;
@@ -103,6 +124,7 @@ export interface RecommendationsPayload {
   strong_sells: RecommendationItem[];
   short_term_buys?: RecommendationItem[];
   long_term_buys?: RecommendationItem[];
+  csv_stocks?: RecommendationItem[];
 }
 
 interface RecommendationWorkflowState {
@@ -112,6 +134,8 @@ interface RecommendationWorkflowState {
   minSignals: number;
   interval: RecommendationInterval;
   includeForming: boolean;
+  liveMode: boolean;
+  liveRefreshSeconds: number;
   selectedTicker: string;
   source: "recommendations" | "dashboard" | null;
   updatedAt: string | null;
@@ -131,6 +155,8 @@ interface RecommendationWorkflowState {
   setMinSignals: (minSignals: number) => void;
   setInterval: (interval: RecommendationInterval) => void;
   setIncludeForming: (includeForming: boolean) => void;
+  setLiveMode: (liveMode: boolean) => void;
+  setLiveRefreshSeconds: (seconds: number) => void;
   setSelectedTicker: (ticker: string) => void;
   clearRecommendations: () => void;
 }
@@ -149,10 +175,12 @@ export const useRecommendationWorkflowStore = create<RecommendationWorkflowState
     (set, get) => ({
       data: null,
       picks: [],
-      universe: "nifty100",
+      universe: "nifty100_plus_csv",
       minSignals: 2,
       interval: "1d",
       includeForming: true,
+      liveMode: true,
+      liveRefreshSeconds: 60,
       selectedTicker: "",
       source: null,
       updatedAt: null,
@@ -181,13 +209,15 @@ export const useRecommendationWorkflowStore = create<RecommendationWorkflowState
       setMinSignals: (minSignals) => set({ minSignals }),
       setInterval: (interval) => set({ interval }),
       setIncludeForming: (includeForming) => set({ includeForming }),
+      setLiveMode: (liveMode) => set({ liveMode }),
+      setLiveRefreshSeconds: (liveRefreshSeconds) => set({ liveRefreshSeconds }),
       setSelectedTicker: (ticker) => set({ selectedTicker: ticker }),
       clearRecommendations: () =>
         set({ data: null, picks: [], selectedTicker: "", source: null, updatedAt: null }),
     }),
     {
-      name: "aquapro-recommendation-workflow",
-      storage: createJSONStorage(() => sessionStorage),
+      name: "aquapro-recommendation-workflow-v2",
+      storage: createJSONStorage(() => localStorage),
     },
   ),
 );
@@ -382,11 +412,17 @@ export interface UniverseOption {
   sample?: string[];
   symbols?: string[];
   is_custom: boolean;
+  is_combined?: boolean;
+  nifty100_count?: number;
+  csv_total_symbols?: number;
+  csv_unique_added?: number;
+  custom_lists_count?: number;
 }
 
 const DEFAULT_UNIVERSES: UniverseOption[] = [
-  { slug: "nifty50", label: "NIFTY 50", count: 50, is_custom: false },
+  { slug: "nifty100_plus_csv", label: "NIFTY 100 + My CSV", count: 100, is_custom: false, is_combined: true },
   { slug: "nifty100", label: "NIFTY 100", count: 100, is_custom: false },
+  { slug: "nifty50", label: "NIFTY 50", count: 50, is_custom: false },
 ];
 
 interface UniverseStoreState {

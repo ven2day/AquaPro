@@ -6,17 +6,23 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { UniversePicker } from "@/components/UniversePicker";
-import { Loader2, TrendingUp, TrendingDown, Sparkles, RefreshCw, ArrowRight, Bell, Star, FlaskConical, AlertTriangle } from "lucide-react";
+import { Loader2, TrendingUp, TrendingDown, Sparkles, RefreshCw, ArrowRight, Bell, FlaskConical, AlertTriangle } from "lucide-react";
 import Link from "next/link";
 import { toast } from "sonner";
-import { statusColors, splitStatusColor } from "@/lib/status-colors";
 import { errorMessage, formatISTTime } from "@/lib/utils";
 import { useVisibleInterval } from "@/hooks/useVisibleInterval";
 import type { WatchlistItem } from "@/lib/types";
 import {
   useRecommendationWorkflowStore,
+  type CanonicalStrategyKey,
   type RecommendationsPayload as StoreRecommendationsPayload,
 } from "@/lib/store";
+import {
+  CanonicalSignalBadge,
+  StockSourceBadges,
+  StrategyTagPills,
+  inferStrategyTags,
+} from "@/components/signals/UnifiedSignalView";
 
 // One signal behind a pick (backend/recommender.py _analyze_stock, plus the
 // FII/DII, event and sector-concentration signals the _apply_* filters add).
@@ -39,6 +45,10 @@ type Recommendation = {
   confidence: "HIGH" | "MEDIUM" | "LOW";
   success_probability: number;
   signals: RecommendationSignal[];
+  strategy_tags?: CanonicalStrategyKey[];
+  in_nifty100?: boolean;
+  in_custom_csv?: boolean;
+  csv_lists?: string[];
   bullish_signal_count: number;
   bearish_signal_count: number;
   near_support: number;
@@ -67,9 +77,10 @@ type RecommendationsResponse = {
   strong_sells: Recommendation[];
 };
 
-export function TodayPicks({ universe: defaultUniverse = "nifty100" }: { universe?: string }) {
+export function TodayPicks({ universe: defaultUniverse = "nifty100_plus_csv" }: { universe?: string }) {
   const workflow = useRecommendationWorkflowStore();
   const universe = workflow.universe || defaultUniverse;
+  const liveMode = workflow.liveMode;
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState<RecommendationsResponse | null>(null);
   const [lastRun, setLastRun] = useState<Date | null>(null);
@@ -129,7 +140,7 @@ export function TodayPicks({ universe: defaultUniverse = "nifty100" }: { univers
 
   useVisibleInterval(() => {
     fetchData({ silent: true });
-  }, 60_000);
+  }, liveMode ? 60_000 : null);
 
   const topPicks = data
     ? [...(data.strong_buys || []), ...(data.buys || [])].slice(0, 5)
@@ -173,7 +184,7 @@ export function TodayPicks({ universe: defaultUniverse = "nifty100" }: { univers
                 value={universe}
                 onChange={(slug) => workflow.setUniverse(slug)}
                 disabled={loading}
-                showUploadButton={false}
+                showUploadButton
               />
               <Button variant="outline" size="sm" className="h-7 px-2 text-xs" onClick={load} disabled={loading}>
                 {loading ? <Loader2 className="h-3 w-3 animate-spin mr-1" /> : <RefreshCw className="h-3 w-3 mr-1" />}
@@ -183,7 +194,7 @@ export function TodayPicks({ universe: defaultUniverse = "nifty100" }: { univers
                 href="/recommendations"
                 className={buttonVariants({ variant: "ghost", size: "sm" })}
               >
-                View all <ArrowRight className="h-3 w-3 ml-1" />
+                Live Signals <ArrowRight className="h-3 w-3 ml-1" />
               </Link>
             </div>
           </div>
@@ -222,22 +233,18 @@ export function TodayPicks({ universe: defaultUniverse = "nifty100" }: { univers
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5 flex-wrap text-xs">
                         <span className="font-semibold text-sm">{pick.ticker}</span>
-                        {watchlistTickers.includes(pick.ticker) && (
-                          <Badge variant="outline" className={`h-4 px-1 ${splitStatusColor(statusColors.caution).bg} ${splitStatusColor(statusColors.caution).text} border-yellow-300 dark:border-yellow-800 text-[10px]`}>
-                            <Star className="h-2.5 w-2.5 mr-0.5 fill-yellow-600" />
-                            Watchlist
-                          </Badge>
-                        )}
+                        <StockSourceBadges
+                          inNifty100={pick.in_nifty100}
+                          inCustomCsv={pick.in_custom_csv}
+                          csvLists={pick.csv_lists}
+                          inWatchlist={watchlistTickers.includes(pick.ticker)}
+                        />
                         <span className="text-muted-foreground tabular-nums">₹{pick.price}</span>
-                        <Badge variant="outline" className="h-4 px-1.5 bg-green-100 text-green-800 border-green-300 dark:bg-green-950/40 dark:text-green-300 dark:border-green-800 text-[10px]">
-                          {pick.direction}
-                        </Badge>
+                        <CanonicalSignalBadge direction={pick.direction} size="xs" />
                         <Badge variant="outline" className="h-4 px-1.5 text-[10px]">
-                          {pick.success_probability}% chance
+                          {pick.success_probability}% odds
                         </Badge>
-                        <span className="text-[11px] text-muted-foreground hidden sm:inline">
-                          · {pick.bullish_signal_count} sig · RSI {pick.rsi || "—"}
-                        </span>
+                        <StrategyTagPills tags={inferStrategyTags(pick.signals, pick.strategy_tags)} max={3} />
                       </div>
                     </div>
                   </div>
@@ -320,10 +327,15 @@ export function TodayPicks({ universe: defaultUniverse = "nifty100" }: { univers
                     <TrendingDown className="h-3.5 w-3.5 text-red-600 flex-shrink-0" />
                     <div className="flex items-center gap-1.5 flex-wrap text-xs">
                       <span className="font-semibold text-sm">{pick.ticker}</span>
+                      <StockSourceBadges
+                        inNifty100={pick.in_nifty100}
+                        inCustomCsv={pick.in_custom_csv}
+                        csvLists={pick.csv_lists}
+                        inWatchlist={watchlistTickers.includes(pick.ticker)}
+                      />
                       <span className="text-muted-foreground tabular-nums">₹{pick.price}</span>
-                      <Badge variant="outline" className="h-4 px-1.5 bg-red-100 text-red-800 border-red-300 dark:bg-red-950/40 dark:text-red-300 dark:border-red-800 text-[10px]">
-                        {pick.direction}
-                      </Badge>
+                      <CanonicalSignalBadge direction={pick.direction} size="xs" />
+                      <StrategyTagPills tags={inferStrategyTags(pick.signals, pick.strategy_tags)} max={2} />
                     </div>
                   </div>
                   <Link

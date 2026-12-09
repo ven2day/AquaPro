@@ -25,7 +25,9 @@ def compute_daily_verdict(force_refresh: bool = False, universe: str = "nifty100
 
     universe_key = (universe or "nifty100").strip().lower()
     universe_label = (
-        f"NIFTY {universe_key[5:]}"
+        "NIFTY 100 + My CSV"
+        if universe_key == "nifty100_plus_csv"
+        else f"NIFTY {universe_key[5:]}"
         if universe_key.startswith("nifty") and universe_key[5:].isdigit()
         else universe_key.upper()
     )

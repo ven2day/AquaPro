@@ -11,7 +11,7 @@ import { useVisibleInterval } from "@/hooks/useVisibleInterval";
 import { toast } from "sonner";
 import {
   Home,
-  Sparkles,
+  Radio,
   Radar,
   Target,
   Search,
@@ -27,6 +27,7 @@ import {
   Zap,
   Menu,
   ChevronDown,
+  Compass,
   type LucideIcon,
 } from "lucide-react";
 
@@ -49,52 +50,47 @@ type NavMenuGroup = {
   sections: NavSection[];
 };
 
-const DISCOVER_ITEMS: NavItem[] = [
-  { href: "/recommendations", label: "Top Picks", icon: Sparkles, hint: "AI-free ranked trade ideas" },
-  { href: "/dhan", label: "DhanHQ v2 Hub", icon: Zap, hint: "5 Data APIs & CAS Live Feed" },
-  { href: "/scanner", label: "Market Scan", icon: Radar, hint: "Gap / Volume / Breakout" },
-  { href: "/strategies", label: "Strategies", icon: Target, hint: "S/R & cyclical patterns" },
-  { href: "/news", label: "News Feed", icon: Newspaper, hint: "RSS + sentiment feed" },
+const PRIMARY_NAV_LINKS: NavItem[] = [
+  { href: "/", label: "Today", icon: Home, hint: "Daily verdict & desk overview" },
+  { href: "/recommendations", label: "Live Signals", icon: Radio, hint: "NIFTY 100 + My CSV live screener" },
+  { href: "/strategies", label: "Strategies", icon: Target, hint: "6 unified strategy families & win rates" },
+  { href: "/simulation", label: "Simulation", icon: FlaskConical, hint: "Paper trades, auto-paper & 1Y backtest" },
 ];
 
-const ANALYZE_ITEMS: NavItem[] = [
-  { href: "/technicals", label: "Technicals & Guard", icon: ShieldCheck, hint: "40+ indicators & 8-layer shield" },
-  { href: "/analysis", label: "Deep Analysis", icon: Search, hint: "10-agent AI pipeline & P&L journal" },
-  { href: "/equity-portfolio-analysis", label: "Equity Portfolio", icon: PieChart, hint: "Holdings & sector review" },
-  { href: "/charts", label: "Charts", icon: CandlestickChart, hint: "AquaPro candlestick charts" },
-];
-
-const VALIDATE_ITEMS: NavItem[] = [
-  { href: "/simulation", label: "Simulation & Backtest", icon: FlaskConical, hint: "Paper, 1Y backtest, auto-paper & 4-strategy" },
-  { href: "/signals", label: "Signal Calibration", icon: Brain, hint: "Weights, shadow trades, verdict & memory" },
+const RESEARCH_TOOLS_SECTIONS: NavSection[] = [
+  {
+    heading: "Analyze & Portfolio",
+    items: [
+      { href: "/analysis", label: "Deep AI Analysis", icon: Search, hint: "10-agent AI debate & P&L journal" },
+      { href: "/technicals", label: "Technicals & Guard", icon: ShieldCheck, hint: "20+ indicators & 8-layer shield" },
+      { href: "/equity-portfolio-analysis", label: "Equity Portfolio", icon: PieChart, hint: "Holdings & sector review" },
+      { href: "/charts", label: "Interactive Charts", icon: CandlestickChart, hint: "2H / 4H / 1D candlestick charts" },
+    ],
+  },
+  {
+    heading: "Data, Feeds & Calibration",
+    items: [
+      { href: "/dhan", label: "DhanHQ v2 Hub", icon: Zap, hint: "Broker sync & CAS live feed" },
+      { href: "/scanner", label: "Threshold Scanner", icon: Radar, hint: "Custom Gap / Volume / Breakout rules" },
+      { href: "/signals", label: "Signal Calibration", icon: Brain, hint: "Advanced weights, shadow trades & memory" },
+      { href: "/news", label: "Market News", icon: Newspaper, hint: "Indian market RSS & sentiment" },
+    ],
+  },
 ];
 
 const TOP_GROUPS: NavMenuGroup[] = [
   {
-    id: "discover",
-    label: "Discover",
-    icon: Sparkles,
-    sections: [{ items: DISCOVER_ITEMS }],
-  },
-  {
-    id: "analyze",
-    label: "Analyze",
-    icon: ShieldCheck,
-    sections: [{ items: ANALYZE_ITEMS }],
-  },
-  {
-    id: "validate",
-    label: "Validate",
-    icon: FlaskConical,
-    sections: [{ items: VALIDATE_ITEMS }],
+    id: "tools",
+    label: "Research & Tools",
+    icon: Compass,
+    sections: RESEARCH_TOOLS_SECTIONS,
   },
 ];
 
 const ALL_MOBILE_GROUPS: { title?: string; items: NavItem[] }[] = [
-  { items: [{ href: "/", label: "Today · Trader's Desk", icon: Home }] },
-  { title: "DISCOVER", items: DISCOVER_ITEMS },
-  { title: "ANALYZE", items: ANALYZE_ITEMS },
-  { title: "VALIDATE", items: VALIDATE_ITEMS },
+  { title: "CORE WORKFLOW", items: PRIMARY_NAV_LINKS },
+  { title: "ANALYZE & PORTFOLIO", items: RESEARCH_TOOLS_SECTIONS[0].items },
+  { title: "DATA & ADVANCED", items: RESEARCH_TOOLS_SECTIONS[1].items },
   { items: [{ href: "/settings", label: "Settings", icon: Settings }] },
 ];
 
@@ -209,24 +205,32 @@ export function Sidebar() {
             <BrandMark onClick={() => setOpenMenu(null)} />
           </div>
 
-          {/* Top Middle: Grouped Navigation (Desktop >= lg) */}
+          {/* Top Middle: Direct 1-Click Core Tabs + Research & Tools Menu (Desktop >= lg) */}
           <nav
             aria-label="Primary navigation"
             className="hidden lg:flex flex-1 items-center justify-center gap-1 min-w-0"
           >
-            <Link
-              href="/"
-              onClick={() => setOpenMenu(null)}
-              aria-current={pathname === "/" ? "page" : undefined}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium transition-smooth ${
-                pathname === "/"
-                  ? "bg-accent text-accent-foreground border border-primary/25 shadow-xs"
-                  : "text-muted-foreground hover:text-foreground hover:bg-secondary/70"
-              }`}
-            >
-              <Home className={`h-3.5 w-3.5 ${pathname === "/" ? "text-primary" : ""}`} aria-hidden="true" />
-              Today
-            </Link>
+            {PRIMARY_NAV_LINKS.map((item) => {
+              const active = isPathActive(pathname, item.href);
+              const ItemIcon = item.icon;
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  onClick={() => setOpenMenu(null)}
+                  aria-current={active ? "page" : undefined}
+                  title={item.hint}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium transition-smooth ${
+                    active
+                      ? "bg-accent text-accent-foreground border border-primary/25 shadow-xs"
+                      : "text-muted-foreground hover:text-foreground hover:bg-secondary/70"
+                  }`}
+                >
+                  <ItemIcon className={`h-3.5 w-3.5 ${active ? "text-primary" : ""}`} aria-hidden="true" />
+                  {item.label}
+                </Link>
+              );
+            })}
 
             {TOP_GROUPS.map((group) => {
               const allGroupItems = group.sections.flatMap((s) => s.items);

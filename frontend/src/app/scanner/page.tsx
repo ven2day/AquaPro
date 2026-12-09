@@ -1,15 +1,17 @@
 "use client";
 
 import { useState } from "react";
-import { startScan } from "@/lib/api";
+import { startScan, openPaperTrade } from "@/lib/api";
+import { useRecommendationWorkflowStore } from "@/lib/store";
+import { CanonicalSignalBadge } from "@/components/signals/UnifiedSignalView";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Loader2, Radar, TrendingUp, TrendingDown, Volume2, ArrowUpRight } from "lucide-react";
+import { Loader2, Radar, TrendingUp, TrendingDown, Volume2, ArrowUpRight, FlaskConical, Radio } from "lucide-react";
 import { HelpSection } from "@/components/HelpSection";
 import { scannerHelp } from "@/lib/help-content";
 import { NextStep } from "@/components/NextStep";
@@ -68,7 +70,9 @@ type ScanResponse = {
 };
 
 export default function ScannerPage() {
-  const [universe, setUniverse] = useState("nifty50");
+  const workflow = useRecommendationWorkflowStore();
+  const universe = workflow.universe || "nifty100_plus_csv";
+  const setUniverse = workflow.setUniverse;
   const [gapThreshold, setGapThreshold] = useState(2);
   const [volumeMultiplier, setVolumeMultiplier] = useState(2);
   const [breakoutLookback, setBreakoutLookback] = useState(20);
@@ -122,11 +126,20 @@ export default function ScannerPage() {
 
   return (
     <div className="p-6 space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold">Market Scanner</h1>
-        <p className="text-sm text-muted-foreground">
-          Scan NSE/BSE stocks for gaps, volume spikes, and breakouts
-        </p>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <div>
+          <h1 className="text-2xl font-bold">Custom Threshold Scanner</h1>
+          <p className="text-sm text-muted-foreground">
+            Fine-tune raw Gap %, Volume multiplier, or Breakout lookback days across NIFTY 100 + your CSV list
+          </p>
+        </div>
+        <Link
+          href="/recommendations"
+          className={buttonVariants({ variant: "outline", size: "sm", className: "gap-1.5 text-xs" })}
+        >
+          <Radio className="h-3.5 w-3.5 text-emerald-500" />
+          Unified Live Signals
+        </Link>
       </div>
 
       {/* Config */}
@@ -300,10 +313,10 @@ export default function ScannerPage() {
                           <TableRow key={r.ticker}>
                             <TableCell className="font-sans font-medium">{r.ticker}</TableCell>
                             <TableCell>
-                              <Badge className={r.direction === "UP" ? "bg-green-100 text-green-700" : "bg-red-100 text-red-700"}>
-                                {r.direction === "UP" ? <TrendingUp className="h-3 w-3 mr-1" /> : <TrendingDown className="h-3 w-3 mr-1" />}
-                                GAP {r.direction}
-                              </Badge>
+                              <CanonicalSignalBadge
+                                direction={r.direction === "UP" ? "BUY" : "SELL"}
+                                size="xs"
+                              />
                             </TableCell>
                             <TableCell className="text-right font-sans">₹{r.prev_close}</TableCell>
                             <TableCell className="text-right font-sans">₹{r.open}</TableCell>
@@ -316,7 +329,23 @@ export default function ScannerPage() {
                                 {r.filled ? "Filled" : "Open"}
                               </Badge>
                             </TableCell>
-                            <TableCell>
+                            <TableCell className="text-right space-x-2">
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                className="h-6 px-2 text-xs"
+                                onClick={() => {
+                                  void openPaperTrade({
+                                    ticker: r.ticker,
+                                    source: "scanner",
+                                    strategy: "Gap Scanner",
+                                    signal: r.direction === "UP" ? "BUY" : "SELL",
+                                  });
+                                }}
+                              >
+                                <FlaskConical className="h-3 w-3 mr-1" /> Paper
+                              </Button>
                               <Link href={`/analysis?ticker=${r.ticker}`} className="text-xs text-primary hover:underline">
                                 Analyze
                               </Link>
@@ -360,9 +389,10 @@ export default function ScannerPage() {
                           <TableRow key={r.ticker}>
                             <TableCell className="font-sans font-medium">{r.ticker}</TableCell>
                             <TableCell>
-                              <Badge className={r.direction === "BULLISH" ? "bg-green-100 text-green-700" : "bg-red-100 text-red-700"}>
-                                {r.direction}
-                              </Badge>
+                              <CanonicalSignalBadge
+                                direction={r.direction === "BULLISH" ? "BUY" : "SELL"}
+                                size="xs"
+                              />
                             </TableCell>
                             <TableCell className="text-right font-sans">₹{r.price}</TableCell>
                             <TableCell className={`text-right font-sans ${r.change_pct >= 0 ? "text-green-600" : "text-red-600"}`}>
@@ -371,7 +401,23 @@ export default function ScannerPage() {
                             <TableCell className="text-right font-sans">{(r.volume / 100000).toFixed(1)}L</TableCell>
                             <TableCell className="text-right font-sans text-muted-foreground">{(r.avg_volume / 100000).toFixed(1)}L</TableCell>
                             <TableCell className="text-right font-sans font-semibold text-blue-600">{r.volume_ratio}x</TableCell>
-                            <TableCell>
+                            <TableCell className="text-right space-x-2">
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                className="h-6 px-2 text-xs"
+                                onClick={() => {
+                                  void openPaperTrade({
+                                    ticker: r.ticker,
+                                    source: "scanner",
+                                    strategy: "Volume Surge Scanner",
+                                    signal: r.direction === "BULLISH" ? "BUY" : "SELL",
+                                  });
+                                }}
+                              >
+                                <FlaskConical className="h-3 w-3 mr-1" /> Paper
+                              </Button>
                               <Link href={`/analysis?ticker=${r.ticker}`} className="text-xs text-primary hover:underline">
                                 Analyze
                               </Link>
@@ -422,7 +468,23 @@ export default function ScannerPage() {
                                 {r.volume_confirmed ? "Yes" : "Weak"}
                               </Badge>
                             </TableCell>
-                            <TableCell>
+                            <TableCell className="text-right space-x-2">
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                className="h-6 px-2 text-xs"
+                                onClick={() => {
+                                  void openPaperTrade({
+                                    ticker: r.ticker,
+                                    source: "scanner",
+                                    strategy: "Breakout Scanner",
+                                    signal: r.volume_confirmed ? "STRONG BUY" : "BUY",
+                                  });
+                                }}
+                              >
+                                <FlaskConical className="h-3 w-3 mr-1" /> Paper
+                              </Button>
                               <Link href={`/analysis?ticker=${r.ticker}`} className="text-xs text-primary hover:underline">
                                 Analyze
                               </Link>

@@ -213,3 +213,77 @@ def test_news_rss_cleaning_and_noise_filtering():
     assert "&amp;" not in articles[0]["title"]
     assert "<b>" not in articles[0]["title"]
     assert "<p>" not in articles[0]["summary"]
+
+
+def test_merged_nifty100_plus_csv_universe_and_canonical_signals(monkeypatch):
+    import backend.app  # noqa: F401
+    from tests._support import csrf_headers, fresh_test_client, login
+
+    with tempfile.TemporaryDirectory() as tmp:
+        monkeypatch.setenv("AQUAPRO_HOME", tmp)
+        monkeypatch.setenv("TRADINGAGENTS_HOME", tmp)
+        monkeypatch.delenv("TRADINGAGENTS_AUTH_PASSWORD", raising=False)
+        monkeypatch.delenv("TRADINGAGENTS_LOCAL_AUTH_SECRET", raising=False)
+        monkeypatch.setenv("TRADINGAGENTS_ENV", "local")
+        monkeypatch.setenv("TRADINGAGENTS_AUTH_MODE", "local")
+        monkeypatch.setenv("TRADINGAGENTS_AUTH_SECRET", "test-auth-secret-not-for-production")
+        monkeypatch.setenv("TRADINGAGENTS_AUTH_USERNAME", "test-user")
+
+        from backend.db import ensure_db
+        from backend.market_cache import clear_cache
+
+        clear_cache()
+        ensure_db()
+
+        df = _sample_ohlcv(240)
+
+        with fresh_test_client() as client:
+            login(client)
+            headers = csrf_headers(client)
+
+            # Upload a custom CSV containing one Nifty 100 overlap (RELIANCE) and one outside ticker (DIXON)
+            c_res = client.post(
+                "/api/scanner/universes/custom",
+                json={"name": "My Swing CSV", "csv_text": "Symbol\nRELIANCE\nDIXON\n"},
+                headers=headers,
+            )
+            assert c_res.status_code == 200
+
+            u_res = client.get("/api/scanner/universes/list", headers=headers)
+            assert u_res.status_code == 200
+            u_body = u_res.json()
+            assert u_body["items"][0]["slug"] == "nifty100_plus_csv"
+            combined_meta = u_body["nifty100_plus_csv"]
+            assert combined_meta["is_combined"] is True
+            assert combined_meta["csv_total_symbols"] == 2
+            assert combined_meta["csv_unique_added"] == 1
+            assert combined_meta["count"] == combined_meta["nifty100_count"] + 1
+
+            with (
+                patch(
+                    "backend.recommender.UNIVERSES",
+                    {"nifty50": ["RELIANCE"], "nifty100": ["RELIANCE", "TCS"], "bse250": ["RELIANCE", "TCS"]},
+                ),
+                patch("backend.recommender.get_history", return_value=df),
+            ):
+                rec_res = client.get("/api/recommend/?universe=nifty100_plus_csv&min_signals=1", headers=headers)
+                assert rec_res.status_code == 200
+                rec = rec_res.json()
+                assert rec["universe"] == "nifty100_plus_csv"
+                assert rec["total_analyzed"] == 3  # RELIANCE, TCS + DIXON
+                assert rec["universe_breakdown"] == {
+                    "total_symbols": 3,
+                    "nifty100_symbols": 2,
+                    "custom_csv_symbols": 2,
+                    "custom_lists_count": 1,
+                }
+                csv_stocks = {row["ticker"]: row for row in rec["csv_stocks"]}
+                assert set(csv_stocks.keys()) == {"RELIANCE", "DIXON"}
+                assert csv_stocks["RELIANCE"]["in_nifty100"] is True
+                assert csv_stocks["RELIANCE"]["in_custom_csv"] is True
+                assert csv_stocks["DIXON"]["in_nifty100"] is False
+                assert csv_stocks["DIXON"]["in_custom_csv"] is True
+                assert csv_stocks["DIXON"]["csv_lists"] == ["My Swing CSV"]
+                assert isinstance(csv_stocks["DIXON"]["strategy_tags"], list)
+                assert isinstance(csv_stocks["DIXON"]["plain_summary"], str)
+

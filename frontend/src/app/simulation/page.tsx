@@ -22,8 +22,14 @@ import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { HelpSection } from "@/components/HelpSection";
-import { UniversePicker } from "@/components/UniversePicker";
+import { GlobalUniverseBar } from "@/components/GlobalUniverseBar";
 import { TickerSearch } from "@/components/TickerSearch";
+import { useRecommendationWorkflowStore } from "@/lib/store";
+import {
+  CanonicalSignalBadge,
+  StrategyTagPills,
+  inferStrategyTags,
+} from "@/components/signals/UnifiedSignalView";
 import { ForwardTestingPanel } from "@/components/simulation/ForwardTestingPanel";
 import {
   StrategyPerformancePanel,
@@ -42,8 +48,6 @@ import {
   FlaskConical,
   Loader2,
   RefreshCw,
-  TrendingUp,
-  TrendingDown,
   Trash2,
   X,
   Play,
@@ -341,13 +345,6 @@ const simulationHelp = [
   },
 ];
 
-const signalColors: Record<string, string> = {
-  "STRONG BUY": "bg-green-100 text-green-800 border-green-300 dark:bg-green-950/40 dark:text-green-300 dark:border-green-800",
-  BUY: statusColors.bullish,
-  SELL: statusColors.bearish,
-  "STRONG SELL": "bg-red-100 text-red-800 border-red-300 dark:bg-red-950/40 dark:text-red-300 dark:border-red-800",
-};
-
 const sourceConfig: Record<string, { label: string; icon: LucideIcon; color: string }> = {
   recommendation: { label: "Recommendations", icon: Sparkles, color: statusColors.caution },
   scanner: { label: "Scanner", icon: Radar, color: statusColors.orange },
@@ -471,24 +468,29 @@ function SortableHead<K extends string>({
 
 function PaperTradeRow({
   t,
+  showAllHorizons,
   onClose,
   onDelete,
   onInspectChart,
 }: {
   t: PaperTrade;
+  showAllHorizons: boolean;
   onClose: (id: number) => void;
   onDelete: (id: number) => void;
   onInspectChart: (trade: PaperTrade) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const src = sourceConfig[t.source] || sourceConfig.manual;
-  const SrcIcon = src.icon;
   const tf = (t.timeframe || "1d").toUpperCase();
-  const hasDetails = (t.triggered_signals && Array.isArray(t.triggered_signals) && t.triggered_signals.length > 0) || t.notes || t.strategy || t.stop_loss != null;
+  const sigList = Array.isArray(t.triggered_signals) ? t.triggered_signals : [];
+  const tags = inferStrategyTags(sigList);
+  const effectiveSignal = t.signal || (t.direction === "SHORT" ? "SELL" : "BUY");
+  const hasDetails = sigList.length > 0 || t.notes || t.strategy || t.stop_loss != null;
+  const colCount = showAllHorizons ? 14 : 11;
 
   return (
     <>
-      <TableRow>
+      <TableRow className="hover:bg-muted/30">
         <TableCell>
           {hasDetails && (
             <button
@@ -498,45 +500,49 @@ function PaperTradeRow({
               aria-expanded={expanded}
               className="text-muted-foreground hover:text-foreground"
             >
-              {expanded ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+              {expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
             </button>
           )}
         </TableCell>
-        <TableCell className="text-xs whitespace-nowrap">{t.entry_date}</TableCell>
-        <TableCell className="font-medium">{t.ticker}</TableCell>
+        <TableCell className="text-xs whitespace-nowrap text-muted-foreground">{t.entry_date}</TableCell>
         <TableCell>
-          <Badge variant="outline" className="text-[10px] font-mono uppercase px-1.5 py-0">
-            {tf}
+          <div className="flex items-center gap-1.5">
+            <span className="font-semibold text-sm">{t.ticker}</span>
+            <Badge variant="outline" className="text-[10px] font-mono uppercase px-1.5 py-0">
+              {tf}
+            </Badge>
+          </div>
+        </TableCell>
+        <TableCell>
+          <CanonicalSignalBadge direction={effectiveSignal} size="xs" />
+        </TableCell>
+        <TableCell>
+          {tags.length > 0 ? (
+            <StrategyTagPills tags={tags} max={3} />
+          ) : (
+            <span className="text-xs text-muted-foreground">{src.label}</span>
+          )}
+        </TableCell>
+        <TableCell className="text-right text-sm font-mono tabular-nums">₹{t.entry_price}</TableCell>
+        {showAllHorizons && (
+          <>
+            <TableCell className="text-right text-sm tabular-nums"><PnLCell value={t.pnl_1d_pct} /></TableCell>
+            <TableCell className="text-right text-sm tabular-nums"><PnLCell value={t.pnl_3d_pct} /></TableCell>
+          </>
+        )}
+        <TableCell className="text-right text-sm tabular-nums"><PnLCell value={t.pnl_5d_pct} /></TableCell>
+        {showAllHorizons && (
+          <TableCell className="text-right text-sm tabular-nums"><PnLCell value={t.pnl_10d_pct} /></TableCell>
+        )}
+        <TableCell className="text-right text-sm tabular-nums"><PnLCell value={t.pnl_15d_pct} /></TableCell>
+        <TableCell className="text-right text-sm tabular-nums"><PnLCell value={t.pnl_30d_pct} /></TableCell>
+        <TableCell>
+          <Badge variant="outline" className="text-[10px] uppercase">
+            {t.status === "manually_closed" ? "closed" : t.status}
           </Badge>
         </TableCell>
         <TableCell>
-          <Badge variant="outline" className={`text-xs ${src.color}`}>
-            <SrcIcon className="h-2.5 w-2.5 mr-1" />
-            {src.label}
-          </Badge>
-        </TableCell>
-        <TableCell>
-          {t.signal && <Badge variant="outline" className={signalColors[t.signal] || ""}>{t.signal}</Badge>}
-        </TableCell>
-        <TableCell>
-          <span className={t.direction === "LONG" ? "text-green-600" : "text-red-600"}>
-            {t.direction === "LONG" ? <TrendingUp className="h-3 w-3 inline" /> : <TrendingDown className="h-3 w-3 inline" />}
-          </span>
-        </TableCell>
-        <TableCell className="text-right text-sm font-mono">₹{t.entry_price}</TableCell>
-        <TableCell className="text-right text-sm"><PnLCell value={t.pnl_1d_pct} /></TableCell>
-        <TableCell className="text-right text-sm"><PnLCell value={t.pnl_3d_pct} /></TableCell>
-        <TableCell className="text-right text-sm"><PnLCell value={t.pnl_5d_pct} /></TableCell>
-        <TableCell className="text-right text-sm"><PnLCell value={t.pnl_10d_pct} /></TableCell>
-        <TableCell className="text-right text-sm"><PnLCell value={t.pnl_15d_pct} /></TableCell>
-        <TableCell className="text-right text-sm"><PnLCell value={t.pnl_30d_pct} /></TableCell>
-        <TableCell>
-          <Badge variant="outline" className="text-xs">
-            {t.status}
-          </Badge>
-        </TableCell>
-        <TableCell>
-          <div className="flex gap-1">
+          <div className="flex gap-1 justify-end">
             <Button
               size="sm"
               variant="ghost"
@@ -544,24 +550,23 @@ function PaperTradeRow({
               onClick={() => onInspectChart(t)}
               title="View 2H / 4H / 1D bars"
             >
-              <CandlestickChart className="h-3 w-3" />
+              <CandlestickChart className="h-3.5 w-3.5" />
             </Button>
             {t.status === "active" && (
-              <Button size="sm" variant="ghost" className="h-6 w-6 p-0" onClick={() => onClose(t.id)} title="Close">
-                <X className="h-3 w-3" />
+              <Button size="sm" variant="ghost" className="h-6 w-6 p-0" onClick={() => onClose(t.id)} title="Close trade">
+                <X className="h-3.5 w-3.5" />
               </Button>
             )}
             <Button size="sm" variant="ghost" className="h-6 w-6 p-0 text-red-600" onClick={() => onDelete(t.id)} title="Delete">
-              <Trash2 className="h-3 w-3" />
+              <Trash2 className="h-3.5 w-3.5" />
             </Button>
           </div>
         </TableCell>
       </TableRow>
 
-      {/* Expandable detail row */}
       {expanded && hasDetails && (
         <TableRow className="bg-muted/30">
-          <TableCell colSpan={16} className="py-3">
+          <TableCell colSpan={colCount} className="py-3">
             <div className="space-y-2 text-sm pl-6">
               {(t.strategy || t.stop_loss != null) && (
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -692,12 +697,21 @@ function SimulationPageInner() {
     };
   } | null>(null);
 
-  // Shared 4-strategy backtest results so ForwardTestingPanel shows Backtest vs Forward scorecard
-  const [strategyUniverse, setStrategyUniverse] = useState("nifty50");
+  // Shared global stock universe (NIFTY 100 + My CSV by default)
+  const workflow = useRecommendationWorkflowStore();
+  const activeUniverse = workflow.universe || "nifty100_plus_csv";
+  const setActiveUniverse = workflow.setUniverse;
+  const strategyUniverse = activeUniverse;
+  const bt_universe = activeUniverse;
   const [strategyResults, setStrategyResults] = useState<PerformanceAllResponse | null>(null);
 
+  // Progressive disclosure toggles to keep default Simulation view uncluttered
+  const [showAiAdvisor, setShowAiAdvisor] = useState(false);
+  const [showAllPaperHorizons, setShowAllPaperHorizons] = useState(false);
+  const [showCustomBtDates, setShowCustomBtDates] = useState(false);
+  const [showAdvancedBtTables, setShowAdvancedBtTables] = useState(false);
+
   // Historical backtest state (defaults to 1-year window)
-  const [bt_universe, setBtUniverse] = useState("nifty50");
   const [bt_timeframe, setBtTimeframe] = useState<"1d" | "2h" | "4h">("1d");
   const [bt_start, setBtStart] = useState(() => isoDaysAgo(365));
   const [bt_end, setBtEnd] = useState(() => isoToday());
@@ -1036,206 +1050,173 @@ function SimulationPageInner() {
   const fwdTotalPnl = (fwdOverall?.realized_pnl_inr ?? 0) + (fwdOverall?.unrealized_pnl_inr ?? 0);
   const bestHz = decisionSummary?.best_horizon;
   const p5 = stats?.horizon_5d ?? decisionSummary?.paper?.horizon_5d;
+  const p15 = stats?.horizon_15d;
+  const p30 = stats?.horizon_30d;
 
   return (
-    <div className="p-4 sm:p-6 space-y-5 max-w-[1440px] mx-auto">
-      {/* === MISSION CONTROL HEADER === */}
-      <div className="rounded-xl border border-border/80 bg-gradient-to-r from-card via-card to-emerald-500/[0.04] p-4 space-y-4 shadow-sm">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
-              <span className="text-[11px] font-mono uppercase tracking-widest text-emerald-500 font-semibold">
-                Simulation &amp; Execution Command Deck
-              </span>
-              <Badge variant="outline" className="text-[10px] font-mono">
-                ₹0 CORE · AI ON-DEMAND
-              </Badge>
-            </div>
+    <div className="p-3 sm:p-5 space-y-4 max-w-[1440px] mx-auto">
+      {/* Clean Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <div>
+          <div className="flex items-center gap-2 flex-wrap">
             <h1 className="text-xl sm:text-2xl font-bold tracking-tight flex items-center gap-2">
               <FlaskConical className="h-5 w-5 text-primary" />
-              Trade Decision Control Panel
+              Simulation &amp; Backtest
             </h1>
-            <p className="text-xs sm:text-sm text-muted-foreground">
-              Compare 1Y historical edge (+1d..+30d), live Forward Auto-Paper P&amp;L, and Paper Trades — then launch high-probability setups directly.
-            </p>
+            <Badge variant="outline" className="text-[11px] border-emerald-500/40 text-emerald-600 dark:text-emerald-400">
+              ₹0 Core Simulation · Paper Only
+            </Badge>
           </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              className="h-8 text-xs gap-1.5"
-              onClick={handleRefresh}
-              disabled={refreshing}
-            >
-              {refreshing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
-              Refresh Paper
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              className="h-8 text-xs gap-1.5"
-              onClick={() => {
-                setManualTab("backtest");
-                if (!bt_running) void handleRunBacktest();
-              }}
-              disabled={bt_running}
-            >
-              {bt_running ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
-              Launch 1Y Backtest
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant={tab === "forward" ? "default" : "outline"}
-              className="h-8 text-xs gap-1.5"
-              onClick={() => setManualTab("forward")}
-            >
-              <ShieldCheck className="h-3.5 w-3.5" />
-              Auto-Paper {decisionSummary?.forward?.enabled ? "ON" : "OFF"}
-            </Button>
-          </div>
+          <p className="text-xs sm:text-sm text-muted-foreground mt-0.5">
+            Test signals safely before risking capital: track virtual Paper Trades, run hands-free Live Auto-Paper, or replay 1 year of historical bars on NIFTY 100 + your CSV list.
+          </p>
         </div>
 
-        {/* 4 Institutional KPI Telemetry Tiles */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          <button
-            type="button"
-            onClick={() => setManualTab("paper")}
-            className={`text-left rounded-lg border p-3 transition-colors hover:border-primary/40 ${
-              tab === "paper" ? "border-primary/40 bg-primary/[0.04]" : "border-border/70 bg-background/60"
-            }`}
-          >
-            <div className="flex items-center justify-between text-[11px] font-mono uppercase text-muted-foreground">
-              <span>Paper Book</span>
-              <Activity className="h-3.5 w-3.5 text-primary" />
-            </div>
-            <div className="mt-1 flex items-baseline justify-between gap-2">
-              <span className="text-xl font-bold tabular-nums">
-                {stats?.active ?? 0} <span className="text-xs font-normal text-muted-foreground">/ {stats?.total_trades ?? trades.length}</span>
-              </span>
-              <span className={`text-xs font-mono font-semibold tabular-nums ${(p5?.win_rate ?? 0) >= 55 ? "text-emerald-500" : ""}`}>
-                {p5?.count ? `${p5.win_rate}% @5d` : "No 5d yet"}
-              </span>
-            </div>
-            <p className="text-[11px] text-muted-foreground mt-0.5 font-mono tabular-nums">
-              5d avg: {p5?.count ? `${p5.avg_return >= 0 ? "+" : ""}${p5.avg_return}% (${p5.count} closed)` : "open trades to track"}
-            </p>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setManualTab("backtest")}
-            className={`text-left rounded-lg border p-3 transition-colors hover:border-primary/40 ${
-              tab === "backtest" ? "border-primary/40 bg-primary/[0.04]" : "border-border/70 bg-background/60"
-            }`}
-          >
-            <div className="flex items-center justify-between text-[11px] font-mono uppercase text-muted-foreground">
-              <span>1Y Signal Edge</span>
-              <BarChart3 className="h-3.5 w-3.5 text-emerald-500" />
-            </div>
-            <div className="mt-1 flex items-baseline justify-between gap-2">
-              <span className={`text-xl font-bold tabular-nums ${(bestHz?.win_rate ?? 0) >= 55 ? "text-emerald-500" : ""}`}>
-                {bestHz ? `${bestHz.win_rate}%` : "—"}
-              </span>
-              <span className="text-xs font-mono text-muted-foreground">
-                {bestHz ? `Best: +${bestHz.horizon}` : "No run yet"}
-              </span>
-            </div>
-            <p className="text-[11px] text-muted-foreground mt-0.5 font-mono tabular-nums">
-              {bestHz
-                ? `avg ${bestHz.avg_return >= 0 ? "+" : ""}${bestHz.avg_return}% · ${decisionSummary?.backtest?.total_signals ?? 0} signals`
-                : "Click Launch 1Y Backtest"}
-            </p>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setManualTab("forward")}
-            className={`text-left rounded-lg border p-3 transition-colors hover:border-primary/40 ${
-              tab === "forward" ? "border-primary/40 bg-primary/[0.04]" : "border-border/70 bg-background/60"
-            }`}
-          >
-            <div className="flex items-center justify-between text-[11px] font-mono uppercase text-muted-foreground">
-              <span>Forward Net P&amp;L</span>
-              <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
-            </div>
-            <div className="mt-1 flex items-baseline justify-between gap-2">
-              <span className={`text-xl font-bold tabular-nums ${fwdTotalPnl >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
-                {fwdTotalPnl >= 0 ? "+" : ""}₹{Math.round(fwdTotalPnl).toLocaleString("en-IN")}
-              </span>
-              <span className="text-xs font-mono text-muted-foreground">
-                {fwdOverall?.closed_trades ? `${fwdOverall.win_rate}% win` : `${fwdOverall?.open_trades ?? 0} open`}
-              </span>
-            </div>
-            <p className="text-[11px] text-muted-foreground mt-0.5 font-mono tabular-nums truncate">
-              {decisionSummary?.forward?.best_strategy
-                ? `Top: ${decisionSummary.forward.best_strategy.label} (PF ${decisionSummary.forward.best_strategy.profit_factor})`
-                : `DD ${fwdOverall?.max_drawdown_pct ?? 0}% · Auto-loop ${decisionSummary?.forward?.enabled ? "ON" : "OFF"}`}
-            </p>
-          </button>
-
-          <div className="rounded-lg border border-border/70 bg-background/60 p-3">
-            <div className="flex items-center justify-between text-[11px] font-mono uppercase text-muted-foreground">
-              <span>Launch Posture</span>
-              <Rocket className="h-3.5 w-3.5 text-primary" />
-            </div>
-            <div className="mt-1 flex items-center justify-between gap-2">
-              <span
-                className={`text-xl font-bold font-mono ${
-                  decisionSummary?.launch_status === "GO"
-                    ? "text-emerald-500"
-                    : decisionSummary?.launch_status === "SELECTIVE"
-                    ? "text-amber-500"
-                    : "text-muted-foreground"
-                }`}
-              >
-                {decisionSummary?.launch_status ?? "READY"}
-              </span>
-              {decisionSummary?.best_signals?.[0] && (
-                <Badge variant="outline" className="text-[10px] border-emerald-500/40 text-emerald-500">
-                  {decisionSummary.best_signals[0]}
-                </Badge>
-              )}
-            </div>
-            <p className="text-[11px] text-muted-foreground mt-0.5 truncate">
-              {decisionSummary?.avoid_signals?.length
-                ? `Avoid: ${decisionSummary.avoid_signals.slice(0, 2).join(", ")}`
-                : bestHz
-                ? `Target +${bestHz.horizon} hold window`
-                : "Run backtest or AI brief below"}
-            </p>
-          </div>
-        </div>
+        <Button
+          type="button"
+          size="sm"
+          variant={showAiAdvisor ? "secondary" : "outline"}
+          className="h-8 text-xs gap-1.5 self-start sm:self-auto"
+          onClick={() => setShowAiAdvisor((v) => !v)}
+        >
+          <Brain className="h-3.5 w-3.5 text-primary" />
+          {showAiAdvisor ? "Hide AI Quant Advisor" : "AI Quant Advisor"}
+        </Button>
       </div>
 
-      {/* === AI TRADE SELECTOR & LAUNCH DESK === */}
-      <SimulationAdvisorDeck
-        summary={decisionSummary}
-        universe={bt_universe}
-        activeBacktestRunId={bt_result?.run_id ?? decisionSummary?.backtest?.run_id ?? null}
-        onPaperTradeOpened={() => {
-          void loadPaperData();
-          void loadDecisionSummary();
+      {/* Unified Active List Bar (synced globally across Live Signals, Strategies & Simulation) */}
+      <GlobalUniverseBar
+        universe={activeUniverse}
+        onUniverseChange={(slug) => {
+          setActiveUniverse(slug);
+          void loadDecisionSummary(slug);
         }}
+        onRefresh={handleRefresh}
+        loading={refreshing}
       />
+
+      {/* 4 Plain-English Mode Selector Tiles */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <button
+          type="button"
+          onClick={() => setManualTab("paper")}
+          className={`text-left rounded-xl border p-3.5 transition-colors ${
+            tab === "paper" ? "border-primary bg-primary/[0.05] shadow-xs" : "border-border bg-card hover:border-primary/40"
+          }`}
+        >
+          <div className="flex items-center justify-between text-xs font-semibold text-foreground">
+            <span>1. My Paper Trades</span>
+            <Activity className="h-4 w-4 text-primary" />
+          </div>
+          <div className="mt-1 flex items-baseline justify-between gap-2">
+            <span className="text-xl font-bold tabular-nums">
+              {stats?.active ?? 0}{" "}
+              <span className="text-xs font-normal text-muted-foreground">open</span>
+            </span>
+            <span className={`text-xs font-semibold tabular-nums ${(p5?.win_rate ?? 0) >= 55 ? "text-emerald-500" : "text-muted-foreground"}`}>
+              {p5?.count ? `${p5.win_rate}% 5d win` : `${trades.length} total`}
+            </span>
+          </div>
+          <p className="text-[11px] text-muted-foreground mt-0.5">
+            Virtual trades you opened manually or from Live Signals
+          </p>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setManualTab("forward")}
+          className={`text-left rounded-xl border p-3.5 transition-colors ${
+            tab === "forward" ? "border-primary bg-primary/[0.05] shadow-xs" : "border-border bg-card hover:border-primary/40"
+          }`}
+        >
+          <div className="flex items-center justify-between text-xs font-semibold text-foreground">
+            <span>2. Live Auto-Paper</span>
+            <ShieldCheck className="h-4 w-4 text-emerald-500" />
+          </div>
+          <div className="mt-1 flex items-baseline justify-between gap-2">
+            <span className={`text-xl font-bold tabular-nums ${fwdTotalPnl >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
+              {fwdTotalPnl >= 0 ? "+" : ""}₹{Math.round(fwdTotalPnl).toLocaleString("en-IN")}
+            </span>
+            <Badge variant="outline" className="text-[10px]">
+              {decisionSummary?.forward?.enabled ? "AUTO ON" : "PAUSED"}
+            </Badge>
+          </div>
+          <p className="text-[11px] text-muted-foreground mt-0.5">
+            Hands-free live paper trades with SL &amp; Target exits
+          </p>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setManualTab("backtest")}
+          className={`text-left rounded-xl border p-3.5 transition-colors ${
+            tab === "backtest" ? "border-primary bg-primary/[0.05] shadow-xs" : "border-border bg-card hover:border-primary/40"
+          }`}
+        >
+          <div className="flex items-center justify-between text-xs font-semibold text-foreground">
+            <span>3. Historical Backtest</span>
+            <BarChart3 className="h-4 w-4 text-emerald-500" />
+          </div>
+          <div className="mt-1 flex items-baseline justify-between gap-2">
+            <span className={`text-xl font-bold tabular-nums ${(bestHz?.win_rate ?? 0) >= 55 ? "text-emerald-500" : ""}`}>
+              {bestHz ? `${bestHz.win_rate}%` : "Run Test"}
+            </span>
+            <span className="text-xs text-muted-foreground">
+              {bestHz ? `Best @ +${bestHz.horizon}` : "3M / 6M / 1Y"}
+            </span>
+          </div>
+          <p className="text-[11px] text-muted-foreground mt-0.5">
+            Replay unified signals on past 1D, 4H, or 2H candles
+          </p>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setManualTab("strategies")}
+          className={`text-left rounded-xl border p-3.5 transition-colors ${
+            tab === "strategies" ? "border-primary bg-primary/[0.05] shadow-xs" : "border-border bg-card hover:border-primary/40"
+          }`}
+        >
+          <div className="flex items-center justify-between text-xs font-semibold text-foreground">
+            <span>4. Strategy Win-Rates</span>
+            <Target className="h-4 w-4 text-violet-500" />
+          </div>
+          <div className="mt-1 flex items-baseline justify-between gap-2">
+            <span className="text-xl font-bold">4 Rules</span>
+            <span className="text-xs text-muted-foreground">30–90d</span>
+          </div>
+          <p className="text-[11px] text-muted-foreground mt-0.5">
+            Compare Breakout vs Volume vs Gap vs Support Bounce
+          </p>
+        </button>
+      </div>
+
+      {/* Optional AI Trade Advisor Drawer */}
+      {showAiAdvisor && (
+        <SimulationAdvisorDeck
+          summary={decisionSummary}
+          universe={bt_universe}
+          activeBacktestRunId={bt_result?.run_id ?? decisionSummary?.backtest?.run_id ?? null}
+          onPaperTradeOpened={() => {
+            void loadPaperData();
+            void loadDecisionSummary();
+          }}
+        />
+      )}
 
       <Tabs value={tab} onValueChange={(v) => setManualTab(normalizeSimTab(v))}>
         <TabsList className="flex-wrap h-auto p-1 bg-muted/60">
           <TabsTrigger value="paper" className="text-xs font-medium">
-            Paper Trades ({trades.length})
-          </TabsTrigger>
-          <TabsTrigger value="backtest" className="text-xs font-medium">
-            1Y Historical Backtest (+15d/+30d)
+            1. My Paper Trades ({trades.length})
           </TabsTrigger>
           <TabsTrigger value="forward" className="text-xs font-medium">
-            Live Auto-Paper {decisionSummary?.forward?.enabled ? "· ON" : ""}
+            2. Live Auto-Paper {decisionSummary?.forward?.enabled ? "· ON" : ""}
+          </TabsTrigger>
+          <TabsTrigger value="backtest" className="text-xs font-medium">
+            3. Historical Backtest
           </TabsTrigger>
           <TabsTrigger value="strategies" className="text-xs font-medium">
-            4-Strategy Win Rates
+            4. Strategy Win-Rates
           </TabsTrigger>
         </TabsList>
 
@@ -1359,43 +1340,39 @@ function SimulationPageInner() {
             </CardContent>
           </Card>
 
-          {/* Horizon Stats */}
+          {/* Clean 4-Card Summary (with optional toggle for all 6 horizons) */}
           {stats && (
-            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
-              <Card>
-                <CardContent className="p-3 text-center">
-                  <p className="text-xs text-muted-foreground">Total Trades</p>
-                  <p className="text-2xl font-bold tabular-nums">{stats.total_trades}</p>
-                  <p className="text-xs text-muted-foreground">{stats.active} active</p>
-                </CardContent>
-              </Card>
-              {(["1d", "3d", "5d", "10d", "15d", "30d"] as const).map((h) => {
-                const s = stats[`horizon_${h}` as const] ?? { count: 0, win_rate: 0, avg_return: 0, best: 0, worst: 0 };
-                const isFocus = h === "15d" || h === "30d";
-                return (
-                  <Card
-                    key={h}
-                    className={
-                      s.count > 0 && s.win_rate >= 55
-                        ? "border-emerald-500/40"
-                        : isFocus
-                        ? "border-primary/30"
-                        : ""
-                    }
-                  >
-                    <CardContent className="p-3 text-center">
-                      <p className="text-xs text-muted-foreground uppercase">{h} horizon</p>
-                      <p className={`text-lg font-bold tabular-nums ${s.count > 0 && s.win_rate >= 55 ? "text-emerald-500" : ""}`}>
-                        {s.count > 0 ? `${s.win_rate}% win` : "—"}
+            <div className="space-y-2.5">
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                <Card className="py-0">
+                  <CardContent className="p-3.5">
+                    <p className="text-xs text-muted-foreground">Virtual Trades</p>
+                    <p className="text-2xl font-bold tabular-nums mt-0.5">{stats.total_trades}</p>
+                    <p className="text-xs text-muted-foreground">{stats.active} active · {stats.expired} completed</p>
+                  </CardContent>
+                </Card>
+                {(
+                  [
+                    ["5-Day Outcome", p5],
+                    ["15-Day Outcome", p15],
+                    ["30-Day Outcome", p30],
+                  ] as const
+                ).map(([lbl, h]) => (
+                  <Card key={lbl} className={`py-0 ${(h?.count ?? 0) > 0 && (h?.win_rate ?? 0) >= 55 ? "border-emerald-500/40" : ""}`}>
+                    <CardContent className="p-3.5">
+                      <p className="text-xs text-muted-foreground">{lbl}</p>
+                      <p className={`text-xl font-bold tabular-nums mt-0.5 ${(h?.count ?? 0) > 0 && (h?.win_rate ?? 0) >= 55 ? "text-emerald-500" : ""}`}>
+                        {(h?.count ?? 0) > 0 ? `${h!.win_rate}% win` : "Pending"}
                       </p>
-                      <p className={`text-xs font-mono tabular-nums ${s.count === 0 ? "text-muted-foreground" : s.avg_return >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
-                        {s.count > 0 ? `avg ${s.avg_return >= 0 ? "+" : ""}${s.avg_return}%` : "pending"}
+                      <p className="text-xs text-muted-foreground tabular-nums">
+                        {(h?.count ?? 0) > 0
+                          ? `Avg ${h!.avg_return >= 0 ? "+" : ""}${h!.avg_return}% (${h!.count} trades)`
+                          : "Awaiting elapsed days"}
                       </p>
-                      <p className="text-[10px] text-muted-foreground">{s.count} matured</p>
                     </CardContent>
                   </Card>
-                );
-              })}
+                ))}
+              </div>
             </div>
           )}
 
@@ -1495,18 +1472,29 @@ function SimulationPageInner() {
               <Card>
                 <CardHeader className="pb-2">
                   <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <CardTitle className="text-sm">All Paper Trades ({trades.length})</CardTitle>
-                    {paperSort && (
+                    <CardTitle className="text-sm">Paper Trades ({trades.length})</CardTitle>
+                    <div className="flex items-center gap-1.5">
+                      {paperSort && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 text-xs font-mono text-muted-foreground"
+                          onClick={() => setPaperSort(null)}
+                        >
+                          Clear Sort
+                        </Button>
+                      )}
                       <Button
                         type="button"
                         size="sm"
-                        variant="ghost"
-                        className="h-7 text-xs font-mono text-muted-foreground"
-                        onClick={() => setPaperSort(null)}
+                        variant="outline"
+                        className="h-7 text-xs"
+                        onClick={() => setShowAllPaperHorizons((v) => !v)}
                       >
-                        Sorted: {paperSort.key} ({paperSort.dir === "asc" ? "↑" : "↓"}) · Clear
+                        {showAllPaperHorizons ? "Compact Columns (+5d/+15d/+30d)" : "Show All 6 Horizons (+1d..+30d)"}
                       </Button>
-                    )}
+                    </div>
                   </div>
                 </CardHeader>
                 <CardContent className="p-0">
@@ -1515,36 +1503,41 @@ function SimulationPageInner() {
                       <TableHeader className="sticky top-0 z-10 bg-card shadow-[inset_0_-1px_0_hsl(var(--border))]">
                         <TableRow>
                           <TableHead className="w-6"></TableHead>
-                          <SortableHead label="Entry Date" sortKey="entry_date" sort={paperSort} onSort={(k, d) => setPaperSort((p) => toggleSort(p, k, d))} defaultDir="desc" />
-                          <SortableHead label="Ticker" sortKey="ticker" sort={paperSort} onSort={(k, d) => setPaperSort((p) => toggleSort(p, k, d))} />
-                          <SortableHead label="TF" sortKey="timeframe" sort={paperSort} onSort={(k, d) => setPaperSort((p) => toggleSort(p, k, d))} />
-                          <SortableHead label="Source" sortKey="source" sort={paperSort} onSort={(k, d) => setPaperSort((p) => toggleSort(p, k, d))} />
+                          <SortableHead label="Date" sortKey="entry_date" sort={paperSort} onSort={(k, d) => setPaperSort((p) => toggleSort(p, k, d))} defaultDir="desc" />
+                          <SortableHead label="Stock & TF" sortKey="ticker" sort={paperSort} onSort={(k, d) => setPaperSort((p) => toggleSort(p, k, d))} />
                           <SortableHead label="Signal" sortKey="signal" sort={paperSort} onSort={(k, d) => setPaperSort((p) => toggleSort(p, k, d))} defaultDir="desc" />
-                          <SortableHead label="Dir" sortKey="direction" sort={paperSort} onSort={(k, d) => setPaperSort((p) => toggleSort(p, k, d))} />
+                          <SortableHead label="Strategies Fired" sortKey="source" sort={paperSort} onSort={(k, d) => setPaperSort((p) => toggleSort(p, k, d))} />
                           <SortableHead label="Entry" sortKey="entry_price" sort={paperSort} onSort={(k, d) => setPaperSort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
-                          <SortableHead label="+1d" sortKey="pnl_1d_pct" sort={paperSort} onSort={(k, d) => setPaperSort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
-                          <SortableHead label="+3d" sortKey="pnl_3d_pct" sort={paperSort} onSort={(k, d) => setPaperSort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
+                          {showAllPaperHorizons && (
+                            <>
+                              <SortableHead label="+1d" sortKey="pnl_1d_pct" sort={paperSort} onSort={(k, d) => setPaperSort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
+                              <SortableHead label="+3d" sortKey="pnl_3d_pct" sort={paperSort} onSort={(k, d) => setPaperSort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
+                            </>
+                          )}
                           <SortableHead label="+5d" sortKey="pnl_5d_pct" sort={paperSort} onSort={(k, d) => setPaperSort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
-                          <SortableHead label="+10d" sortKey="pnl_10d_pct" sort={paperSort} onSort={(k, d) => setPaperSort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
+                          {showAllPaperHorizons && (
+                            <SortableHead label="+10d" sortKey="pnl_10d_pct" sort={paperSort} onSort={(k, d) => setPaperSort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
+                          )}
                           <SortableHead label="+15d" sortKey="pnl_15d_pct" sort={paperSort} onSort={(k, d) => setPaperSort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
                           <SortableHead label="+30d" sortKey="pnl_30d_pct" sort={paperSort} onSort={(k, d) => setPaperSort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
                           <SortableHead label="Status" sortKey="status" sort={paperSort} onSort={(k, d) => setPaperSort((p) => toggleSort(p, k, d))} />
-                          <TableHead></TableHead>
+                          <TableHead className="text-right">Actions</TableHead>
                         </TableRow>
                       </TableHeader>
                       <TableBody>
                         {loading ? (
-                          <TableRow><TableCell colSpan={16} className="text-center py-6 text-muted-foreground">Loading...</TableCell></TableRow>
+                          <TableRow><TableCell colSpan={showAllPaperHorizons ? 14 : 11} className="text-center py-6 text-muted-foreground">Loading...</TableCell></TableRow>
                         ) : sortedTrades.length === 0 ? (
                           <TableRow>
-                            <TableCell colSpan={16} className="text-center py-8 text-muted-foreground">
-                              No paper trades yet. Launch a 4H or 1D trade above or open one from Top Picks.
+                            <TableCell colSpan={showAllPaperHorizons ? 14 : 11} className="text-center py-8 text-muted-foreground">
+                              No paper trades yet. Launch a virtual trade above or click &quot;Paper&quot; on any stock in Live Signals.
                             </TableCell>
                           </TableRow>
                         ) : sortedTrades.map((t) => (
                           <PaperTradeRow
                             key={t.id}
                             t={t}
+                            showAllHorizons={showAllPaperHorizons}
                             onClose={handleClose}
                             onDelete={handleDelete}
                             onInspectChart={(tr) =>
@@ -1575,49 +1568,37 @@ function SimulationPageInner() {
         <TabsContent value="backtest" className="space-y-4">
           <Card>
             <CardContent className="p-4 space-y-3">
-              <div className="flex items-start justify-between flex-wrap gap-2">
+              <div className="flex items-center justify-between flex-wrap gap-3">
                 <div>
-                  <p className="text-sm font-medium mb-1">Run Historical Backtest</p>
+                  <p className="text-sm font-semibold">Historical Unified Signal Backtest</p>
                   <p className="text-xs text-muted-foreground">
-                    Replays the recommendation engine on past 2H / 4H / 1D candles and measures outcomes +1, +3, +5, +10, +15, and +30 trading days later, plus bar-by-bar SL / Target 1 / Target 2 hit rates. FREE (cached DhanHQ/yfinance data, ₹0 AI cost).
+                    Replays the unified signal engine on your active list ({activeUniverse === "nifty100_plus_csv" ? "NIFTY 100 + My CSV" : activeUniverse.toUpperCase()}) and grades +1d to +30d returns &amp; Target/Stop-Loss hits (₹0 AI cost).
                   </p>
                 </div>
-                <div className="flex items-center gap-1">
-                  {(["3M", "6M", "1Y", "YTD"] as const).map((preset) => (
-                    <Button
-                      key={preset}
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      className="h-7 px-2.5 text-xs"
-                      onClick={() => applyRangePreset(preset)}
-                      disabled={bt_running}
-                    >
-                      {preset}
-                    </Button>
-                  ))}
-                </div>
-              </div>
-              <div className="flex gap-3 items-end flex-wrap">
-                <div>
-                  <label className="text-xs text-muted-foreground mb-1 block">Universe</label>
-                  <UniversePicker
-                    variant="buttons"
-                    value={bt_universe}
-                    onChange={(slug) => setBtUniverse(slug)}
-                    disabled={bt_running}
-                  />
-                </div>
-                <div>
-                  <label className="text-xs text-muted-foreground mb-1 block">Timeframe</label>
-                  <div className="flex items-center gap-1">
-                    {(["2h", "4h", "1d"] as const).map((tf) => (
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="inline-flex items-center gap-1 rounded-lg border border-border bg-muted/40 p-0.5">
+                    {(["3M", "6M", "1Y", "YTD"] as const).map((preset) => (
+                      <Button
+                        key={preset}
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="h-7 px-2.5 text-xs"
+                        onClick={() => applyRangePreset(preset)}
+                        disabled={bt_running}
+                      >
+                        {preset}
+                      </Button>
+                    ))}
+                  </div>
+                  <div className="inline-flex items-center gap-1 rounded-lg border border-border bg-muted/40 p-0.5">
+                    {(["1d", "4h", "2h"] as const).map((tf) => (
                       <Button
                         key={tf}
                         type="button"
                         size="sm"
-                        variant={bt_timeframe === tf ? "default" : "outline"}
-                        className="h-9 px-2.5 text-xs font-mono uppercase"
+                        variant={bt_timeframe === tf ? "default" : "ghost"}
+                        className="h-7 px-2.5 text-xs font-mono uppercase"
                         onClick={() => handleTimeframeChange(tf)}
                         disabled={bt_running}
                       >
@@ -1625,64 +1606,78 @@ function SimulationPageInner() {
                       </Button>
                     ))}
                   </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-8 text-xs"
+                    onClick={() => setShowCustomBtDates((v) => !v)}
+                  >
+                    {showCustomBtDates ? "Hide Dates" : `${bt_start} → ${bt_end}`}
+                  </Button>
+                  <Button onClick={handleRunBacktest} disabled={bt_running} size="sm" className="h-8">
+                    {bt_running ? (
+                      <><Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" />Running...</>
+                    ) : (
+                      <><Play className="h-3.5 w-3.5 mr-1.5" />Run Backtest (₹0)</>
+                    )}
+                  </Button>
                 </div>
-                <div>
-                  <label className="text-xs text-muted-foreground mb-1 block">Start Date</label>
-                  <Input
-                    type="date"
-                    value={bt_start}
-                    onChange={(e) => setBtStart(e.target.value)}
-                    className="w-36 h-9 text-xs"
-                    disabled={bt_running}
-                  />
-                </div>
-                <div>
-                  <label className="text-xs text-muted-foreground mb-1 block">End Date</label>
-                  <Input
-                    type="date"
-                    value={bt_end}
-                    onChange={(e) => setBtEnd(e.target.value)}
-                    className="w-36 h-9 text-xs"
-                    disabled={bt_running}
-                  />
-                </div>
-                <div>
-                  <label className="text-xs text-muted-foreground mb-1 block">
-                    {bt_timeframe === "1d" ? "Cadence (days)" : "Cadence (bars)"}
-                  </label>
-                  <div className="flex items-center gap-1">
+              </div>
+
+              {showCustomBtDates && (
+                <div className="flex gap-3 items-end flex-wrap pt-2 border-t border-border">
+                  <div>
+                    <label className="text-xs text-muted-foreground mb-1 block">Start Date</label>
                     <Input
-                      type="number"
-                      min={1}
-                      max={90}
-                      value={bt_interval}
-                      onChange={(e) => setBtInterval(Math.max(1, Number(e.target.value) || 1))}
-                      className="w-16 h-9 text-xs"
+                      type="date"
+                      value={bt_start}
+                      onChange={(e) => setBtStart(e.target.value)}
+                      className="w-36 h-8 text-xs"
                       disabled={bt_running}
                     />
-                    {(bt_timeframe === "1d" ? [1, 5, 15, 30] : [1, 2, 3, 5]).map((iv) => (
-                      <Button
-                        key={iv}
-                        type="button"
-                        size="sm"
-                        variant={bt_interval === iv ? "default" : "outline"}
-                        className="h-9 px-2 text-xs"
-                        onClick={() => setBtInterval(iv)}
+                  </div>
+                  <div>
+                    <label className="text-xs text-muted-foreground mb-1 block">End Date</label>
+                    <Input
+                      type="date"
+                      value={bt_end}
+                      onChange={(e) => setBtEnd(e.target.value)}
+                      className="w-36 h-8 text-xs"
+                      disabled={bt_running}
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs text-muted-foreground mb-1 block">
+                      {bt_timeframe === "1d" ? "Sample Every N Days" : "Sample Every N Bars"}
+                    </label>
+                    <div className="flex items-center gap-1">
+                      <Input
+                        type="number"
+                        min={1}
+                        max={90}
+                        value={bt_interval}
+                        onChange={(e) => setBtInterval(Math.max(1, Number(e.target.value) || 1))}
+                        className="w-16 h-8 text-xs"
                         disabled={bt_running}
-                      >
-                        {iv}{bt_timeframe === "1d" ? "d" : "b"}
-                      </Button>
-                    ))}
+                      />
+                      {(bt_timeframe === "1d" ? [1, 5, 15, 30] : [1, 2, 3, 5]).map((iv) => (
+                        <Button
+                          key={iv}
+                          type="button"
+                          size="sm"
+                          variant={bt_interval === iv ? "default" : "outline"}
+                          className="h-8 px-2 text-xs"
+                          onClick={() => setBtInterval(iv)}
+                          disabled={bt_running}
+                        >
+                          {iv}{bt_timeframe === "1d" ? "d" : "b"}
+                        </Button>
+                      ))}
+                    </div>
                   </div>
                 </div>
-                <Button onClick={handleRunBacktest} disabled={bt_running} className="h-9">
-                  {bt_running ? (
-                    <><Loader2 className="h-3 w-3 animate-spin mr-1" />Running...</>
-                  ) : (
-                    <><Play className="h-3 w-3 mr-1" />Run Backtest</>
-                  )}
-                </Button>
-              </div>
+              )}
             </CardContent>
           </Card>
 
@@ -2047,7 +2042,7 @@ function SimulationPageInner() {
                             {signalEntries.map(([sig, s]) => (
                               <TableRow key={sig}>
                                 <TableCell>
-                                  <Badge variant="outline" className={signalColors[sig] || ""}>{sig}</Badge>
+                                  <CanonicalSignalBadge direction={sig} size="xs" />
                                 </TableCell>
                                 <TableCell className="text-right">{s.count}</TableCell>
                                 {(["5d", "10d", "15d", "30d"] as const).map((hk) => {
@@ -2075,8 +2070,29 @@ function SimulationPageInner() {
                   );
                 })()}
 
+                {/* Progressive Disclosure Toggle for Detailed Dates & Trade-by-Trade Rows */}
+                <div className="flex items-center justify-between rounded-xl border border-border bg-card px-4 py-2.5">
+                  <div>
+                    <p className="text-xs sm:text-sm font-semibold">
+                      Detailed Signal Dates, Trade-by-Trade Ledger &amp; CSV Export
+                    </p>
+                    <p className="text-[11px] text-muted-foreground">
+                      {allRows.length} individual historical signals across {availableDates.length} {isIntradayRun ? "bars" : "dates"}
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-7 text-xs"
+                    onClick={() => setShowAdvancedBtTables((v) => !v)}
+                  >
+                    {showAdvancedBtTables ? "Hide Detailed Tables" : "Inspect Individual Signals & Export CSV"}
+                  </Button>
+                </div>
+
                 {/* Per-date / per-bar breakdown */}
-                {bt_result.by_date && bt_result.by_date.length > 0 && (
+                {showAdvancedBtTables && bt_result.by_date && bt_result.by_date.length > 0 && (
                   <Card>
                     <CardHeader className="pb-2">
                       <div className="flex items-center justify-between flex-wrap gap-2">
@@ -2229,7 +2245,7 @@ function SimulationPageInner() {
                 )}
 
                 {/* Trade details */}
-                {bt_result.rows && (
+                {showAdvancedBtTables && bt_result.rows && (
                   <Card>
                     <CardHeader className="pb-2">
                       <div className="flex items-center justify-between flex-wrap gap-2">
@@ -2356,7 +2372,7 @@ function SimulationPageInner() {
                                   <TableCell className="text-xs font-mono whitespace-nowrap">{r.trade_date}</TableCell>
                                   <TableCell className="font-medium">{r.ticker}</TableCell>
                                   <TableCell>
-                                    <Badge variant="outline" className={signalColors[r.signal] || ""}>{r.signal}</Badge>
+                                    <CanonicalSignalBadge direction={r.signal} size="xs" />
                                   </TableCell>
                                   <TableCell className="text-right text-xs">{r.score}</TableCell>
                                   <TableCell className="text-right text-xs font-mono">₹{r.entry_price}</TableCell>
@@ -2548,13 +2564,13 @@ function SimulationPageInner() {
           <ForwardTestingPanel backtestResults={strategyResults} fallbackUniverse={strategyUniverse} />
         </TabsContent>
 
-        {/* === 4-STRATEGY WIN RATES === */}
+          {/* === 4-STRATEGY WIN RATES === */}
         <TabsContent value="strategies" className="space-y-4">
           <StrategyPerformancePanel
             results={strategyResults}
             onResults={setStrategyResults}
             universe={strategyUniverse}
-            onUniverseChange={setStrategyUniverse}
+            onUniverseChange={setActiveUniverse}
           />
         </TabsContent>
       </Tabs>

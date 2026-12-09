@@ -146,7 +146,7 @@ export function UniversePicker({
     URL.revokeObjectURL(url);
   };
 
-  const handleSave = async () => {
+  const handleSave = async (switchMode: "combined" | "custom" = "combined") => {
     if (!csvText.trim()) {
       toast.error("Upload a CSV file or paste ticker symbols first");
       return;
@@ -154,10 +154,14 @@ export function UniversePicker({
     setSaving(true);
     try {
       const created = await saveCsvUniverse(name.trim() || "My CSV Universe", csvText, editingSlug || undefined);
+      const targetSlug = switchMode === "custom" ? created.slug : "nifty100_plus_csv";
       toast.success(`Saved "${created.label}" (${created.count} symbols)`, {
-        description: "Now available in Top Picks, Scanner, Auto-Loop, Freshness, Performance & Backtest.",
+        description:
+          targetSlug === "nifty100_plus_csv"
+            ? "Merged into NIFTY 100 + My CSV across Live Mode, Strategies & Simulation."
+            : `Switched active universe to "${created.label}".`,
       });
-      onChange(created.slug);
+      onChange(targetSlug);
       setModalOpen(false);
       setEditingSlug(null);
       setName("");
@@ -180,7 +184,7 @@ export function UniversePicker({
         setCsvText("");
         setValidation(null);
       }
-      if (value === slug) onChange("nifty100");
+      if (value === slug) onChange("nifty100_plus_csv");
     } catch (e) {
       toast.error(errorMessage(e, "Failed to delete universe"));
     }
@@ -195,7 +199,7 @@ export function UniversePicker({
             value={value}
             onChange={(e) => onChange(e.target.value)}
             disabled={disabled}
-            className="h-7 rounded border border-input bg-background px-2 text-xs text-foreground max-w-[170px]"
+            className="h-7 rounded border border-input bg-background px-2 text-xs text-foreground max-w-[215px]"
           >
             {items.map((u) => (
               <option key={u.slug} value={u.slug}>
@@ -205,18 +209,18 @@ export function UniversePicker({
           </select>
           {showUploadButton && (
             <>
-              {activeItem?.is_custom && (
+              {(activeItem?.is_custom || (activeItem?.is_combined && customItems.length > 0)) && (
                 <Button
                   type="button"
                   variant="outline"
                   size="sm"
                   className="h-7 px-2 text-xs gap-1"
-                  onClick={() => openEditModal(activeItem)}
+                  onClick={() => openEditModal(activeItem?.is_custom ? activeItem : customItems[0])}
                   disabled={disabled}
-                  title={`Edit symbols in ${activeItem.label}`}
+                  title="Edit your saved CSV stock list"
                 >
                   <Pencil className="h-3 w-3" />
-                  Edit
+                  Edit CSV
                 </Button>
               )}
               <Button
@@ -226,7 +230,7 @@ export function UniversePicker({
                 className="h-7 px-2 text-xs gap-1"
                 onClick={openNewModal}
                 disabled={disabled}
-                title="Add or edit custom CSV universe"
+                title="Add or upload custom CSV stock list"
               >
                 <Plus className="h-3 w-3" />
                 CSV
@@ -246,27 +250,29 @@ export function UniversePicker({
               disabled={disabled}
             >
               {u.label}
-              {u.is_custom && (
+              {(u.is_custom || u.is_combined) && (
                 <Badge variant="secondary" className="ml-1.5 h-4 px-1 text-[10px]">
-                  {u.count}
+                  {u.is_combined && (u.csv_total_symbols ?? 0) > 0
+                    ? `${u.count} (${u.csv_total_symbols} CSV)`
+                    : u.count}
                 </Badge>
               )}
             </Button>
           ))}
           {showUploadButton && (
             <>
-              {activeItem?.is_custom && (
+              {(activeItem?.is_custom || (activeItem?.is_combined && customItems.length > 0)) && (
                 <Button
                   type="button"
                   variant="outline"
                   size="sm"
-                  onClick={() => openEditModal(activeItem)}
+                  onClick={() => openEditModal(activeItem?.is_custom ? activeItem : customItems[0])}
                   disabled={disabled}
                   className="gap-1"
-                  title={`Edit symbols in ${activeItem.label}`}
+                  title="Edit symbols in your saved CSV list"
                 >
                   <Pencil className="h-3.5 w-3.5" />
-                  Edit {activeItem.label}
+                  Edit {activeItem?.is_custom ? activeItem.label : customItems[0].label}
                 </Button>
               )}
               <Button
@@ -276,10 +282,10 @@ export function UniversePicker({
                 onClick={openNewModal}
                 disabled={disabled}
                 className="gap-1 border-dashed"
-                title="Import or edit your own stock list from a CSV file"
+                title="Import or paste your own stock list from a CSV file"
               >
                 <Upload className="h-3.5 w-3.5" />
-                Add CSV Universe
+                Add CSV List
               </Button>
             </>
           )}
@@ -466,7 +472,7 @@ export function UniversePicker({
               </div>
             )}
 
-            <div className="flex justify-end gap-2 pt-2">
+            <div className="flex flex-wrap justify-end gap-2 pt-2">
               {editingSlug && (
                 <Button type="button" variant="ghost" size="sm" onClick={openNewModal}>
                   New Empty
@@ -475,8 +481,17 @@ export function UniversePicker({
               <Button type="button" variant="outline" size="sm" onClick={() => setModalOpen(false)}>
                 Cancel
               </Button>
-              <Button type="button" size="sm" onClick={() => void handleSave()} disabled={saving}>
-                {saving ? "Saving…" : editingSlug ? "Save Changes" : "Save CSV Universe"}
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => void handleSave("custom")}
+                disabled={saving}
+              >
+                Save &amp; View CSV Only
+              </Button>
+              <Button type="button" size="sm" onClick={() => void handleSave("combined")} disabled={saving}>
+                {saving ? "Saving…" : "Save & Merge with NIFTY 100"}
               </Button>
             </div>
           </div>

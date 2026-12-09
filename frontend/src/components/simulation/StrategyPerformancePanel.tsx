@@ -22,7 +22,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { NextStep } from "@/components/NextStep";
-import { UniversePicker } from "@/components/UniversePicker";
+import { CanonicalSignalBadge } from "@/components/signals/UnifiedSignalView";
 import { iconBadge, cautionSubtle } from "@/lib/status-colors";
 import { errorMessage } from "@/lib/utils";
 
@@ -136,7 +136,6 @@ export function StrategyPerformancePanel({
   results,
   onResults,
   universe,
-  onUniverseChange,
 }: StrategyPerformancePanelProps) {
   const [lookbackDays, setLookbackDays] = useState(60);
   const [status, setStatus] = useState<"idle" | "running" | "done">(results ? "done" : "idle");
@@ -169,37 +168,30 @@ export function StrategyPerformancePanel({
     <div className="space-y-4">
       <Card>
         <CardContent className="p-4">
-          <div className="flex gap-3 items-end flex-wrap">
-            <div>
-              <label className="text-xs text-muted-foreground mb-1 block">Universe</label>
-              <UniversePicker
-                variant="buttons"
-                value={universe}
-                onChange={onUniverseChange}
-                disabled={status === "running"}
-              />
-            </div>
-            <div>
-              <label className="text-xs text-muted-foreground mb-1 block">Lookback Period</label>
-              <div className="flex gap-1">
-                {[30, 60, 90].map((d) => (
-                  <Button
-                    key={d}
-                    variant={lookbackDays === d ? "default" : "outline"}
-                    size="sm"
-                    onClick={() => setLookbackDays(d)}
-                    disabled={status === "running"}
-                  >
-                    {d} days
-                  </Button>
-                ))}
+          <div className="flex gap-3 items-center justify-between flex-wrap">
+            <div className="flex gap-3 items-center flex-wrap">
+              <div>
+                <span className="text-xs text-muted-foreground mr-2">Lookback Window:</span>
+                <div className="inline-flex gap-1">
+                  {[30, 60, 90].map((d) => (
+                    <Button
+                      key={d}
+                      variant={lookbackDays === d ? "default" : "outline"}
+                      size="sm"
+                      onClick={() => setLookbackDays(d)}
+                      disabled={status === "running"}
+                    >
+                      {d} days
+                    </Button>
+                  ))}
+                </div>
               </div>
             </div>
             <Button onClick={handleRun} disabled={status === "running"}>
               {status === "running" ? (
                 <><Loader2 className="h-4 w-4 animate-spin mr-2" />Measuring...</>
               ) : (
-                <><Zap className="h-4 w-4 mr-2" />Measure All Strategies</>
+                <><Zap className="h-4 w-4 mr-2" />Measure Strategy Win Rates (₹0)</>
               )}
             </Button>
           </div>
@@ -325,9 +317,10 @@ export function StrategyPerformancePanel({
                             <TableCell className="font-medium">{t.ticker}</TableCell>
                             <TableCell className="text-sm text-muted-foreground">{t.date}</TableCell>
                             <TableCell>
-                              <Badge variant="outline" className={t.direction === "LONG" ? iconBadge("bullish") : iconBadge("bearish")}>
-                                {t.direction}
-                              </Badge>
+                              <CanonicalSignalBadge
+                                direction={t.direction === "LONG" ? "BUY" : "SELL"}
+                                size="xs"
+                              />
                             </TableCell>
                             <TableCell className="text-right">₹{t.entry_price}</TableCell>
                             {[1, 3, 5].map((d) => {

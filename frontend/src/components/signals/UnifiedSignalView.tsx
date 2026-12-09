@@ -1,0 +1,918 @@
+"use client";
+
+import { Fragment, useMemo, useState } from "react";
+import dynamic from "next/dynamic";
+import Link from "next/link";
+import { openPaperTrade, stagePaperOrder } from "@/lib/api";
+import type {
+  CanonicalStrategyKey,
+  RecommendationInterval,
+  RecommendationItem,
+  RecommendationSignal,
+} from "@/lib/store";
+import { Badge } from "@/components/ui/badge";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+
+const StockChartDialog = dynamic(
+  () => import("@/components/charts/StockChartDialog").then((m) => m.StockChartDialog),
+  { ssr: false, loading: () => <div className="h-[400px] animate-pulse rounded-md bg-muted" /> },
+);
+import { errorMessage } from "@/lib/utils";
+import { toast } from "sonner";
+import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  ArrowUpRight,
+  BarChart3,
+  CandlestickChart,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  FileSpreadsheet,
+  FlaskConical,
+  Layers,
+  Search,
+  Star,
+  Target,
+  TrendingDown,
+  TrendingUp,
+  Volume2,
+  type LucideIcon,
+} from "lucide-react";
+
+export interface CanonicalStrategyMeta {
+  key: CanonicalStrategyKey;
+  label: string;
+  shortLabel: string;
+  description: string;
+  howItWorks: string;
+  icon: LucideIcon;
+  pillClass: string;
+}
+
+export const CANONICAL_STRATEGIES: Record<CanonicalStrategyKey, CanonicalStrategyMeta> = {
+  breakout: {
+    key: "breakout",
+    label: "20-Bar Breakout",
+    shortLabel: "Breakout",
+    description: "Price breaking above 20-bar resistance (or below support) with momentum.",
+    howItWorks:
+      "Triggers when price pushes past its 20-bar high (bullish) or 20-bar low (bearish). Highest historical edge (+3.0 weight) when confirmed by 1.5x+ volume.",
+    icon: TrendingUp,
+    pillClass:
+      "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+  },
+  volume: {
+    key: "volume",
+    label: "Volume Surge",
+    shortLabel: "Volume",
+    description: "Institutional participation with 2x+ average 20-bar trading volume.",
+    howItWorks:
+      "Detects unusual 2.0x+ volume spikes compared to the 20-bar average, scored bullish on up-candles and bearish on distribution down-candles.",
+    icon: Volume2,
+    pillClass:
+      "border-sky-500/35 bg-sky-500/10 text-sky-700 dark:text-sky-300",
+  },
+  sr_bounce: {
+    key: "sr_bounce",
+    label: "Support & Reversal",
+    shortLabel: "Support / RSI",
+    description: "Bounce near 60-bar support / oversold RSI, or rejection near resistance.",
+    howItWorks:
+      "Identifies stocks trading within 2% of major 60-bar support/resistance levels or showing extreme RSI (<30 oversold / >70 overbought).",
+    icon: Target,
+    pillClass:
+      "border-violet-500/35 bg-violet-500/10 text-violet-700 dark:text-violet-300",
+  },
+  gap: {
+    key: "gap",
+    label: "Opening Gap",
+    shortLabel: "Gap",
+    description: "2%+ opening gap continuations, gap-fill reversals, or fade warnings.",
+    howItWorks:
+      "Measures 2%+ opening gaps against previous close. Filled gaps and gap-down reversals add bullish conviction; overextended unfilled gaps flag fade risk.",
+    icon: ArrowUpRight,
+    pillClass:
+      "border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300",
+  },
+  trend: {
+    key: "trend",
+    label: "Trend Alignment",
+    shortLabel: "Trend",
+    description: "50/200 SMA alignment and 20>50>200 Golden Stack positional trend.",
+    howItWorks:
+      "Confirms multi-month trend structure when price stacks cleanly above (or below) the 50-day and 200-day moving averages.",
+    icon: Layers,
+    pillClass:
+      "border-indigo-500/35 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300",
+  },
+  seasonal: {
+    key: "seasonal",
+    label: "Seasonality & Flow",
+    shortLabel: "Seasonal / Flow",
+    description: "Historical monthly seasonality combined with FII/DII institutional flow.",
+    howItWorks:
+      "Blends historical calendar-month tendencies with live FII/DII net institutional cash flow bias.",
+    icon: BarChart3,
+    pillClass:
+      "border-teal-500/35 bg-teal-500/10 text-teal-700 dark:text-teal-300",
+  },
+};
+
+export const CANONICAL_STRATEGY_ORDER: CanonicalStrategyKey[] = [
+  "breakout",
+  "volume",
+  "sr_bounce",
+  "gap",
+  "trend",
+  "seasonal",
+];
+
+export function inferStrategyTags(
+  signals?: ReadonlyArray<{ type?: string } | string> | null,
+  existing?: ReadonlyArray<CanonicalStrategyKey> | null,
+): CanonicalStrategyKey[] {
+  if (existing && existing.length > 0) {
+    return CANONICAL_STRATEGY_ORDER.filter((k) => existing.includes(k));
+  }
+  const found = new Set<CanonicalStrategyKey>();
+  for (const raw of signals || []) {
+    const t = typeof raw === "string" ? raw : String(raw?.type || "");
+    const lower = t.toLowerCase();
+    if (lower.includes("breakout") || lower.includes("breakdown")) {
+      found.add("breakout");
+      if (lower.includes("volume confirmed")) found.add("volume");
+    } else if (lower.includes("volume")) {
+      found.add("volume");
+    } else if (lower.startsWith("gap ") || lower === "gap") {
+      found.add("gap");
+      if (lower.includes("reversal")) found.add("sr_bounce");
+    } else if (
+      lower.includes("support") ||
+      lower.includes("resistance") ||
+      lower.includes("rsi") ||
+      lower.includes("sr_bounce")
+    ) {
+      found.add("sr_bounce");
+    } else if (
+      lower.includes("uptrend") ||
+      lower.includes("downtrend") ||
+      lower.includes("golden stack") ||
+      lower.includes("sma")
+    ) {
+      found.add("trend");
+    } else if (lower.includes("cyclical") || lower.includes("fii/dii") || lower.includes("seasonal")) {
+      found.add("seasonal");
+    }
+  }
+  return CANONICAL_STRATEGY_ORDER.filter((k) => found.has(k));
+}
+
+export function normalizeCanonicalDirection(
+  raw?: string | null,
+): "STRONG BUY" | "BUY" | "NEUTRAL" | "SELL" | "STRONG SELL" {
+  const s = (raw || "").trim().toUpperCase();
+  if (s === "STRONG BUY" || s === "STRONG_BUY") return "STRONG BUY";
+  if (s === "BUY" || s === "LONG" || s === "UP" || s === "BULLISH") return "BUY";
+  if (s === "STRONG SELL" || s === "STRONG_SELL") return "STRONG SELL";
+  if (s === "SELL" || s === "SHORT" || s === "DOWN" || s === "BEARISH") return "SELL";
+  return "NEUTRAL";
+}
+
+export function CanonicalSignalBadge({
+  direction,
+  size = "sm",
+}: {
+  direction?: string | null;
+  size?: "xs" | "sm";
+}) {
+  const norm = normalizeCanonicalDirection(direction);
+  const sizeCls = size === "xs" ? "text-[10px] px-1.5 py-0 h-5" : "text-[11px] px-2 py-0.5";
+
+  if (norm === "STRONG BUY") {
+    return (
+      <Badge
+        variant="outline"
+        className={`font-semibold tracking-tight border-emerald-500/50 bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 ${sizeCls}`}
+      >
+        <TrendingUp className="h-3 w-3 mr-1 shrink-0" />
+        STRONG BUY
+      </Badge>
+    );
+  }
+  if (norm === "BUY") {
+    return (
+      <Badge
+        variant="outline"
+        className={`font-semibold tracking-tight border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 ${sizeCls}`}
+      >
+        <TrendingUp className="h-3 w-3 mr-1 shrink-0" />
+        BUY
+      </Badge>
+    );
+  }
+  if (norm === "STRONG SELL") {
+    return (
+      <Badge
+        variant="outline"
+        className={`font-semibold tracking-tight border-rose-500/50 bg-rose-500/15 text-rose-800 dark:text-rose-300 ${sizeCls}`}
+      >
+        <TrendingDown className="h-3 w-3 mr-1 shrink-0" />
+        STRONG SELL
+      </Badge>
+    );
+  }
+  if (norm === "SELL") {
+    return (
+      <Badge
+        variant="outline"
+        className={`font-semibold tracking-tight border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-300 ${sizeCls}`}
+      >
+        <TrendingDown className="h-3 w-3 mr-1 shrink-0" />
+        SELL
+      </Badge>
+    );
+  }
+  return (
+    <Badge
+      variant="outline"
+      className={`font-medium tracking-tight border-border bg-muted/60 text-muted-foreground ${sizeCls}`}
+    >
+      HOLD / WATCH
+    </Badge>
+  );
+}
+
+export function ConvictionMeter({
+  confidence,
+  probability,
+  score,
+}: {
+  confidence?: string | null;
+  probability?: number | null;
+  score?: number | null;
+}) {
+  const conf = (confidence || "LOW").toUpperCase();
+  const prob = probability != null && probability > 0 ? Math.round(probability) : 50;
+  const barWidth = Math.max(18, Math.min(100, Math.round(((prob - 45) / 40) * 100)));
+  const tone =
+    conf === "HIGH" || prob >= 70
+      ? {
+          label: "High",
+          text: "text-emerald-700 dark:text-emerald-300",
+          bar: "bg-emerald-500",
+        }
+      : conf === "MEDIUM" || prob >= 60
+        ? {
+            label: "Medium",
+            text: "text-amber-700 dark:text-amber-300",
+            bar: "bg-amber-500",
+          }
+        : {
+            label: "Watch",
+            text: "text-muted-foreground",
+            bar: "bg-slate-400 dark:bg-slate-500",
+          };
+
+  return (
+    <div
+      className="min-w-[96px] space-y-1"
+      title={`Conviction: ${conf}${score != null ? ` · Raw Score ${score >= 0 ? "+" : ""}${score}` : ""} · Est. Win Odds ${prob}%`}
+    >
+      <div className="flex items-center justify-between gap-1.5 text-xs">
+        <span className={`font-semibold ${tone.text}`}>{tone.label}</span>
+        <span className="font-mono text-[11px] text-muted-foreground tabular-nums">{prob}%</span>
+      </div>
+      <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
+        <div className={`h-full rounded-full ${tone.bar}`} style={{ width: `${barWidth}%` }} />
+      </div>
+    </div>
+  );
+}
+
+export function StrategyTagPills({
+  tags,
+  max = 4,
+}: {
+  tags: CanonicalStrategyKey[];
+  max?: number;
+}) {
+  if (!tags || tags.length === 0) {
+    return <span className="text-xs text-muted-foreground">No active trigger</span>;
+  }
+  const visible = tags.slice(0, max);
+  const extra = tags.length - visible.length;
+
+  return (
+    <div className="flex flex-wrap items-center gap-1">
+      {visible.map((k) => {
+        const meta = CANONICAL_STRATEGIES[k];
+        if (!meta) return null;
+        return (
+          <Badge
+            key={k}
+            variant="outline"
+            className={`text-[10px] px-1.5 py-0 h-5 font-medium ${meta.pillClass}`}
+            title={meta.description}
+          >
+            {meta.shortLabel}
+          </Badge>
+        );
+      })}
+      {extra > 0 && (
+        <Badge variant="outline" className="text-[10px] px-1.5 py-0 h-5 text-muted-foreground">
+          +{extra}
+        </Badge>
+      )}
+    </div>
+  );
+}
+
+export function StockSourceBadges({
+  inNifty100,
+  inCustomCsv,
+  csvLists,
+  inWatchlist,
+}: {
+  inNifty100?: boolean;
+  inCustomCsv?: boolean;
+  csvLists?: string[];
+  inWatchlist?: boolean;
+}) {
+  return (
+    <div className="inline-flex flex-wrap items-center gap-1">
+      {inCustomCsv && (
+        <Badge
+          variant="outline"
+          className="h-4 px-1.5 text-[10px] border-cyan-500/45 bg-cyan-500/10 text-cyan-700 dark:text-cyan-300 font-medium"
+          title={csvLists && csvLists.length > 0 ? `In CSV list: ${csvLists.join(", ")}` : "In your added CSV list"}
+        >
+          <FileSpreadsheet className="h-2.5 w-2.5 mr-0.5" />
+          {csvLists && csvLists.length === 1 ? csvLists[0] : "My CSV"}
+        </Badge>
+      )}
+      {inNifty100 && (
+        <Badge
+          variant="outline"
+          className="h-4 px-1.5 text-[10px] border-border bg-muted/50 text-muted-foreground"
+        >
+          N100
+        </Badge>
+      )}
+      {inWatchlist && (
+        <Badge
+          variant="outline"
+          className="h-4 px-1 text-[10px] border-amber-400/50 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+          title="On your Watchlist"
+        >
+          <Star className="h-2.5 w-2.5 fill-current" />
+        </Badge>
+      )}
+    </div>
+  );
+}
+
+function summarizePlainly(rec: RecommendationItem): string {
+  if (rec.plain_summary) return rec.plain_summary;
+  const sigs = rec.signals || [];
+  if (sigs.length === 0) return "No multi-strategy trigger on latest candle — neutral watch.";
+  return sigs
+    .slice(0, 3)
+    .map((s: RecommendationSignal) => (s.value && s.value.length <= 32 ? `${s.type} (${s.value})` : s.type))
+    .join(" · ");
+}
+
+type SortKey = "score" | "ticker" | "price" | "change_pct" | "probability";
+
+interface UnifiedSignalTableProps {
+  items: RecommendationItem[];
+  watchlistTickers?: string[];
+  defaultInterval?: RecommendationInterval;
+  emptyTitle?: string;
+  emptyDescription?: string;
+  compact?: boolean;
+}
+
+export function UnifiedSignalTable({
+  items,
+  watchlistTickers = [],
+  defaultInterval = "1d",
+  emptyTitle = "No signals match your current filters",
+  emptyDescription = "Try switching strategy or direction filters, or add symbols to your CSV list.",
+  compact = false,
+}: UnifiedSignalTableProps) {
+  const [expandedTicker, setExpandedTicker] = useState<string | null>(null);
+  const [sortKey, setSortKey] = useState<SortKey>("score");
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
+  const [chartItem, setChartItem] = useState<RecommendationItem | null>(null);
+  const [trackingTicker, setTrackingTicker] = useState<string | null>(null);
+
+  const wlSet = useMemo(() => new Set(watchlistTickers.map((t) => t.toUpperCase())), [watchlistTickers]);
+
+  const sortedItems = useMemo(() => {
+    const arr = [...items];
+    arr.sort((a, b) => {
+      let cmp = 0;
+      if (sortKey === "ticker") {
+        cmp = a.ticker.localeCompare(b.ticker);
+      } else if (sortKey === "price") {
+        cmp = (a.price || 0) - (b.price || 0);
+      } else if (sortKey === "change_pct") {
+        cmp = (a.change_pct || 0) - (b.change_pct || 0);
+      } else if (sortKey === "probability") {
+        cmp = (a.success_probability || 50) - (b.success_probability || 50);
+      } else {
+        cmp = Math.abs(a.score || 0) - Math.abs(b.score || 0);
+      }
+      return sortDir === "asc" ? cmp : -cmp;
+    });
+    return arr;
+  }, [items, sortKey, sortDir]);
+
+  const toggleSort = (key: SortKey) => {
+    if (sortKey === key) {
+      setSortDir((d) => (d === "desc" ? "asc" : "desc"));
+    } else {
+      setSortKey(key);
+      setSortDir(key === "ticker" ? "asc" : "desc");
+    }
+  };
+
+  const renderSortIcon = (key: SortKey) => {
+    if (sortKey !== key) return <ArrowUpDown className="h-3 w-3 opacity-40" />;
+    return sortDir === "asc" ? <ArrowUp className="h-3 w-3 text-primary" /> : <ArrowDown className="h-3 w-3 text-primary" />;
+  };
+
+  const handleTrackPaper = async (rec: RecommendationItem) => {
+    const iv = (rec.interval === "2h" || rec.interval === "4h" ? rec.interval : defaultInterval) as RecommendationInterval;
+    setTrackingTicker(rec.ticker);
+    try {
+      const tp = rec.trade_plan;
+      const sigLabel = rec.direction === "NEUTRAL" ? "BUY" : rec.direction;
+      const planNote = tp
+        ? `[${iv.toUpperCase()} ${rec.bar_status || "CLOSED"}] Entry ₹${tp.entry_limit} · SL ₹${tp.stop_loss} · T1 ₹${tp.target_1}${tp.target_2 != null ? ` · T2 ₹${tp.target_2}` : ""}`
+        : undefined;
+      await openPaperTrade({
+        ticker: rec.ticker,
+        source: "recommendation",
+        strategy: `Unified Signal (${iv.toUpperCase()})`,
+        signal: sigLabel,
+        timeframe: iv,
+        score: rec.score,
+        confidence: rec.confidence,
+        success_probability: rec.success_probability,
+        triggered_signals: rec.signals,
+        stop_loss: tp?.stop_loss,
+        target_1: tp?.target_1,
+        target_2: tp?.target_2,
+        notes: planNote,
+      });
+      toast.success(`Paper trade opened: ${rec.ticker} (${iv.toUpperCase()}) @ ₹${rec.price}`, {
+        description: "Tracked across +1, +5, +15, and +30 trading days in Simulation.",
+      });
+    } catch (e) {
+      toast.error(errorMessage(e, "Failed to open paper trade"));
+    } finally {
+      setTrackingTicker(null);
+    }
+  };
+
+  const handleQueueNextOpen = async (rec: RecommendationItem) => {
+    const iv = (rec.interval === "2h" || rec.interval === "4h" ? rec.interval : defaultInterval) as RecommendationInterval;
+    try {
+      const tp = rec.trade_plan;
+      await stagePaperOrder({
+        ticker: rec.ticker,
+        horizon: rec.horizon === "LONG_TERM" ? "LONG_TERM" : "SHORT_TERM",
+        order_type: "LIMIT",
+        limit_price: tp?.entry_limit ?? rec.price,
+        quantity: 10,
+        stop_loss: tp?.stop_loss,
+        target_price: tp?.target_1,
+        source: "recommendation",
+        notes: `${iv.toUpperCase()} ${rec.setup_type || rec.direction}`,
+      });
+      toast.success(`Queued ${rec.ticker} paper limit @ ₹${tp?.entry_limit ?? rec.price} for next open`);
+    } catch (e) {
+      toast.error(errorMessage(e, "Failed to queue paper order"));
+    }
+  };
+
+  if (sortedItems.length === 0) {
+    return (
+      <Card className="border-dashed">
+        <CardContent className="py-10 text-center space-y-1.5">
+          <p className="text-sm font-medium">{emptyTitle}</p>
+          <p className="text-xs text-muted-foreground max-w-md mx-auto">{emptyDescription}</p>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  const chartInterval =
+    chartItem?.interval === "2h" || chartItem?.interval === "4h"
+      ? chartItem.interval
+      : defaultInterval;
+
+  return (
+    <>
+      <div className="rounded-xl border border-border bg-card overflow-hidden shadow-xs">
+        <div className="overflow-x-auto">
+          <Table>
+            <TableHeader>
+              <TableRow className="bg-muted/35 hover:bg-muted/35">
+                <TableHead className="w-8 px-2" />
+                <TableHead>
+                  <button
+                    type="button"
+                    onClick={() => toggleSort("ticker")}
+                    className="inline-flex items-center gap-1 text-xs font-semibold hover:text-foreground"
+                  >
+                    Stock &amp; List {renderSortIcon("ticker")}
+                  </button>
+                </TableHead>
+                <TableHead className="text-right">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort("change_pct")}
+                    className="inline-flex items-center justify-end gap-1 text-xs font-semibold hover:text-foreground ml-auto"
+                  >
+                    Price {renderSortIcon("change_pct")}
+                  </button>
+                </TableHead>
+                <TableHead>
+                  <button
+                    type="button"
+                    onClick={() => toggleSort("score")}
+                    className="inline-flex items-center gap-1 text-xs font-semibold hover:text-foreground"
+                  >
+                    Signal {renderSortIcon("score")}
+                  </button>
+                </TableHead>
+                <TableHead>
+                  <button
+                    type="button"
+                    onClick={() => toggleSort("probability")}
+                    className="inline-flex items-center gap-1 text-xs font-semibold hover:text-foreground"
+                  >
+                    Conviction {renderSortIcon("probability")}
+                  </button>
+                </TableHead>
+                <TableHead className="min-w-[220px]">
+                  <span className="text-xs font-semibold">Strategies Triggered</span>
+                </TableHead>
+                {!compact && (
+                  <TableHead className="min-w-[195px]">
+                    <span className="text-xs font-semibold">Trade Plan (ATR)</span>
+                  </TableHead>
+                )}
+                <TableHead className="text-right">
+                  <span className="text-xs font-semibold">Actions</span>
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {sortedItems.map((rec) => {
+                const isOpen = expandedTicker === rec.ticker;
+                const tags = inferStrategyTags(rec.signals, rec.strategy_tags);
+                const tp = rec.trade_plan;
+                const ivLabel = (rec.interval || defaultInterval || "1d").toUpperCase();
+
+                return (
+                  <Fragment key={`${rec.ticker}-${ivLabel}`}>
+                    <TableRow
+                      className="cursor-pointer hover:bg-muted/30 transition-colors"
+                      onClick={() => setExpandedTicker(isOpen ? null : rec.ticker)}
+                    >
+                      <TableCell className="px-2 text-muted-foreground">
+                        {isOpen ? (
+                          <ChevronDown className="h-3.5 w-3.5" />
+                        ) : (
+                          <ChevronRight className="h-3.5 w-3.5" />
+                        )}
+                      </TableCell>
+                      <TableCell>
+                        <div className="space-y-0.5">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-semibold text-sm tracking-tight">{rec.ticker}</span>
+                            <StockSourceBadges
+                              inNifty100={rec.in_nifty100}
+                              inCustomCsv={rec.in_custom_csv}
+                              csvLists={rec.csv_lists}
+                              inWatchlist={wlSet.has(rec.ticker.toUpperCase())}
+                            />
+                            {rec.bar_status === "FORMING" && ivLabel !== "1D" && (
+                              <Badge
+                                variant="outline"
+                                className="h-4 px-1 text-[9px] font-mono border-amber-500/50 text-amber-600 dark:text-amber-400"
+                                title="Live forming intraday bar"
+                              >
+                                LIVE BAR
+                              </Badge>
+                            )}
+                          </div>
+                          {rec.sector && (
+                            <p className="text-[11px] text-muted-foreground">{rec.sector}</p>
+                          )}
+                        </div>
+                      </TableCell>
+
+                      <TableCell className="text-right tabular-nums">
+                        <div className="font-semibold text-sm">₹{rec.price.toLocaleString("en-IN")}</div>
+                        <div
+                          className={`text-[11px] font-medium ${
+                            rec.change_pct >= 0
+                              ? "text-emerald-600 dark:text-emerald-400"
+                              : "text-rose-600 dark:text-rose-400"
+                          }`}
+                        >
+                          {rec.change_pct >= 0 ? "+" : ""}
+                          {rec.change_pct}%
+                        </div>
+                      </TableCell>
+
+                      <TableCell>
+                        <div className="space-y-0.5">
+                          <CanonicalSignalBadge direction={rec.direction} />
+                          <div className="text-[10px] text-muted-foreground font-mono">
+                            {ivLabel} · Score {rec.score >= 0 ? "+" : ""}
+                            {rec.score}
+                          </div>
+                        </div>
+                      </TableCell>
+
+                      <TableCell>
+                        <ConvictionMeter
+                          confidence={rec.confidence}
+                          probability={rec.success_probability}
+                          score={rec.score}
+                        />
+                      </TableCell>
+
+                      <TableCell>
+                        <div className="space-y-1 max-w-md">
+                          <StrategyTagPills tags={tags} />
+                          <p className="text-[11px] text-muted-foreground line-clamp-1">
+                            {summarizePlainly(rec)}
+                          </p>
+                        </div>
+                      </TableCell>
+
+                      {!compact && (
+                        <TableCell>
+                          {tp ? (
+                            <div className="text-[11px] font-mono tabular-nums space-y-0.5">
+                              <div>
+                                <span className="text-muted-foreground">Entry:</span>{" "}
+                                <span className="font-semibold">₹{tp.entry_limit}</span>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <span className="text-rose-600 dark:text-rose-400">
+                                  SL ₹{tp.stop_loss}
+                                </span>
+                                <span className="text-emerald-600 dark:text-emerald-400">
+                                  T1 ₹{tp.target_1}
+                                </span>
+                              </div>
+                            </div>
+                          ) : (
+                            <span className="text-xs text-muted-foreground">—</span>
+                          )}
+                        </TableCell>
+                      )}
+
+                      <TableCell
+                        className="text-right"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                        }}
+                      >
+                        <div className="inline-flex items-center justify-end gap-1">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="h-7 px-2 text-xs gap-1"
+                            title="Inspect interactive 2H / 4H / 1D candlestick chart with Entry/SL/Target lines"
+                            onClick={() => setChartItem(rec)}
+                          >
+                            <CandlestickChart className="h-3.5 w-3.5" />
+                            Chart
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            className="h-7 px-2 text-xs gap-1"
+                            disabled={trackingTicker === rec.ticker}
+                            title="Open virtual paper trade at current price (₹0 risk)"
+                            onClick={() => void handleTrackPaper(rec)}
+                          >
+                            <FlaskConical className="h-3.5 w-3.5" />
+                            Paper
+                          </Button>
+                          {!compact && (
+                            <Link
+                              href={`/analysis?ticker=${encodeURIComponent(rec.ticker)}`}
+                              title="Run 10-agent AI Deep Analysis on this stock"
+                              className={buttonVariants({
+                                variant: "ghost",
+                                size: "sm",
+                                className: "h-7 px-2 text-xs gap-1",
+                              })}
+                            >
+                              <Search className="h-3.5 w-3.5" />
+                              AI
+                            </Link>
+                          )}
+                        </div>
+                      </TableCell>
+                    </TableRow>
+
+                    {isOpen && (
+                      <TableRow className="bg-muted/20 hover:bg-muted/20">
+                        <TableCell colSpan={compact ? 7 : 8} className="p-3.5">
+                          <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 text-xs">
+                            <div className="lg:col-span-7 space-y-2">
+                              <div className="flex items-center justify-between">
+                                <p className="font-semibold text-foreground">
+                                  Why {rec.ticker} is rated {rec.direction === "NEUTRAL" ? "HOLD / WATCH" : rec.direction}
+                                </p>
+                                <span className="text-[11px] text-muted-foreground">
+                                  {rec.rsi != null ? `RSI(14): ${rec.rsi} · ` : ""}
+                                  Support ₹{rec.near_support} · Resistance ₹{rec.near_resistance}
+                                </span>
+                              </div>
+
+                              {rec.signals && rec.signals.length > 0 ? (
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                                  {rec.signals.map((sig, idx) => {
+                                    const pos = sig.direction === "BULLISH";
+                                    const neg = sig.direction === "BEARISH" || sig.direction === "FADE";
+                                    return (
+                                      <div
+                                        key={`${sig.type}-${idx}`}
+                                        className={`flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 ${
+                                          pos
+                                            ? "border-emerald-500/30 bg-emerald-500/5"
+                                            : neg
+                                              ? "border-rose-500/30 bg-rose-500/5"
+                                              : "border-border bg-background"
+                                        }`}
+                                      >
+                                        <div className="min-w-0">
+                                          <div className="font-medium truncate">{sig.type}</div>
+                                          {sig.value && (
+                                            <div className="text-[11px] text-muted-foreground truncate">
+                                              {sig.value}
+                                            </div>
+                                          )}
+                                        </div>
+                                        <span
+                                          className={`font-mono text-[11px] font-semibold shrink-0 ${
+                                            sig.weight > 0
+                                              ? "text-emerald-600 dark:text-emerald-400"
+                                              : sig.weight < 0
+                                                ? "text-rose-600 dark:text-rose-400"
+                                                : "text-muted-foreground"
+                                          }`}
+                                        >
+                                          {sig.weight >= 0 ? "+" : ""}
+                                          {sig.weight}
+                                        </span>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              ) : (
+                                <p className="text-muted-foreground">
+                                  No individual strategy threshold is firing on the latest {ivLabel} candle.
+                                </p>
+                              )}
+                            </div>
+
+                            <div className="lg:col-span-5 rounded-lg border border-border bg-background p-3 space-y-2.5">
+                              <div className="flex items-center justify-between">
+                                <span className="font-semibold">Suggested Trade Plan (ATR-Based)</span>
+                                {rec.horizon && (
+                                  <Badge variant="outline" className="text-[10px]">
+                                    {rec.horizon === "BOTH"
+                                      ? "Swing & Positional"
+                                      : rec.horizon === "LONG_TERM"
+                                        ? "Positional"
+                                        : "Short-Term Swing"}
+                                  </Badge>
+                                )}
+                              </div>
+                              {tp ? (
+                                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-xs tabular-nums">
+                                  <div className="rounded border border-border p-2">
+                                    <div className="text-[10px] text-muted-foreground font-sans">Entry Zone</div>
+                                    <div className="font-semibold">₹{tp.entry_limit}</div>
+                                  </div>
+                                  <div className="rounded border border-rose-500/30 bg-rose-500/5 p-2">
+                                    <div className="text-[10px] text-rose-600 dark:text-rose-400 font-sans">Stop Loss</div>
+                                    <div className="font-semibold text-rose-600 dark:text-rose-400">₹{tp.stop_loss}</div>
+                                  </div>
+                                  <div className="rounded border border-emerald-500/30 bg-emerald-500/5 p-2">
+                                    <div className="text-[10px] text-emerald-600 dark:text-emerald-400 font-sans">Target 1</div>
+                                    <div className="font-semibold text-emerald-600 dark:text-emerald-400">₹{tp.target_1}</div>
+                                  </div>
+                                  <div className="rounded border border-emerald-500/30 bg-emerald-500/5 p-2">
+                                    <div className="text-[10px] text-emerald-600 dark:text-emerald-400 font-sans">
+                                      Target 2 ({tp.rr_ratio}R)
+                                    </div>
+                                    <div className="font-semibold text-emerald-600 dark:text-emerald-400">
+                                      {tp.target_2 != null ? `₹${tp.target_2}` : "—"}
+                                    </div>
+                                  </div>
+                                </div>
+                              ) : (
+                                <p className="text-muted-foreground">No ATR trade plan available.</p>
+                              )}
+
+                              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                                <span className="text-[11px] text-muted-foreground">
+                                  {rec.latest_bar_date ? `Bar: ${rec.latest_bar_date}` : ""}
+                                  {rec.data_source ? ` · Source: ${rec.data_source}` : ""}
+                                </span>
+                                <div className="flex items-center gap-1.5">
+                                  {(rec.direction.includes("BUY") || rec.direction === "NEUTRAL") && (
+                                    <Button
+                                      type="button"
+                                      variant="outline"
+                                      size="sm"
+                                      className="h-7 text-xs gap-1"
+                                      onClick={() => void handleQueueNextOpen(rec)}
+                                    >
+                                      <Clock className="h-3 w-3" />
+                                      Queue Next Open
+                                    </Button>
+                                  )}
+                                  <Link
+                                    href={`/analysis?ticker=${encodeURIComponent(rec.ticker)}`}
+                                    className={buttonVariants({
+                                      size: "sm",
+                                      className: "h-7 text-xs gap-1",
+                                    })}
+                                  >
+                                    <Search className="h-3 w-3" />
+                                    Deep AI Analysis
+                                  </Link>
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    )}
+                  </Fragment>
+                );
+              })}
+            </TableBody>
+          </Table>
+        </div>
+      </div>
+
+      <StockChartDialog
+        open={Boolean(chartItem)}
+        onOpenChange={(open) => {
+          if (!open) setChartItem(null);
+        }}
+        symbol={chartItem?.ticker || null}
+        defaultInterval={chartInterval}
+        defaultPeriod={chartInterval === "1d" ? "6mo" : "3mo"}
+        subtitle={
+          chartItem
+            ? `${chartItem.direction} · Score ${chartItem.score >= 0 ? "+" : ""}${chartItem.score} · ${chartItem.confidence} conviction`
+            : undefined
+        }
+        supportResistance={
+          chartItem
+            ? { support: chartItem.near_support, resistance: chartItem.near_resistance }
+            : undefined
+        }
+        tradePlanLines={
+          chartItem?.trade_plan
+            ? {
+                entry: chartItem.trade_plan.entry_limit,
+                stopLoss: chartItem.trade_plan.stop_loss,
+                target1: chartItem.trade_plan.target_1,
+                target2: chartItem.trade_plan.target_2 ?? null,
+              }
+            : undefined
+        }
+      />
+    </>
+  );
+}

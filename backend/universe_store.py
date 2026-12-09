@@ -10,11 +10,14 @@ from typing import Any
 
 from backend.db import ensure_db, get_db
 
+COMBINED_NIFTY100_CSV_SLUG = "nifty100_plus_csv"
+
 BUILTIN_LABELS: dict[str, str] = {
-    "nifty50": "NIFTY 50",
+    COMBINED_NIFTY100_CSV_SLUG: "NIFTY 100 + My CSV",
     "nifty100": "NIFTY 100",
+    "nifty50": "NIFTY 50",
 }
-_RESERVED_BUILTIN_SLUGS = {"nifty50", "nifty100", "bse250"}
+_RESERVED_BUILTIN_SLUGS = {"nifty50", "nifty100", "bse250", COMBINED_NIFTY100_CSV_SLUG}
 
 _SYMBOL_RE = re.compile(r"^[A-Z0-9&_-]{1,20}$")
 _SKIP_HEADER_WORDS = {
@@ -223,6 +226,7 @@ def save_custom_universe(
         from backend.fast_store import fast_invalidate
 
         fast_invalidate(f"recommend:{target_slug}")
+        fast_invalidate(f"recommend:{COMBINED_NIFTY100_CSV_SLUG}")
     except Exception:
         pass
     return {
@@ -249,20 +253,75 @@ def delete_custom_universe(slug: str) -> dict[str, Any]:
         from backend.fast_store import fast_invalidate
 
         fast_invalidate(f"recommend:{key}")
+        fast_invalidate(f"recommend:{COMBINED_NIFTY100_CSV_SLUG}")
     except Exception:
         pass
     return {"ok": True, "slug": key}
+
+
+def get_symbol_provenance(base_universes: dict[str, list[str]] | None = None) -> dict[str, Any]:
+    """Return membership lookup sets for NIFTY 100 and saved custom CSV universes."""
+    if base_universes is None:
+        from backend.scanner import UNIVERSES as _BUILTIN_MAP
+
+        base_map = _BUILTIN_MAP
+    else:
+        base_map = base_universes
+
+    nifty100_list = [str(s).strip().upper() for s in (base_map.get("nifty100") or base_map.get("nifty50") or []) if str(s).strip()]
+    nifty100_set = set(nifty100_list)
+
+    custom_items = list_custom_universes()
+    custom_symbol_to_lists: dict[str, list[str]] = {}
+    custom_symbols_ordered: list[str] = []
+    seen_custom: set[str] = set()
+
+    for item in custom_items:
+        lbl = str(item.get("label") or item.get("slug") or "My CSV")
+        for raw_sym in item.get("symbols") or []:
+            sym = str(raw_sym).strip().upper()
+            if not sym:
+                continue
+            custom_symbol_to_lists.setdefault(sym, [])
+            if lbl not in custom_symbol_to_lists[sym]:
+                custom_symbol_to_lists[sym].append(lbl)
+            if sym not in seen_custom:
+                seen_custom.add(sym)
+                custom_symbols_ordered.append(sym)
+
+    return {
+        "nifty100_list": nifty100_list,
+        "nifty100_set": nifty100_set,
+        "custom_items": custom_items,
+        "custom_symbol_to_lists": custom_symbol_to_lists,
+        "custom_symbols_ordered": custom_symbols_ordered,
+        "custom_lists_count": len(custom_items),
+    }
 
 
 def get_all_universes(base_universes: dict[str, list[str]] | None = None) -> dict[str, list[str]]:
     if base_universes is None:
         from backend.scanner import UNIVERSES as _BUILTIN_MAP
 
-        merged = {k: list(v) for k, v in _BUILTIN_MAP.items()}
+        raw_base = {k: list(v) for k, v in _BUILTIN_MAP.items()}
     else:
-        merged = {k: list(v) for k, v in base_universes.items()}
+        raw_base = {k: list(v) for k, v in base_universes.items()}
 
-    for item in list_custom_universes():
+    prov = get_symbol_provenance(base_universes=raw_base)
+    combined_symbols = list(dict.fromkeys([*prov["nifty100_list"], *prov["custom_symbols_ordered"]]))
+
+    # Order cleanly: NIFTY 100 + My CSV first, then NIFTY 100, NIFTY 50, custom CSVs, and legacy keys
+    merged: dict[str, list[str]] = {
+        COMBINED_NIFTY100_CSV_SLUG: combined_symbols,
+    }
+    for builtin_key in ("nifty100", "nifty50"):
+        if builtin_key in raw_base:
+            merged[builtin_key] = list(raw_base[builtin_key])
+    for k, v in raw_base.items():
+        if k not in merged:
+            merged[k] = list(v)
+
+    for item in prov["custom_items"]:
         if item["symbols"]:
             merged[item["slug"]] = list(item["symbols"])
     return merged
@@ -281,8 +340,9 @@ def resolve_universe_tickers(
 
 
 def list_universe_metadata(base_universes: dict[str, list[str]] | None = None) -> dict[str, Any]:
+    prov = get_symbol_provenance(base_universes=base_universes)
     merged = get_all_universes(base_universes=base_universes)
-    custom_map = {c["slug"]: c for c in list_custom_universes()}
+    custom_map = {c["slug"]: c for c in prov["custom_items"]}
 
     legacy_dict: dict[str, Any] = {}
     items: list[dict[str, Any]] = []
@@ -297,8 +357,14 @@ def list_universe_metadata(base_universes: dict[str, list[str]] | None = None) -
             "count": len(stocks),
             "sample": stocks[:5],
             "is_custom": bool(c),
+            "is_combined": slug == COMBINED_NIFTY100_CSV_SLUG,
             "updated_at": c.get("updated_at") if c else None,
         }
+        if slug == COMBINED_NIFTY100_CSV_SLUG:
+            entry["nifty100_count"] = len(prov["nifty100_list"])
+            entry["csv_total_symbols"] = len(prov["custom_symbols_ordered"])
+            entry["csv_unique_added"] = max(0, len(stocks) - len(prov["nifty100_list"]))
+            entry["custom_lists_count"] = prov["custom_lists_count"]
         if c:
             entry["symbols"] = list(stocks)
         legacy_dict[slug] = entry

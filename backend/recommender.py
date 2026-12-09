@@ -133,6 +133,60 @@ def _normalize_interval(interval: str | None) -> str:
     return iv if iv in ("1d", "2h", "4h") else "1d"
 
 
+CANONICAL_STRATEGY_LABELS: dict[str, str] = {
+    "breakout": "Breakout",
+    "volume": "Volume Surge",
+    "gap": "Gap Move",
+    "sr_bounce": "Support / Reversal",
+    "trend": "Trend Alignment",
+    "seasonal": "Seasonality & Macro",
+}
+
+
+def extract_strategy_tags(signals: list[dict]) -> list[str]:
+    """Map individual signal triggers into canonical strategy family tags."""
+    found: set[str] = set()
+    for s in signals or []:
+        t = str(s.get("type") or "")
+        if "Breakout" in t or "Breakdown" in t:
+            found.add("breakout")
+            if "Volume Confirmed" in t:
+                found.add("volume")
+        elif "Volume Spike" in t:
+            found.add("volume")
+        elif t.startswith("Gap "):
+            found.add("gap")
+            if "Reversal" in t:
+                found.add("sr_bounce")
+        elif "Support" in t or "Resistance" in t or t.startswith("RSI "):
+            found.add("sr_bounce")
+        elif "Uptrend" in t or "Downtrend" in t or "Golden Stack" in t:
+            found.add("trend")
+        elif "Cyclical" in t or "FII/DII" in t:
+            found.add("seasonal")
+    order = ("breakout", "volume", "sr_bounce", "gap", "trend", "seasonal")
+    return [k for k in order if k in found]
+
+
+def build_plain_summary(direction: str, signals: list[dict]) -> str:
+    """Create a plain-English 1-line summary of why a stock has its current rating."""
+    if not signals:
+        return "Holding neutral — no strategy triggers active on the latest bar."
+    is_bear = direction in ("SELL", "STRONG SELL")
+    target_dir = "BEARISH" if is_bear else "BULLISH"
+    aligned = [s for s in signals if s.get("direction") == target_dir]
+    chosen = aligned if aligned else signals
+    chosen_sorted = sorted(chosen, key=lambda s: abs(float(s.get("weight") or 0)), reverse=True)[:3]
+    parts = []
+    for s in chosen_sorted:
+        st = str(s.get("type") or "").strip()
+        sv = str(s.get("value") or "").strip()
+        parts.append(f"{st} ({sv})" if sv and len(sv) <= 36 else st)
+    if direction == "NEUTRAL":
+        return "Watch setup: " + " · ".join(parts)
+    return " · ".join(parts)
+
+
 def _analyze_stock(
     ticker: str,
     force_refresh: bool = False,
@@ -438,6 +492,9 @@ def _analyze_stock(
 
         price_change_day = (current_close - prev_close) / prev_close * 100
 
+        strategy_tags = extract_strategy_tags(signals)
+        plain_summary = build_plain_summary(direction, signals)
+
         return {
             "ticker": ticker,
             "symbol": symbol,
@@ -451,6 +508,8 @@ def _analyze_stock(
             "confidence": confidence,
             "success_probability": int(success_probability),
             "signals": signals,
+            "strategy_tags": strategy_tags,
+            "plain_summary": plain_summary,
             "bullish_signal_count": len(bullish_signals),
             "bearish_signal_count": len(bearish_signals),
             "near_support": round(recent_low, 2),
@@ -689,8 +748,9 @@ def recommend(
     if not is_intraday:
         _refresh_active_weights()
 
-    from backend.universe_store import resolve_universe_tickers
+    from backend.universe_store import get_symbol_provenance, resolve_universe_tickers
 
+    prov = get_symbol_provenance(base_universes=UNIVERSES)
     stocks = resolve_universe_tickers(universe, base_universes=UNIVERSES, default_key="nifty100")
     if real_mc:
         # Batch-load SQLite frames or download missing/forced in one shot
@@ -729,6 +789,7 @@ def recommend(
         except Exception as e:
             print(f"[Recommender] Concentration check failed: {e}", flush=True)
 
+    final_by_ticker: dict[str, dict] = {}
     with ThreadPoolExecutor(max_workers=10) as executor:
         # When force_refresh warmed the cache via prefetch_histories, analyze cleanly
         futures = {
@@ -741,7 +802,13 @@ def recommend(
             if result is None:
                 failed_symbols.append(sym_tkr)
                 continue
+            t_upper = str(result.get("ticker") or sym_tkr).upper()
+            csv_membership = prov["custom_symbol_to_lists"].get(t_upper, [])
+            result["in_nifty100"] = t_upper in prov["nifty100_set"]
+            result["in_custom_csv"] = len(csv_membership) > 0
+            result["csv_lists"] = csv_membership
             analyzed_results.append(result)
+            final_by_ticker[t_upper] = result
             if result["bullish_signal_count"] >= min_signals or result["bearish_signal_count"] >= min_signals:
                 # Apply market bias (scaled for intraday 2h/4h since cyclical monthly boost is daily-only)
                 if market_bias:
@@ -774,6 +841,12 @@ def recommend(
                         result = _apply_concentration_filter(result, conc_check)
                     except Exception:
                         pass
+                result["strategy_tags"] = extract_strategy_tags(result.get("signals") or [])
+                result["plain_summary"] = build_plain_summary(
+                    result.get("direction", "NEUTRAL"),
+                    result.get("signals") or [],
+                )
+                final_by_ticker[t_upper] = result
                 all_results.append(result)
 
     # Separate by direction and sort
@@ -781,6 +854,18 @@ def recommend(
     buys = sorted([r for r in all_results if r["direction"] == "BUY"], key=lambda x: -x["score"])
     sells = sorted([r for r in all_results if r["direction"] == "SELL"], key=lambda x: x["score"])
     strong_sells = sorted([r for r in all_results if r["direction"] == "STRONG SELL"], key=lambda x: x["score"])
+
+    csv_stocks = sorted(
+        [r for r in final_by_ticker.values() if r.get("in_custom_csv")],
+        key=lambda x: (-abs(float(x.get("score") or 0)), str(x.get("ticker") or "")),
+    )
+
+    universe_breakdown = {
+        "total_symbols": len(stocks),
+        "nifty100_symbols": sum(1 for t in stocks if str(t).upper() in prov["nifty100_set"]),
+        "custom_csv_symbols": sum(1 for t in stocks if str(t).upper() in prov["custom_symbol_to_lists"]),
+        "custom_lists_count": prov["custom_lists_count"],
+    }
 
     short_term_buys = sorted(
         [
@@ -852,18 +937,20 @@ def recommend(
         "include_forming": bool(include_forming),
         "total_analyzed": len(stocks),
         "total_with_signals": len(all_results),
+        "universe_breakdown": universe_breakdown,
         "market_bias": market_bias,
         "today_market_events": today_market_events,
         "concentration_summary": concentration_summary,
         "active_regime": _ACTIVE_REGIME,
         "regime_weight_overrides_active": regime_weight_count,
         "data_freshness": data_freshness,
-        "strong_buys": strong_buys[:20],
-        "buys": buys[:20],
-        "sells": sells[:20],
-        "strong_sells": strong_sells[:20],
-        "short_term_buys": short_term_buys[:20],
-        "long_term_buys": long_term_buys[:20],
+        "strong_buys": strong_buys[:75],
+        "buys": buys[:75],
+        "sells": sells[:75],
+        "strong_sells": strong_sells[:75],
+        "short_term_buys": short_term_buys[:40],
+        "long_term_buys": long_term_buys[:40],
+        "csv_stocks": csv_stocks,
     }
 
     clean_result = _sanitize_json_safe(result)

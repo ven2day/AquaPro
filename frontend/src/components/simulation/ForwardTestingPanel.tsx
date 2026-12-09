@@ -15,8 +15,9 @@ import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { UniversePicker } from "@/components/UniversePicker";
+import { CanonicalSignalBadge } from "@/components/signals/UnifiedSignalView";
 import { STRATEGY_NAMES, type PerformanceAllResponse } from "@/components/simulation/StrategyPerformancePanel";
-import { Loader2, Play, RotateCcw, ShieldCheck } from "lucide-react";
+import { Loader2, Play, RotateCcw, Settings2, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/utils";
 
@@ -99,11 +100,15 @@ interface ForwardTestingPanelProps {
   fallbackUniverse?: string;
 }
 
-export function ForwardTestingPanel({ backtestResults, fallbackUniverse = "nifty50" }: ForwardTestingPanelProps) {
+export function ForwardTestingPanel({
+  backtestResults,
+  fallbackUniverse = "nifty100_plus_csv",
+}: ForwardTestingPanelProps) {
   const [forwardData, setForwardData] = useState<ForwardTestStatusResponse | null>(null);
   const [ftDraft, setFtDraft] = useState<ForwardTestConfig | null>(null);
   const [ftRunning, setFtRunning] = useState(false);
   const [ftSaving, setFtSaving] = useState(false);
+  const [showRules, setShowRules] = useState(false);
 
   const loadForwardStatus = useCallback(async () => {
     try {
@@ -122,17 +127,22 @@ export function ForwardTestingPanel({ backtestResults, fallbackUniverse = "nifty
   const handleToggleAutoForward = async () => {
     if (!ftDraft) return;
     const nextEnabled = !ftDraft.enabled;
+    const targetUniverse = fallbackUniverse || ftDraft.universe || "nifty100_plus_csv";
     setFtSaving(true);
     try {
-      const res = (await updateForwardTestConfig({ ...ftDraft, enabled: nextEnabled })) as {
+      const res = (await updateForwardTestConfig({
+        ...ftDraft,
+        universe: targetUniverse,
+        enabled: nextEnabled,
+      })) as {
         config: ForwardTestConfig;
       };
       setFtDraft(res.config);
       await loadForwardStatus();
       toast.success(
         nextEnabled
-          ? "Forward Auto-Paper ON (runs automatically during live NSE hours, ₹0 AI)"
-          : "Forward Auto-Paper paused",
+          ? "Live Auto-Paper ON (runs automatically during NSE hours at ₹0 AI cost)"
+          : "Live Auto-Paper paused",
       );
     } catch (e) {
       toast.error(errorMessage(e, "Failed to update forward test config"));
@@ -150,7 +160,8 @@ export function ForwardTestingPanel({ backtestResults, fallbackUniverse = "nifty
       };
       setFtDraft(res.config);
       await loadForwardStatus();
-      toast.success("Forward-testing rules saved");
+      setShowRules(false);
+      toast.success("Auto-Paper rules saved");
     } catch (e) {
       toast.error(errorMessage(e, "Failed to save forward config"));
     } finally {
@@ -161,17 +172,21 @@ export function ForwardTestingPanel({ backtestResults, fallbackUniverse = "nifty
   const handleRunForwardCycle = async () => {
     setFtRunning(true);
     try {
+      const activeUni = fallbackUniverse || ftDraft?.universe || "nifty100_plus_csv";
       if (ftDraft) {
-        await updateForwardTestConfig(ftDraft as unknown as Record<string, unknown>);
+        await updateForwardTestConfig({
+          ...(ftDraft as unknown as Record<string, unknown>),
+          universe: activeUni,
+        });
       }
-      const res = (await runForwardTestNow(ftDraft?.universe || fallbackUniverse, false)) as {
+      const res = (await runForwardTestNow(activeUni, false)) as {
         opened_count: number;
         closed_count: number;
         signals_detected: number;
       };
       await loadForwardStatus();
       toast.success(
-        `Forward cycle complete: ${res.opened_count} opened, ${res.closed_count} closed (${res.signals_detected} signals checked)`,
+        `Live cycle complete: ${res.opened_count} virtual trade(s) opened, ${res.closed_count} closed (${res.signals_detected} signals checked)`,
       );
     } catch (e) {
       toast.error(errorMessage(e, "Failed to run forward test cycle"));
@@ -191,11 +206,11 @@ export function ForwardTestingPanel({ backtestResults, fallbackUniverse = "nifty
   };
 
   const handleResetForward = async () => {
-    if (!confirm("Clear the forward-test paper ledger?")) return;
+    if (!confirm("Clear all virtual trades in the Auto-Paper ledger?")) return;
     try {
       await resetForwardTestLedger();
       await loadForwardStatus();
-      toast.success("Forward-test paper ledger cleared");
+      toast.success("Auto-Paper ledger cleared");
     } catch (e) {
       toast.error(errorMessage(e, "Failed to reset ledger"));
     }
@@ -216,18 +231,28 @@ export function ForwardTestingPanel({ backtestResults, fallbackUniverse = "nifty
       <CardHeader className="pb-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <CardTitle className="text-lg flex items-center gap-2">
+            <CardTitle className="text-base sm:text-lg flex items-center gap-2 flex-wrap">
               <ShieldCheck className="h-5 w-5 text-emerald-500" />
-              Live Forward Testing & Auto-Paper Mode
-              <Badge variant="outline" className="text-[11px] border-emerald-500/40 text-emerald-500">
-                Paper Only · ₹0 AI
+              Live Auto-Paper Mode
+              <Badge variant="outline" className="text-[11px] border-emerald-500/40 text-emerald-600 dark:text-emerald-400">
+                Paper Only · ₹0 AI Cost
               </Badge>
             </CardTitle>
             <p className="text-xs text-muted-foreground mt-1">
-              Tests past rules out-of-sample on live DhanHQ bars with realistic 0.15% round-trip slippage, SL/Target caps, and max concurrent positions.
+              Hands-free live paper testing on your active stock list: opens capped virtual trades when strategies fire and exits automatically at Stop-Loss, Target, or Max Hold days.
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => setShowRules((v) => !v)}
+              className="gap-1.5 text-xs"
+            >
+              <Settings2 className="h-3.5 w-3.5" />
+              {showRules ? "Hide Rules" : "Rules"}
+            </Button>
             {ftDraft && (
               <Button
                 type="button"
@@ -235,6 +260,7 @@ export function ForwardTestingPanel({ backtestResults, fallbackUniverse = "nifty
                 variant={ftDraft.enabled ? "default" : "outline"}
                 onClick={() => void handleToggleAutoForward()}
                 disabled={ftSaving}
+                className={ftDraft.enabled ? "bg-emerald-600 hover:bg-emerald-700 text-white" : ""}
               >
                 {ftDraft.enabled ? "Auto-Loop: ON" : "Auto-Loop: OFF"}
               </Button>
@@ -247,18 +273,30 @@ export function ForwardTestingPanel({ backtestResults, fallbackUniverse = "nifty
               className="gap-1.5"
             >
               {ftRunning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
-              Run Forward Cycle (₹0)
+              Run Cycle Now
             </Button>
           </div>
         </div>
+
+        {ftDraft && !showRules && (
+          <div className="flex flex-wrap items-center gap-2 pt-2 text-[11px] text-muted-foreground">
+            <span>
+              Active Rules: <strong>{ftDraft.hold_days}d</strong> max hold · SL{" "}
+              <strong>-{ftDraft.stop_loss_pct}%</strong> · Target{" "}
+              <strong>+{ftDraft.target_pct}%</strong> · Max{" "}
+              <strong>{ftDraft.max_open_trades}</strong> open trades (₹
+              {ftDraft.capital_per_trade.toLocaleString("en-IN")} each)
+            </span>
+          </div>
+        )}
       </CardHeader>
 
       <CardContent className="space-y-4">
-        {ftDraft && (
+        {ftDraft && showRules && (
           <div className="rounded-lg border border-border bg-muted/20 p-3 space-y-3">
             <div className="grid grid-cols-2 sm:grid-cols-6 gap-2.5 items-end">
               <div className="col-span-2">
-                <label className="text-[11px] text-muted-foreground block mb-1">Forward Universe</label>
+                <label className="text-[11px] text-muted-foreground block mb-1">Auto-Paper Universe</label>
                 <UniversePicker
                   variant="select"
                   value={ftDraft.universe}
@@ -327,8 +365,8 @@ export function ForwardTestingPanel({ backtestResults, fallbackUniverse = "nifty
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
               <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[11px] text-muted-foreground mr-1">Active Strategies:</span>
-                {(["gap", "volume", "breakout", "sr_bounce"] as const).map((k) => {
+                <span className="text-[11px] text-muted-foreground mr-1">Enabled Strategies:</span>
+                {(["breakout", "volume", "gap", "sr_bounce"] as const).map((k) => {
                   const active = ftDraft.strategies.includes(k);
                   return (
                     <Button
@@ -345,12 +383,12 @@ export function ForwardTestingPanel({ backtestResults, fallbackUniverse = "nifty
                 })}
               </div>
               <div className="flex items-center gap-1.5">
-                <Button type="button" size="sm" variant="outline" className="h-7 text-xs" onClick={() => void handleSaveForwardConfig()} disabled={ftSaving}>
+                <Button type="button" size="sm" onClick={() => void handleSaveForwardConfig()} disabled={ftSaving} className="h-7 text-xs">
                   Save Rules
                 </Button>
                 <Button type="button" size="sm" variant="ghost" className="h-7 text-xs text-muted-foreground gap-1" onClick={() => void handleResetForward()}>
                   <RotateCcw className="h-3 w-3" />
-                  Reset
+                  Clear Ledger
                 </Button>
               </div>
             </div>
@@ -359,117 +397,117 @@ export function ForwardTestingPanel({ backtestResults, fallbackUniverse = "nifty
 
         {forwardData && (
           <>
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs">
-              <div className="rounded-md border border-border p-2.5">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+              <div className="rounded-md border border-border p-3">
                 <p className="text-muted-foreground">Open / Closed</p>
-                <p className="text-base font-bold tabular-nums">
+                <p className="text-lg font-bold tabular-nums mt-0.5">
                   {forwardData.overall.open_trades} / {forwardData.overall.closed_trades}
                 </p>
               </div>
-              <div className="rounded-md border border-border p-2.5">
-                <p className="text-muted-foreground">Forward Win Rate</p>
-                <p className={`text-base font-bold tabular-nums ${forwardData.overall.win_rate >= 55 ? "text-emerald-500" : ""}`}>
-                  {forwardData.overall.win_rate}%
+              <div className="rounded-md border border-border p-3">
+                <p className="text-muted-foreground">Live Win Rate</p>
+                <p className={`text-lg font-bold tabular-nums mt-0.5 ${forwardData.overall.win_rate >= 55 ? "text-emerald-500" : ""}`}>
+                  {forwardData.overall.closed_trades > 0 ? `${forwardData.overall.win_rate}%` : "—"}
                 </p>
               </div>
-              <div className="rounded-md border border-border p-2.5">
-                <p className="text-muted-foreground">Realized P&L (Net)</p>
-                <p className={`text-base font-bold tabular-nums ${forwardData.overall.realized_pnl_inr >= 0 ? "text-emerald-500" : "text-red-500"}`}>
+              <div className="rounded-md border border-border p-3">
+                <p className="text-muted-foreground">Realized P&amp;L (Net)</p>
+                <p className={`text-lg font-bold tabular-nums mt-0.5 ${forwardData.overall.realized_pnl_inr >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
                   {forwardData.overall.realized_pnl_inr >= 0 ? "+" : ""}₹{forwardData.overall.realized_pnl_inr.toLocaleString("en-IN")}
                 </p>
               </div>
-              <div className="rounded-md border border-border p-2.5">
-                <p className="text-muted-foreground">Unrealized P&L</p>
-                <p className={`text-base font-bold tabular-nums ${forwardData.overall.unrealized_pnl_inr >= 0 ? "text-emerald-500" : "text-red-500"}`}>
+              <div className="rounded-md border border-border p-3">
+                <p className="text-muted-foreground">Unrealized P&amp;L</p>
+                <p className={`text-lg font-bold tabular-nums mt-0.5 ${forwardData.overall.unrealized_pnl_inr >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
                   {forwardData.overall.unrealized_pnl_inr >= 0 ? "+" : ""}₹{forwardData.overall.unrealized_pnl_inr.toLocaleString("en-IN")}
-                </p>
-              </div>
-              <div className="rounded-md border border-border p-2.5">
-                <p className="text-muted-foreground">Max Drawdown</p>
-                <p className="text-base font-bold tabular-nums text-amber-500">
-                  {forwardData.overall.max_drawdown_pct}%
                 </p>
               </div>
             </div>
 
             <div>
               <div className="flex items-center justify-between mb-1.5">
-                <p className="text-xs font-semibold">Backtest vs. Live Forward Scorecard (Net after slippage)</p>
+                <p className="text-xs font-semibold">Strategy Scorecard (After 0.15% Slippage)</p>
                 {forwardData.runtime?.last_run_at_ist && (
                   <span className="text-[11px] text-muted-foreground">
-                    Last cycle: {forwardData.runtime.last_run_at_ist}
+                    Last run: {forwardData.runtime.last_run_at_ist}
                   </span>
                 )}
               </div>
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead className="text-xs">Strategy</TableHead>
-                    <TableHead className="text-xs text-right">Backtest Win%</TableHead>
-                    <TableHead className="text-xs text-right">Forward Win%</TableHead>
-                    <TableHead className="text-xs text-right">Net Avg%</TableHead>
-                    <TableHead className="text-xs text-right">Profit Factor</TableHead>
-                    <TableHead className="text-xs text-right">Open / Closed</TableHead>
-                    <TableHead className="text-xs text-right">Net P&L</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {(["gap", "volume", "breakout", "sr_bounce"] as const).map((k) => {
-                    const fwd = forwardData.scorecard[k];
-                    const btKey = `day_${ftDraft?.hold_days || 3}`;
-                    const btStats = backtestResults?.strategies?.[k]?.hold_periods?.[btKey] || backtestResults?.strategies?.[k]?.hold_periods?.day_3;
-                    return (
-                      <TableRow key={k}>
-                        <TableCell className="font-medium text-xs sm:text-sm">{STRATEGY_NAMES[k]}</TableCell>
-                        <TableCell className="text-right text-xs tabular-nums">
-                          {btStats ? `${btStats.win_rate}% (${btStats.avg_return >= 0 ? "+" : ""}${btStats.avg_return}%)` : "-"}
-                        </TableCell>
-                        <TableCell className={`text-right font-semibold text-xs tabular-nums ${fwd?.closed_trades && fwd.win_rate >= 55 ? "text-emerald-500" : ""}`}>
-                          {fwd?.closed_trades ? `${fwd.win_rate}%` : "-"}
-                        </TableCell>
-                        <TableCell className={`text-right text-xs tabular-nums ${fwd?.closed_trades ? (fwd.avg_net_return >= 0 ? "text-emerald-500" : "text-red-500") : ""}`}>
-                          {fwd?.closed_trades ? `${fwd.avg_net_return >= 0 ? "+" : ""}${fwd.avg_net_return}%` : "-"}
-                        </TableCell>
-                        <TableCell className="text-right text-xs tabular-nums">{fwd?.closed_trades ? fwd.profit_factor : "-"}</TableCell>
-                        <TableCell className="text-right text-xs tabular-nums">
-                          {fwd ? `${fwd.open_trades} / ${fwd.closed_trades}` : "0 / 0"}
-                        </TableCell>
-                        <TableCell className={`text-right text-xs tabular-nums ${(fwd?.net_pnl_inr || 0) >= 0 ? "text-emerald-500" : "text-red-500"}`}>
-                          ₹{(fwd?.net_pnl_inr || 0).toLocaleString("en-IN")}
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
+              <div className="rounded-lg border border-border overflow-hidden">
+                <Table>
+                  <TableHeader>
+                    <TableRow className="bg-muted/30">
+                      <TableHead className="text-xs">Strategy</TableHead>
+                      <TableHead className="text-xs text-right">60d Historical Win%</TableHead>
+                      <TableHead className="text-xs text-right">Live Forward Win%</TableHead>
+                      <TableHead className="text-xs text-right">Avg Net Return</TableHead>
+                      <TableHead className="text-xs text-right">Open / Closed</TableHead>
+                      <TableHead className="text-xs text-right">Net P&amp;L</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {(["breakout", "volume", "gap", "sr_bounce"] as const).map((k) => {
+                      const fwd = forwardData.scorecard[k];
+                      const btKey = `day_${ftDraft?.hold_days || 3}`;
+                      const btStats =
+                        backtestResults?.strategies?.[k]?.hold_periods?.[btKey] ||
+                        backtestResults?.strategies?.[k]?.hold_periods?.day_3;
+                      return (
+                        <TableRow key={k}>
+                          <TableCell className="font-medium text-xs sm:text-sm">{STRATEGY_NAMES[k]}</TableCell>
+                          <TableCell className="text-right text-xs tabular-nums text-muted-foreground">
+                            {btStats ? `${btStats.win_rate}% (${btStats.avg_return >= 0 ? "+" : ""}${btStats.avg_return}%)` : "—"}
+                          </TableCell>
+                          <TableCell className={`text-right font-semibold text-xs tabular-nums ${fwd?.closed_trades && fwd.win_rate >= 55 ? "text-emerald-500" : ""}`}>
+                            {fwd?.closed_trades ? `${fwd.win_rate}%` : "—"}
+                          </TableCell>
+                          <TableCell className={`text-right text-xs tabular-nums ${fwd?.closed_trades ? (fwd.avg_net_return >= 0 ? "text-emerald-500" : "text-rose-500") : "text-muted-foreground"}`}>
+                            {fwd?.closed_trades ? `${fwd.avg_net_return >= 0 ? "+" : ""}${fwd.avg_net_return}%` : "—"}
+                          </TableCell>
+                          <TableCell className="text-right text-xs tabular-nums">
+                            {fwd ? `${fwd.open_trades} / ${fwd.closed_trades}` : "0 / 0"}
+                          </TableCell>
+                          <TableCell className={`text-right text-xs tabular-nums font-medium ${(fwd?.net_pnl_inr || 0) >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
+                            ₹{(fwd?.net_pnl_inr || 0).toLocaleString("en-IN")}
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              </div>
             </div>
 
             {forwardData.trades.length > 0 && (
               <div>
-                <p className="text-xs font-semibold mb-1.5">Forward Paper Trades Ledger</p>
-                <ScrollArea className="h-[280px] rounded-md border border-border">
+                <p className="text-xs font-semibold mb-1.5">Auto-Paper Virtual Trades</p>
+                <ScrollArea className="h-[280px] rounded-lg border border-border">
                   <Table>
                     <TableHeader>
-                      <TableRow>
+                      <TableRow className="bg-muted/30">
+                        <TableHead className="text-xs">Stock</TableHead>
+                        <TableHead className="text-xs">Signal</TableHead>
                         <TableHead className="text-xs">Strategy</TableHead>
-                        <TableHead className="text-xs">Ticker</TableHead>
                         <TableHead className="text-xs">Date</TableHead>
                         <TableHead className="text-xs text-right">Entry</TableHead>
                         <TableHead className="text-xs text-right">Mark / Exit</TableHead>
                         <TableHead className="text-xs text-right">Held</TableHead>
-                        <TableHead className="text-xs text-right">Net P&L</TableHead>
+                        <TableHead className="text-xs text-right">Net P&amp;L</TableHead>
                         <TableHead className="text-xs">Status</TableHead>
-                        <TableHead className="text-xs w-16"></TableHead>
+                        <TableHead className="text-xs w-16" />
                       </TableRow>
                     </TableHeader>
                     <TableBody>
                       {forwardData.trades.map((tr) => (
                         <TableRow key={tr.id}>
-                          <TableCell className="text-xs font-medium">{STRATEGY_NAMES[tr.strategy] || tr.strategy}</TableCell>
-                          <TableCell className="text-xs">
-                            <span className="font-semibold">{tr.ticker}</span>{" "}
-                            <span className="text-[10px] text-muted-foreground">({tr.direction})</span>
+                          <TableCell className="text-xs font-semibold">{tr.ticker}</TableCell>
+                          <TableCell>
+                            <CanonicalSignalBadge
+                              direction={tr.direction === "LONG" ? "BUY" : "SELL"}
+                              size="xs"
+                            />
                           </TableCell>
+                          <TableCell className="text-xs">{STRATEGY_NAMES[tr.strategy] || tr.strategy}</TableCell>
                           <TableCell className="text-xs text-muted-foreground">{tr.signal_date}</TableCell>
                           <TableCell className="text-xs text-right tabular-nums">₹{tr.entry_price}</TableCell>
                           <TableCell className="text-xs text-right tabular-nums">
@@ -478,7 +516,7 @@ export function ForwardTestingPanel({ backtestResults, fallbackUniverse = "nifty
                           <TableCell className="text-xs text-right tabular-nums">
                             {tr.trading_days_held}/{tr.hold_days_target}d
                           </TableCell>
-                          <TableCell className={`text-xs text-right tabular-nums ${tr.net_pnl_pct >= 0 ? "text-emerald-500" : "text-red-500"}`}>
+                          <TableCell className={`text-xs text-right tabular-nums font-medium ${tr.net_pnl_pct >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
                             {tr.net_pnl_pct >= 0 ? "+" : ""}{tr.net_pnl_pct}% (₹{tr.net_pnl_inr})
                           </TableCell>
                           <TableCell className="text-xs">

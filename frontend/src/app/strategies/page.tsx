@@ -1,103 +1,378 @@
 "use client";
 
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { Card, CardContent } from "@/components/ui/card";
+import { getPerformanceAll, getRecommendations, getWatchlist } from "@/lib/api";
+import {
+  useRecommendationWorkflowStore,
+  type CanonicalStrategyKey,
+  type RecommendationInterval,
+  type RecommendationItem,
+  type RecommendationsPayload,
+} from "@/lib/store";
+import type { WatchlistItem } from "@/lib/types";
+import type { PerformanceAllResponse } from "@/components/simulation/StrategyPerformancePanel";
+import { useVisibleInterval } from "@/hooks/useVisibleInterval";
+import { GlobalUniverseBar } from "@/components/GlobalUniverseBar";
+import {
+  CANONICAL_STRATEGIES,
+  CANONICAL_STRATEGY_ORDER,
+  UnifiedSignalTable,
+  inferStrategyTags,
+} from "@/components/signals/UnifiedSignalView";
+import { HelpSection } from "@/components/HelpSection";
 import { Badge } from "@/components/ui/badge";
-import { ArrowRight, Target, BarChart3, TrendingUp, Zap } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
+import { errorMessage, formatISTTime } from "@/lib/utils";
+import { toast } from "sonner";
+import {
+  ArrowRight,
+  Award,
+  BarChart3,
+  Loader2,
+  Search,
+  Sparkles,
+  Target,
+} from "lucide-react";
 
-const strategies = [
+const strategiesHelp = [
   {
-    id: "support-resistance",
-    title: "Support & Resistance",
-    description: "Calculate key S1-S3 / R1-R3 levels and daily Pivot Points for any stock. Identify buy zones (near support) and sell zones (near resistance).",
-    icon: Target,
-    color: "text-blue-600",
-    bgColor: "bg-blue-50 dark:bg-blue-950/40",
-    borderColor: "border-blue-200 dark:border-blue-800",
-    tags: ["S/R Levels", "Pivot Points", "Intraday"],
-    cost: "Free",
-    href: "/strategies/support-resistance",
+    question: "Why are all strategies shown in one unified table now?",
+    answer:
+      "Previously, Breakout, Volume, Gap, Support/Resistance, and Cyclical strategies each had separate pages and different badge formats.\n\nNow every strategy evaluates your active list (NIFTY 100 + My CSV) using one shared signal score, conviction meter, and ATR Entry / Stop-Loss / Target plan — so you can compare strategies side by side without confusion.",
   },
   {
-    id: "cyclical",
-    title: "Cyclical Patterns",
-    description: "Discover monthly seasonality, day-of-week patterns, and sector rotation cycles. Find which months a stock historically rallies or dips.",
-    icon: BarChart3,
-    color: "text-purple-600",
-    bgColor: "bg-purple-50 dark:bg-purple-950/40",
-    borderColor: "border-purple-200 dark:border-purple-800",
-    tags: ["Seasonality", "Sector Rotation", "Day-of-Week"],
-    cost: "Free",
-    href: "/strategies/cyclical",
-  },
-  {
-    id: "momentum",
-    title: "Momentum & Breakout",
-    description: "Use the Scanner to find stocks with gap ups, volume spikes, and breakouts. Then run AI analysis on the top picks.",
-    icon: Zap,
-    color: "text-orange-600",
-    bgColor: "bg-orange-50 dark:bg-orange-950/40",
-    borderColor: "border-orange-200 dark:border-orange-800",
-    tags: ["Gap", "Volume", "Breakout"],
-    cost: "Free (scan) + API (analysis)",
-    href: "/scanner",
-  },
-  {
-    id: "ai-analysis",
-    title: "AI Multi-Agent Analysis",
-    description: "Full 10-agent AI pipeline: technicals, fundamentals, news, sentiment, bull/bear debate, risk assessment. Gets you entry/SL/target.",
-    icon: TrendingUp,
-    color: "text-green-600",
-    bgColor: "bg-green-50 dark:bg-green-950/40",
-    borderColor: "border-green-200 dark:border-green-800",
-    tags: ["AI Powered", "Entry/SL/Target", "Debate"],
-    cost: "~₹0–20 per analysis (Gemini)",
-    href: "/analysis",
+    question: "What does the 60-Day Win Rate badge on a strategy card mean?",
+    answer:
+      "Click \"Check 60-Day Win Rates\" to measure how often each strategy's historical signals were profitable 3 trading days later across your selected stock universe (₹0 AI cost). Strategies above 55% win rate have the strongest current market edge.",
   },
 ];
 
-export default function StrategiesHub() {
+const PERF_KEY_MAP: Partial<Record<CanonicalStrategyKey, "gap" | "volume" | "breakout" | "sr_bounce">> = {
+  breakout: "breakout",
+  volume: "volume",
+  sr_bounce: "sr_bounce",
+  gap: "gap",
+};
+
+export default function StrategiesPage() {
+  const workflow = useRecommendationWorkflowStore();
+  const universe = workflow.universe || "nifty100_plus_csv";
+  const interval = workflow.interval || "1d";
+  const liveMode = workflow.liveMode;
+
+  const [selectedStrategy, setSelectedStrategy] = useState<"all" | CanonicalStrategyKey>("all");
+  const [payload, setPayload] = useState<RecommendationsPayload | null>(workflow.data);
+  const [loading, setLoading] = useState<boolean>(!workflow.data);
+  const [lastUpdated, setLastUpdated] = useState<string | null>(null);
+  const [watchlistTickers, setWatchlistTickers] = useState<string[]>([]);
+
+  const [perfData, setPerfData] = useState<PerformanceAllResponse | null>(null);
+  const [measuringPerf, setMeasuringPerf] = useState(false);
+
+  const fetchSignals = useCallback(
+    (opts?: { forceRefresh?: boolean; silent?: boolean }) =>
+      Promise.all([
+        getRecommendations(
+          universe,
+          1,
+          Boolean(opts?.forceRefresh),
+          interval,
+          true,
+        ) as Promise<RecommendationsPayload>,
+        getWatchlist().catch(() => []) as Promise<WatchlistItem[]>,
+      ])
+        .then(([res, wl]) => {
+          setPayload(res);
+          setLastUpdated(formatISTTime(new Date()));
+          setWatchlistTickers((wl || []).map((w) => w.ticker));
+        })
+        .catch((e) => {
+          if (!opts?.silent) toast.error(errorMessage(e, "Failed to load strategy signals"));
+        })
+        .finally(() => setLoading(false)),
+    [universe, interval],
+  );
+
+  useEffect(() => {
+    void fetchSignals({ silent: true });
+  }, [fetchSignals]);
+
+  useVisibleInterval(
+    () => {
+      void fetchSignals({ silent: true });
+    },
+    liveMode ? 60_000 : null,
+  );
+
+  const handleMeasureWinRates = async () => {
+    setMeasuringPerf(true);
+    try {
+      const res = (await getPerformanceAll(universe, 60)) as PerformanceAllResponse;
+      setPerfData(res);
+      toast.success("60-day historical win rates calculated across strategies");
+    } catch (e) {
+      toast.error(errorMessage(e, "Failed to measure 60-day win rates"));
+    } finally {
+      setMeasuringPerf(false);
+    }
+  };
+
+  const allItems = useMemo<RecommendationItem[]>(() => {
+    if (!payload) return [];
+    const ranked = [
+      ...(payload.strong_buys || []),
+      ...(payload.buys || []),
+      ...(payload.strong_sells || []),
+      ...(payload.sells || []),
+    ];
+    const seen = new Set(ranked.map((r) => r.ticker));
+    const extras = (payload.csv_stocks || []).filter(
+      (c) => !seen.has(c.ticker) && (c.signals?.length || 0) > 0,
+    );
+    return [...ranked, ...extras];
+  }, [payload]);
+
+  const countsByStrategy = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const k of CANONICAL_STRATEGY_ORDER) map[k] = 0;
+    for (const item of allItems) {
+      const tags = inferStrategyTags(item.signals, item.strategy_tags);
+      for (const t of tags) map[t] = (map[t] || 0) + 1;
+    }
+    return map;
+  }, [allItems]);
+
+  const visibleItems = useMemo(() => {
+    if (selectedStrategy === "all") return allItems;
+    return allItems.filter((item) =>
+      inferStrategyTags(item.signals, item.strategy_tags).includes(selectedStrategy),
+    );
+  }, [allItems, selectedStrategy]);
+
+  const activeMeta = selectedStrategy === "all" ? null : CANONICAL_STRATEGIES[selectedStrategy];
+
   return (
-    <div className="p-6 space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold">Strategies</h1>
-        <p className="text-sm text-muted-foreground">Pick a strategy to analyze stocks. Free strategies use only historical price data — no API cost.</p>
+    <div className="p-3 sm:p-5 space-y-4 max-w-[1440px] mx-auto">
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <div>
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight flex items-center gap-2">
+            <Target className="h-5 w-5 text-primary" />
+            Strategies Explorer
+          </h1>
+          <p className="text-xs sm:text-sm text-muted-foreground mt-0.5">
+            Click any strategy family below to see plain-English rules, 60-day win rates, and live matching stocks from NIFTY 100 + your CSV list.
+          </p>
+        </div>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="h-8 text-xs gap-1.5 self-start sm:self-auto"
+          onClick={() => void handleMeasureWinRates()}
+          disabled={measuringPerf}
+        >
+          {measuringPerf ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : (
+            <Award className="h-3.5 w-3.5 text-amber-500" />
+          )}
+          {perfData ? "Refresh 60-Day Win Rates" : "Check 60-Day Win Rates (₹0)"}
+        </Button>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {strategies.map((strategy) => (
-          <Link key={strategy.id} href={strategy.href}>
-            <Card className={`h-full hover:shadow-md transition-all hover:border-${strategy.color.split("-")[1]}-300 cursor-pointer group ${strategy.borderColor}`}>
-              <CardContent className="p-5">
-                <div className="flex items-start gap-4">
-                  <div className={`p-3 rounded-xl ${strategy.bgColor}`}>
-                    <strategy.icon className={`h-6 w-6 ${strategy.color}`} />
+      {/* Global Universe + Timeframe + Live Auto-Refresh */}
+      <GlobalUniverseBar
+        universe={universe}
+        onUniverseChange={(slug) => {
+          setLoading(true);
+          workflow.setUniverse(slug);
+        }}
+        interval={interval}
+        onIntervalChange={(iv: RecommendationInterval) => {
+          setLoading(true);
+          workflow.setInterval(iv);
+        }}
+        liveMode={liveMode}
+        onLiveModeChange={(v) => workflow.setLiveMode(v)}
+        onRefresh={() => {
+          setLoading(true);
+          void fetchSignals({ forceRefresh: true });
+        }}
+        loading={loading}
+        lastUpdatedLabel={lastUpdated ? `Updated ${lastUpdated}` : null}
+        activeRegime={payload?.active_regime}
+        breakdown={payload?.universe_breakdown}
+      />
+
+      {/* 6 Strategy Family Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+        {CANONICAL_STRATEGY_ORDER.map((key) => {
+          const meta = CANONICAL_STRATEGIES[key];
+          const Icon = meta.icon;
+          const active = selectedStrategy === key;
+          const count = countsByStrategy[key] || 0;
+          const perfKey = PERF_KEY_MAP[key];
+          const day3Stats = perfKey ? perfData?.strategies?.[perfKey]?.hold_periods?.day_3 : undefined;
+
+          return (
+            <Card
+              key={key}
+              onClick={() => setSelectedStrategy((cur) => (cur === key ? "all" : key))}
+              className={`py-0 cursor-pointer transition-all ${
+                active
+                  ? "border-primary ring-1 ring-primary/30 shadow-sm"
+                  : "hover:border-primary/40"
+              }`}
+            >
+              <CardContent className="p-3.5 space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <div className={`p-1.5 rounded-lg border ${meta.pillClass}`}>
+                      <Icon className="h-4 w-4" />
+                    </div>
+                    <div>
+                      <h3 className="font-semibold text-sm leading-tight">{meta.label}</h3>
+                      <span className="text-[11px] text-muted-foreground">
+                        {count} live stock{count === 1 ? "" : "s"} firing
+                      </span>
+                    </div>
                   </div>
-                  <div className="flex-1">
-                    <div className="flex items-center justify-between">
-                      <h3 className="font-semibold text-lg">{strategy.title}</h3>
-                      <ArrowRight className="h-4 w-4 text-muted-foreground group-hover:translate-x-1 transition-transform" />
-                    </div>
-                    <p className="text-sm text-muted-foreground mt-1 leading-relaxed">
-                      {strategy.description}
-                    </p>
-                    <div className="flex items-center gap-2 mt-3 flex-wrap">
-                      {strategy.tags.map((tag) => (
-                        <Badge key={tag} variant="outline" className="text-xs">
-                          {tag}
-                        </Badge>
-                      ))}
-                      <Badge variant="outline" className={strategy.cost === "Free" ? "bg-green-50 text-green-700 border-green-200 dark:bg-green-950/40 dark:text-green-300 dark:border-green-800" : "bg-yellow-50 text-yellow-700 border-yellow-200 dark:bg-yellow-950/40 dark:text-yellow-300 dark:border-yellow-800"}>
-                        {strategy.cost}
-                      </Badge>
-                    </div>
+                  {day3Stats ? (
+                    <Badge
+                      variant="outline"
+                      className={`text-[10px] font-mono ${
+                        day3Stats.win_rate >= 55
+                          ? "border-emerald-500/40 text-emerald-600 dark:text-emerald-400"
+                          : "text-muted-foreground"
+                      }`}
+                    >
+                      3d Win: {day3Stats.win_rate}%
+                    </Badge>
+                  ) : (
+                    <Badge variant="outline" className="text-[10px]">
+                      {active ? "Selected" : "Filter"}
+                    </Badge>
+                  )}
+                </div>
+                <p className="text-xs text-muted-foreground leading-relaxed">{meta.description}</p>
+              </CardContent>
+            </Card>
+          );
+        })}
+      </div>
+
+      {/* Selected Strategy Plain-English Explainer Banner */}
+      <Card className="py-0 bg-muted/25">
+        <CardContent className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="space-y-0.5">
+            <div className="flex items-center gap-2">
+              <Sparkles className="h-4 w-4 text-primary" />
+              <span className="text-sm font-semibold">
+                {activeMeta ? `${activeMeta.label} — Plain-English Rule` : "All Combined Strategies (Confluence View)"}
+              </span>
+              <Badge variant="secondary" className="text-[11px]">
+                {visibleItems.length} stock{visibleItems.length === 1 ? "" : "s"}
+              </Badge>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              {activeMeta
+                ? activeMeta.howItWorks
+                : "Showing stocks across NIFTY 100 + My CSV ranked by total multi-strategy confluence. Click any strategy card above to isolate a single strategy."}
+            </p>
+          </div>
+          {selectedStrategy !== "all" && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-7 text-xs shrink-0"
+              onClick={() => setSelectedStrategy("all")}
+            >
+              Show All Strategies
+            </Button>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Homogenized Live Signals Table for Selected Strategy */}
+      {loading && !payload ? (
+        <Card>
+          <CardContent className="py-14 text-center space-y-2">
+            <Loader2 className="h-6 w-6 animate-spin mx-auto text-primary" />
+            <p className="text-xs text-muted-foreground">Loading live strategy matches...</p>
+          </CardContent>
+        </Card>
+      ) : (
+        <UnifiedSignalTable
+          items={visibleItems}
+          watchlistTickers={watchlistTickers}
+          defaultInterval={interval}
+          emptyTitle={
+            activeMeta
+              ? `No stocks currently triggering ${activeMeta.label}`
+              : "No active strategy triggers right now"
+          }
+          emptyDescription="Select another strategy card above, switch timeframe (1D / 4H / 2H), or add tickers to your CSV list."
+        />
+      )}
+
+      {/* Single-Stock Deep Calculators (Clean Secondary Strip) */}
+      <div className="pt-2 space-y-2">
+        <h2 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+          Single-Stock Deep Calculators
+        </h2>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <Link href="/strategies/support-resistance">
+            <Card className="py-0 h-full hover:border-primary/40 transition-colors cursor-pointer">
+              <CardContent className="p-3.5 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <Target className="h-4 w-4 text-violet-500 shrink-0" />
+                  <div>
+                    <p className="text-sm font-semibold">Pivot Points &amp; S1–S3 / R1–R3</p>
+                    <p className="text-xs text-muted-foreground">Exact support &amp; resistance price zones for one stock</p>
                   </div>
                 </div>
+                <ArrowRight className="h-4 w-4 text-muted-foreground shrink-0" />
               </CardContent>
             </Card>
           </Link>
-        ))}
+
+          <Link href="/strategies/cyclical">
+            <Card className="py-0 h-full hover:border-primary/40 transition-colors cursor-pointer">
+              <CardContent className="p-3.5 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <BarChart3 className="h-4 w-4 text-teal-500 shrink-0" />
+                  <div>
+                    <p className="text-sm font-semibold">Monthly Seasonality &amp; Sectors</p>
+                    <p className="text-xs text-muted-foreground">5-year calendar-month win rates &amp; sector rotation</p>
+                  </div>
+                </div>
+                <ArrowRight className="h-4 w-4 text-muted-foreground shrink-0" />
+              </CardContent>
+            </Card>
+          </Link>
+
+          <Link href="/analysis">
+            <Card className="py-0 h-full hover:border-primary/40 transition-colors cursor-pointer">
+              <CardContent className="p-3.5 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <Search className="h-4 w-4 text-emerald-500 shrink-0" />
+                  <div>
+                    <p className="text-sm font-semibold">10-Agent AI Deep Analysis</p>
+                    <p className="text-xs text-muted-foreground">Full fundamentals, news, Bull/Bear debate &amp; trade plan</p>
+                  </div>
+                </div>
+                <ArrowRight className="h-4 w-4 text-muted-foreground shrink-0" />
+              </CardContent>
+            </Card>
+          </Link>
+        </div>
       </div>
+
+      <HelpSection title="How Strategies & Live Signals Fit Together" items={strategiesHelp} />
     </div>
   );
 }
