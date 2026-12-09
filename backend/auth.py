@@ -18,6 +18,7 @@ import json
 import os
 import secrets
 import sqlite3
+import threading
 import time
 from http.cookies import SimpleCookie
 from urllib.parse import urlsplit
@@ -33,6 +34,9 @@ CSRF_COOKIE = "trading_agent_csrf"
 CSRF_HEADER = "x-csrf-token"
 SESSION_TTL_SECONDS = 12 * 60 * 60
 SESSION_REVOCATIONS_SETTING = "auth_session_revocations"
+_REVOKED_CACHE_TTL_SECONDS = 5.0
+_REVOKED_CACHE: tuple[float, frozenset[str]] | None = None
+_REVOKED_CACHE_LOCK = threading.Lock()
 
 
 def _env_mode() -> str:
@@ -188,6 +192,12 @@ def _active_revocations(entries: object, now: float) -> list[dict]:
 
 
 def _session_revoked(nonce: str) -> bool:
+    global _REVOKED_CACHE
+    mono = time.monotonic()
+    with _REVOKED_CACHE_LOCK:
+        cached = _REVOKED_CACHE
+        if cached is not None and 0.0 <= (mono - cached[0]) < _REVOKED_CACHE_TTL_SECONDS:
+            return nonce in cached[1]
     now = time.time()
     try:
         with get_db() as conn:
@@ -204,7 +214,10 @@ def _session_revoked(nonce: str) -> bool:
                     )
                 else:
                     conn.execute("DELETE FROM settings WHERE key = ?", (SESSION_REVOCATIONS_SETTING,))
-            return any(entry.get("nonce") == nonce for entry in active)
+            revoked_set = frozenset(entry["nonce"] for entry in active)
+            with _REVOKED_CACHE_LOCK:
+                _REVOKED_CACHE = (mono, revoked_set)
+            return nonce in revoked_set
     except (TypeError, ValueError, json.JSONDecodeError, sqlite3.Error):
         # A malformed optional revocation record must not make every session
         # unusable; the HMAC and TTL checks remain authoritative.
@@ -212,6 +225,7 @@ def _session_revoked(nonce: str) -> bool:
 
 
 def revoke_session(value: str | None) -> None:
+    global _REVOKED_CACHE
     payload = _session_payload(value)
     if not payload:
         return
@@ -234,6 +248,8 @@ def revoke_session(value: str | None) -> None:
             "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
             (SESSION_REVOCATIONS_SETTING, json.dumps(active)),
         )
+    with _REVOKED_CACHE_LOCK:
+        _REVOKED_CACHE = None
 
 
 def valid_session(value: str | None) -> bool:
