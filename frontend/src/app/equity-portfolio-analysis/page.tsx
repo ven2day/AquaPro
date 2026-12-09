@@ -15,7 +15,7 @@ import {
 } from "@/lib/api";
 import { PositionsPanel } from "@/components/portfolio/PositionsPanel";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -49,7 +49,9 @@ const equityHelp = [
 
 type DhanStatus = {
   configured: boolean;
+  has_token?: boolean;
   token_active: boolean;
+  token_error?: string;
   masked_client_id?: string;
   token_updated_at?: string;
   auth_mode?: string;
@@ -418,7 +420,7 @@ function EquityPortfolioAnalysisContent() {
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold flex items-center gap-2">
-            <Wallet className="h-6 w-6" /> Equity portfolio analysis
+            <Wallet className="h-6 w-6" /> Equity Portfolio Analysis
           </h1>
           <p className="text-sm text-muted-foreground">Read-only DhanHQ v2 &amp; local holdings review with stored daily insights</p>
         </div>
@@ -434,15 +436,16 @@ function EquityPortfolioAnalysisContent() {
         <Card className="border-amber-200 dark:border-amber-800">
           <CardContent className="p-5 flex flex-wrap items-center justify-between gap-4">
             <div>
-              <p className="font-medium">DhanHQ v2 token not active</p>
-              <p className="text-sm text-muted-foreground">
-                Activate your DhanHQ v2 token in the Dhan Hub to sync live holdings, or add positions manually below.
+              <p className="font-medium flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4 text-amber-500" />
+                {status?.has_token ? "DhanHQ v2 token expired or invalid" : "DhanHQ v2 token not active"}
+              </p>
+              <p className="text-sm text-muted-foreground mt-0.5">
+                {status?.token_error || "Activate or refresh your DhanHQ v2 token in the Dhan Hub to sync live holdings, or add positions manually below."}
               </p>
             </div>
-            <Link href="/dhan">
-              <Button>
-                <ExternalLink className="h-3 w-3 mr-1" /> Open DhanHQ v2 Hub
-              </Button>
+            <Link href="/dhan" className={buttonVariants()}>
+              <ExternalLink className="h-3 w-3 mr-1" /> Open DhanHQ v2 Hub
             </Link>
           </CardContent>
         </Card>
@@ -506,18 +509,32 @@ function EquityPortfolioAnalysisContent() {
             </div>
           </div>
 
-          <div className="grid md:grid-cols-[1fr_1fr_auto] gap-3 max-w-4xl">
-            <Input
-              placeholder={telegramStatus?.configured ? "New bot token (optional update)" : "TELEGRAM_BOT_TOKEN"}
-              type="password"
-              value={botToken}
-              onChange={(e) => setBotToken(e.target.value)}
-            />
-            <Input
-              placeholder={telegramStatus?.configured ? "New chat ID (optional update)" : "TELEGRAM_CHAT_ID"}
-              value={chatId}
-              onChange={(e) => setChatId(e.target.value)}
-            />
+          <div className="grid md:grid-cols-[1fr_1fr_auto] gap-3 items-end max-w-4xl">
+            <div className="space-y-1">
+              <label htmlFor="tg-bot-token" className="text-xs text-muted-foreground block">
+                Telegram Bot Token
+              </label>
+              <Input
+                id="tg-bot-token"
+                aria-label="Telegram Bot Token"
+                placeholder={telegramStatus?.configured ? "New bot token (optional update)" : "TELEGRAM_BOT_TOKEN"}
+                type="password"
+                value={botToken}
+                onChange={(e) => setBotToken(e.target.value)}
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="tg-chat-id" className="text-xs text-muted-foreground block">
+                Telegram Chat ID
+              </label>
+              <Input
+                id="tg-chat-id"
+                aria-label="Telegram Chat ID"
+                placeholder={telegramStatus?.configured ? "New chat ID (optional update)" : "TELEGRAM_CHAT_ID"}
+                value={chatId}
+                onChange={(e) => setChatId(e.target.value)}
+              />
+            </div>
             <Button onClick={saveTelegram} disabled={savingTelegram || !botToken || !chatId}>
               {savingTelegram ? <Loader2 className="h-3 w-3 mr-1 animate-spin" /> : null}
               {telegramStatus?.configured ? "Update" : "Save"}

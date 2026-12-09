@@ -879,7 +879,7 @@ export function InteractiveStockChart({
           </div>
 
           <p className="text-[11px] text-muted-foreground/80 mt-2">
-            Add overlays &amp; oscillators via <strong>Indicators</strong> (40+ StockSahi indicators + strategy presets). Powered by DhanHQ v2 / cached OHLCV and{" "}
+            Add overlays &amp; oscillators via <strong>Indicators</strong> (40+ AquaPro indicators + strategy presets). Powered by DhanHQ v2 / cached OHLCV and{" "}
             <a
               href="https://www.tradingview.com/lightweight-charts/"
               target="_blank"
@@ -898,7 +898,7 @@ export function InteractiveStockChart({
           activeIds={activeIds}
           onToggle={toggle}
           onApplyPreset={applyPreset}
-          portalContainer={isFullscreen ? containerRef.current : null}
+          portalContainer={isFullscreen ? containerRef.current : undefined}
         />
 
         <IndicatorSettings
@@ -912,11 +912,11 @@ export function InteractiveStockChart({
           onChange={(params) => {
             if (settingsId) updateParams(settingsId, params);
           }}
-          portalContainer={isFullscreen ? containerRef.current : null}
+          portalContainer={isFullscreen ? containerRef.current : undefined}
         />
 
         <Dialog open={linesOpen} onOpenChange={setLinesOpen}>
-          <DialogContent className="max-w-sm" portalContainer={isFullscreen ? containerRef.current : null}>
+          <DialogContent className="max-w-sm" portalContainer={isFullscreen ? containerRef.current : undefined}>
             <DialogHeader>
               <DialogTitle className="text-base">Horizontal Lines</DialogTitle>
             </DialogHeader>

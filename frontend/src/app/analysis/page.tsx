@@ -22,6 +22,7 @@ import { Loader2, Play, RotateCcw, History, Calculator, Sparkles, ArrowRight } f
 import Link from "next/link";
 import { NextStep } from "@/components/NextStep";
 import { PositionSizeCalculator } from "@/components/PositionSizeCalculator";
+import { getISTDateInputValue } from "@/lib/utils";
 
 export default function AnalysisPage() {
   return (
@@ -83,7 +84,7 @@ function AnalysisPageInner() {
   };
 
   const [tradeDateInput, setTradeDateInput] = useState(
-    analysis.tradeDate || new Date().toISOString().split("T")[0]
+    analysis.tradeDate || getISTDateInputValue()
   );
 
   // Analysis options

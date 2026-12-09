@@ -400,7 +400,7 @@ export function PositionsPanel({ dhanConnected, onPositionCountChange }: {
             <DialogDescription>
               {editing
                 ? "Update quantity, average price, last price, or notes."
-                : "Track a position manually. It will not be affected by Kite sync."}
+                : "Track a position manually. It will not be affected by DhanHQ sync."}
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3">

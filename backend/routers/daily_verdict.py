@@ -7,7 +7,7 @@ router = APIRouter(prefix="/api/daily-verdict", tags=["daily-verdict"])
 
 
 @router.get("/")
-def get_verdict():
+def get_verdict(universe: str = "nifty100"):
     """Synthesize all market filters into a single trade-or-skip decision for today.
 
     Side effects (best-effort, never raises):
@@ -15,7 +15,7 @@ def get_verdict():
     - Backfills forward Nifty returns + outcomes for ripe past snapshots.
     These power the calibration tracker at /api/verdict-calibration/.
     """
-    result = compute_daily_verdict()
+    result = compute_daily_verdict(universe=universe)
     try:
         from backend.verdict_calibration import snapshot_today, backfill_outcomes
         snapshot_today()

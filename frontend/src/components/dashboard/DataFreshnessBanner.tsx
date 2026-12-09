@@ -5,7 +5,7 @@ import { getMarketDataFreshness, refreshAllSymbols } from "@/lib/api";
 import { UniversePicker } from "@/components/UniversePicker";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { errorMessage } from "@/lib/utils";
+import { errorMessage, formatISTDateTime, formatISTTime } from "@/lib/utils";
 import { useVisibleInterval } from "@/hooks/useVisibleInterval";
 import { toast } from "sonner";
 import {
@@ -138,9 +138,9 @@ export function DataFreshnessBanner({
   const cov = report.universe_coverage;
   const hasGap = cov.missing_symbols > 0 || cov.stale_symbols > 0;
   const isCold = cov.cached_symbols === 0;
-  const refreshedDisplay = cov.newest_fetched_at
-    ? new Date(cov.newest_fetched_at).toLocaleString()
-    : report.last_bulk_refresh?.refreshed_at_ist || "Not refreshed yet";
+  const refreshedDisplay =
+    report.last_bulk_refresh?.refreshed_at_ist ||
+    (cov.newest_fetched_at ? formatISTDateTime(cov.newest_fetched_at) : "Not refreshed yet");
 
   const srcText = Object.entries(cov.sources || {})
     .map(([k, v]) => `${k.toUpperCase()}: ${v}`)
@@ -255,7 +255,7 @@ export function DataFreshnessBanner({
                 </div>
                 <div className="shrink-0 flex items-center gap-1.5">
                   <span className="text-muted-foreground">
-                    {row.fetched_at ? new Date(row.fetched_at).toLocaleTimeString() : "—"}
+                    {row.fetched_at_ist || (row.fetched_at ? formatISTTime(row.fetched_at) : "—")}
                   </span>
                   <Badge
                     variant="outline"

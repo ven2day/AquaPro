@@ -80,8 +80,8 @@ def _handle_dhan_error(exc: Exception) -> HTTPException:
 
 
 @router.get("/status")
-def status():
-    return get_dhan_status()
+def status(verify: Optional[bool] = None):
+    return get_dhan_status(verify=verify)
 
 
 @router.post("/credentials")

@@ -264,6 +264,7 @@ export default function NewsPage() {
                           type="checkbox"
                           checked={info.enabled}
                           onChange={() => toggleRssFeed(key)}
+                          aria-label={`Toggle ${info.name} RSS feed`}
                           className="h-4 w-4"
                         />
                         <div className="min-w-0 flex-1">
@@ -271,7 +272,13 @@ export default function NewsPage() {
                           <p className="text-xs text-muted-foreground truncate font-mono">{info.url}</p>
                         </div>
                       </div>
-                      <Button size="sm" variant="ghost" onClick={() => removeRssFeed(key)} className="text-red-600 hover:text-red-700">
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => removeRssFeed(key)}
+                        aria-label={`Remove ${info.name} RSS feed`}
+                        className="text-red-600 hover:text-red-700"
+                      >
                         <Trash2 className="h-3 w-3" />
                       </Button>
                     </div>
@@ -301,7 +308,12 @@ export default function NewsPage() {
                     {(sources.yf_queries || []).map((q: string, i: number) => (
                       <Badge key={i} variant="outline" className="text-xs">
                         {q}
-                        <button onClick={() => removeYfQuery(i)} className="ml-2 hover:text-red-600">
+                        <button
+                          type="button"
+                          onClick={() => removeYfQuery(i)}
+                          aria-label={`Remove query ${q}`}
+                          className="ml-2 hover:text-red-600"
+                        >
                           <Trash2 className="h-3 w-3" />
                         </button>
                       </Badge>

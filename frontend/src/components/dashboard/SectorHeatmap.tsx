@@ -4,8 +4,9 @@ import { useEffect, useState } from "react";
 import { getSectorRotation } from "@/lib/api";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Loader2, LayoutGrid, RefreshCw } from "lucide-react";
+import { Loader2, LayoutGrid, RefreshCw, AlertCircle } from "lucide-react";
 import { sectorHeatmapColor, splitStatusColor, statusColors } from "@/lib/status-colors";
+import { errorMessage } from "@/lib/utils";
 
 interface Sector {
   sector: string;
@@ -34,14 +35,26 @@ function getSectorColor(returnPct: number) {
 export function SectorHeatmap() {
   const [sectors, setSectors] = useState<Sector[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [period, setPeriod] = useState(INITIAL_PERIOD);
 
   // Fetches sectors; callers that need the spinner set `loading` first.
-  const fetchSectors = (months: number) =>
-    getSectorRotation(months)
-      .then((data) => setSectors((data as SectorRotationResponse).sectors || []))
-      .catch(() => setSectors([]))
+  const fetchSectors = (months: number) => {
+    setError(null);
+    return getSectorRotation(months)
+      .then((data) => {
+        const list = (data as SectorRotationResponse).sectors || [];
+        setSectors(list);
+        if (list.length === 0) {
+          setError("No sector performance data returned.");
+        }
+      })
+      .catch((err) => {
+        setSectors([]);
+        setError(errorMessage(err, "Unable to fetch sector rotation data."));
+      })
       .finally(() => setLoading(false));
+  };
 
   const load = (months: number = period) => {
     setLoading(true);
@@ -50,7 +63,25 @@ export function SectorHeatmap() {
 
   // Load the initial period once on mount; the buttons reload on demand.
   useEffect(() => {
-    fetchSectors(INITIAL_PERIOD);
+    let cancelled = false;
+    getSectorRotation(INITIAL_PERIOD)
+      .then((data) => {
+        if (cancelled) return;
+        const list = (data as SectorRotationResponse).sectors || [];
+        setError(list.length === 0 ? "No sector performance data returned." : null);
+        setSectors(list);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setSectors([]);
+        setError(errorMessage(err, "Unable to fetch sector rotation data."));
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   return (
@@ -75,7 +106,14 @@ export function SectorHeatmap() {
                 {m}M
               </Button>
             ))}
-            <Button size="sm" variant="ghost" className="h-6 w-6 p-0" onClick={() => load()} disabled={loading}>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="h-6 w-6 p-0"
+              onClick={() => load()}
+              disabled={loading}
+              aria-label="Refresh sector heatmap"
+            >
               {loading ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}
             </Button>
           </div>
@@ -112,9 +150,15 @@ export function SectorHeatmap() {
         )}
 
         {!loading && sectors.length === 0 && (
-          <p className="text-xs text-muted-foreground text-center py-4">
-            Unable to load sector data. Try refreshing.
-          </p>
+          <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-center space-y-2">
+            <p className="text-xs text-amber-700 dark:text-amber-300 flex items-center justify-center gap-1.5">
+              <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+              {error || "Unable to load sector data."}
+            </p>
+            <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => load()}>
+              <RefreshCw className="h-3 w-3 mr-1" /> Retry
+            </Button>
+          </div>
         )}
 
         {sectors.length > 0 && (

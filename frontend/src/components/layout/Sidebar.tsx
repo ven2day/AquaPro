@@ -61,7 +61,7 @@ const ANALYZE_ITEMS: NavItem[] = [
   { href: "/technicals", label: "Technicals & Guard", icon: ShieldCheck, hint: "40+ indicators & 8-layer shield" },
   { href: "/analysis", label: "Deep Analysis", icon: Search, hint: "10-agent AI pipeline & P&L journal" },
   { href: "/equity-portfolio-analysis", label: "Equity Portfolio", icon: PieChart, hint: "Holdings & sector review" },
-  { href: "/charts", label: "Charts", icon: CandlestickChart, hint: "StockSahi candlestick charts" },
+  { href: "/charts", label: "Charts", icon: CandlestickChart, hint: "AquaPro candlestick charts" },
 ];
 
 const VALIDATE_ITEMS: NavItem[] = [
@@ -328,7 +328,7 @@ export function Sidebar() {
           <div className="flex items-center gap-2 shrink-0">
             <Link
               href="/settings#ai-ops"
-              className="hidden xl:inline-flex items-center gap-1.5 rounded-full bg-secondary hover:bg-secondary/80 px-2.5 py-1 text-[10px] font-medium text-secondary-foreground transition-smooth"
+              className="hidden md:inline-flex items-center gap-1.5 rounded-full bg-secondary hover:bg-secondary/80 px-2.5 py-1 text-[10px] font-medium text-secondary-foreground transition-smooth"
               title="View AI Ops per-call cost & $30 spending limit"
             >
               <span
@@ -403,6 +403,27 @@ export function Sidebar() {
             ))}
           </nav>
           <div className="p-4 border-t border-sidebar-border space-y-3">
+            <Link
+              href="/settings#ai-ops"
+              onClick={() => setMobileOpen(false)}
+              className="inline-flex w-full items-center justify-between gap-2 rounded-lg bg-secondary hover:bg-secondary/80 px-3 py-2 text-xs font-medium text-secondary-foreground transition-smooth"
+            >
+              <span className="inline-flex items-center gap-2">
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    aiBudget?.status === "exhausted"
+                      ? "bg-red-500"
+                      : aiBudget?.status === "warning"
+                        ? "bg-amber-500"
+                        : "bg-emerald-500"
+                  }`}
+                  aria-hidden="true"
+                />
+                {aiBudget
+                  ? `AI $${aiBudget.remaining_usd.toFixed(2)}/$${aiBudget.limit_usd.toFixed(0)} · DhanHQ`
+                  : "AI Budget · DhanHQ"}
+              </span>
+            </Link>
             <button
               type="button"
               onClick={signOut}

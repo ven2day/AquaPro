@@ -75,6 +75,7 @@ export default function ScannerPage() {
   const [status, setStatus] = useState<"idle" | "running" | "done">("idle");
   const [logs, setLogs] = useState<string[]>([]);
   const [results, setResults] = useState<ScanResponse | null>(null);
+  const [scanTab, setScanTab] = useState<"gap" | "volume" | "breakout">("gap");
 
   const handleScan = async () => {
     setStatus("running");
@@ -95,6 +96,7 @@ export default function ScannerPage() {
         const g = res.results.gap?.length || 0;
         const v = res.results.volume?.length || 0;
         const b = res.results.breakout?.length || 0;
+        setScanTab(g > 0 ? "gap" : v > 0 ? "volume" : b > 0 ? "breakout" : "gap");
         setLogs([`Scan complete! Found: ${g} gaps, ${v} volume spikes, ${b} breakouts out of ${res.scanned} stocks.`]);
         setStatus("done");
       } else {
@@ -141,16 +143,37 @@ export default function ScannerPage() {
               />
             </div>
             <div className="w-28">
-              <label className="text-xs text-muted-foreground mb-1 block">Gap %</label>
-              <Input type="number" value={gapThreshold} onChange={(e) => setGapThreshold(Number(e.target.value))} disabled={status === "running"} />
+              <label htmlFor="scanner-gap-pct" className="text-xs text-muted-foreground mb-1 block">Gap %</label>
+              <Input
+                id="scanner-gap-pct"
+                aria-label="Minimum gap percentage"
+                type="number"
+                value={gapThreshold}
+                onChange={(e) => setGapThreshold(Number(e.target.value))}
+                disabled={status === "running"}
+              />
             </div>
             <div className="w-28">
-              <label className="text-xs text-muted-foreground mb-1 block">Vol Multiplier</label>
-              <Input type="number" value={volumeMultiplier} onChange={(e) => setVolumeMultiplier(Number(e.target.value))} disabled={status === "running"} />
+              <label htmlFor="scanner-vol-mult" className="text-xs text-muted-foreground mb-1 block">Vol Multiplier</label>
+              <Input
+                id="scanner-vol-mult"
+                aria-label="Volume multiplier threshold"
+                type="number"
+                value={volumeMultiplier}
+                onChange={(e) => setVolumeMultiplier(Number(e.target.value))}
+                disabled={status === "running"}
+              />
             </div>
             <div className="w-28">
-              <label className="text-xs text-muted-foreground mb-1 block">Breakout Days</label>
-              <Input type="number" value={breakoutLookback} onChange={(e) => setBreakoutLookback(Number(e.target.value))} disabled={status === "running"} />
+              <label htmlFor="scanner-breakout-days" className="text-xs text-muted-foreground mb-1 block">Breakout Days</label>
+              <Input
+                id="scanner-breakout-days"
+                aria-label="Breakout lookback days"
+                type="number"
+                value={breakoutLookback}
+                onChange={(e) => setBreakoutLookback(Number(e.target.value))}
+                disabled={status === "running"}
+              />
             </div>
             <Button onClick={handleScan} disabled={status === "running"}>
               {status === "running" ? (
@@ -162,6 +185,18 @@ export default function ScannerPage() {
           </div>
         </CardContent>
       </Card>
+
+      {status === "idle" && !results && (
+        <Card>
+          <CardContent className="p-8 text-center space-y-2">
+            <Radar className="h-8 w-8 mx-auto text-primary/70" aria-hidden="true" />
+            <p className="text-sm font-medium">Ready to scan {universe.toUpperCase()} for live setups</p>
+            <p className="text-xs text-muted-foreground max-w-md mx-auto">
+              Choose your universe and thresholds above, then click <strong>Run Scan</strong> to detect price gaps (&gt;{gapThreshold}%), unusual volume spikes ({volumeMultiplier}x+ avg), and {breakoutLookback}-day range breakouts.
+            </p>
+          </CardContent>
+        </Card>
+      )}
 
       {/* Progress / Status */}
       {logs.length > 0 && (
@@ -196,7 +231,7 @@ export default function ScannerPage() {
             </Badge>
           </div>
 
-          <Tabs defaultValue="gap">
+          <Tabs value={scanTab} onValueChange={(v) => setScanTab(v as "gap" | "volume" | "breakout")}>
             <TabsList>
               <TabsTrigger value="gap" className="gap-1">
                 <ArrowUpRight className="h-3 w-3" /> Gap ({gapResults.length})

@@ -8,7 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { errorMessage } from "@/lib/utils";
+import { errorMessage, formatISTDateTime } from "@/lib/utils";
 import { toast } from "sonner";
 import { Cpu, RefreshCw, RotateCcw, ShieldAlert } from "lucide-react";
 
@@ -190,7 +190,9 @@ export function AIOpsPanel() {
                 </div>
                 <div className="rounded-md border border-border px-2.5 py-2">
                   <p className="text-[11px] text-muted-foreground">Calls / Avg</p>
-                  <p className="text-sm font-bold tabular-nums">{summary.totals.total_calls} calls</p>
+                  <p className="text-sm font-bold tabular-nums">
+                    {summary.totals.total_calls} {summary.totals.total_calls === 1 ? "call" : "calls"}
+                  </p>
                   <p className="text-[11px] text-muted-foreground">
                     ${summary.totals.avg_cost_per_call_usd.toFixed(5)} / call
                   </p>
@@ -282,7 +284,7 @@ export function AIOpsPanel() {
                   <Table>
                     <TableHeader>
                       <TableRow>
-                        <TableHead className="h-8 text-xs">Time (UTC)</TableHead>
+                        <TableHead className="h-8 text-xs">Time (IST)</TableHead>
                         <TableHead className="h-8 text-xs">Operation</TableHead>
                         <TableHead className="h-8 text-xs">Ticker</TableHead>
                         <TableHead className="h-8 text-xs">Model</TableHead>
@@ -295,7 +297,7 @@ export function AIOpsPanel() {
                     <TableBody>
                       {summary.recent_calls.map((c) => (
                         <TableRow key={c.id}>
-                          <TableCell className="py-1.5 text-[11px] text-muted-foreground">{c.created_at}</TableCell>
+                          <TableCell className="py-1.5 text-[11px] text-muted-foreground">{formatISTDateTime(c.created_at)}</TableCell>
                           <TableCell className="py-1.5 text-xs">{c.operation}</TableCell>
                           <TableCell className="py-1.5 text-xs font-medium">{c.ticker || "-"}</TableCell>
                           <TableCell className="py-1.5 text-[11px] font-mono">{c.model}</TableCell>

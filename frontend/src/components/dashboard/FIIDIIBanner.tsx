@@ -40,6 +40,7 @@ type FiiDiiBias =
       fii_5d_net: number;
       dii_5d_net: number;
       data_date: string;
+      history_days?: number;
     };
 
 const biasColors: Record<string, { bg: string; border: string; text: string; icon: LucideIcon }> = {
@@ -52,7 +53,7 @@ const biasColors: Record<string, { bg: string; border: string; text: string; ico
 function formatCr(value: number | null | undefined): string {
   if (value == null) return "—";
   const abs = Math.abs(value);
-  const sign = value >= 0 ? "+" : "-";
+  const sign = value >= 0 ? "+" : "−";
   return `${sign}₹${abs.toLocaleString("en-IN", { maximumFractionDigits: 0 })} Cr`;
 }
 
@@ -172,14 +173,24 @@ export function FIIDIIBanner() {
                 <p className={`font-semibold ${pnlText(fiiToday >= 0)}`}>
                   {formatCr(fiiToday)}
                 </p>
-                <p className="text-xs text-muted-foreground">5-day: {formatCr(bias.fii_5d_net)}</p>
+                <p className="text-xs text-muted-foreground">
+                  {(bias.history_days ?? 0) >= 2
+                    ? `${bias.history_days}-day net: `
+                    : "5-day (1 day logged): "}
+                  {formatCr(bias.fii_5d_net)}
+                </p>
               </div>
               <div className={`p-2 rounded ${statusColors.surfaceInset}`}>
                 <p className="text-xs text-muted-foreground">Today&apos;s DII Net</p>
                 <p className={`font-semibold ${pnlText(diiToday >= 0)}`}>
                   {formatCr(diiToday)}
                 </p>
-                <p className="text-xs text-muted-foreground">5-day: {formatCr(bias.dii_5d_net)}</p>
+                <p className="text-xs text-muted-foreground">
+                  {(bias.history_days ?? 0) >= 2
+                    ? `${bias.history_days}-day net: `
+                    : "5-day (1 day logged): "}
+                  {formatCr(bias.dii_5d_net)}
+                </p>
               </div>
             </div>
             <p className="text-xs text-muted-foreground italic">

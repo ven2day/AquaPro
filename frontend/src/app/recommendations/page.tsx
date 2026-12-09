@@ -1,10 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { getRecommendations, openPaperTrade, stagePaperOrder } from "@/lib/api";
 import { Card, CardContent } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { HelpSection } from "@/components/HelpSection";
@@ -20,7 +20,7 @@ const StockChartDialog = dynamic(
   { ssr: false, loading: () => <div className="h-[400px] animate-pulse rounded-md bg-muted" /> },
 );
 import { statusColors, splitStatusColor, confidenceBadge, directionBg } from "@/lib/status-colors";
-import { errorMessage } from "@/lib/utils";
+import { errorMessage, formatISTTime } from "@/lib/utils";
 import {
   useRecommendationWorkflowStore,
   type RecommendationItem as Recommendation,
@@ -146,7 +146,7 @@ function RecommendationCard({
                 {(rec.latest_bar_date || rec.data_fetched_at) && (
                   <span className="ml-1.5 text-[11px] text-muted-foreground tabular-nums">
                     · Bar {rec.latest_bar_date || "—"}
-                    {rec.data_fetched_at ? ` · Pulled ${new Date(rec.data_fetched_at).toLocaleTimeString()}` : ""}
+                    {rec.data_fetched_at ? ` · Pulled ${formatISTTime(rec.data_fetched_at)}` : ""}
                     {rec.data_source ? ` (${rec.data_source})` : ""}
                   </span>
                 )}
@@ -256,10 +256,12 @@ function RecommendationCard({
                 Stage Buy
               </Button>
             )}
-            <Link href={`/analysis?ticker=${rec.ticker}`}>
-              <Button size="sm" variant="outline" title="Run full Gemini AI analysis (~₹0-20, takes 1-2 min)">
-                <Target className="h-3 w-3 mr-1" /> AI Analyze
-              </Button>
+            <Link
+              href={`/analysis?ticker=${rec.ticker}`}
+              title="Run full Gemini AI analysis (~₹0-20, takes 1-2 min)"
+              className={buttonVariants({ variant: "outline", size: "sm" })}
+            >
+              <Target className="h-3 w-3 mr-1" /> AI Analyze
             </Link>
           </div>
         </div>
@@ -295,10 +297,20 @@ function RecommendationCard({
   );
 }
 
+type LoadedFilterSnapshot = {
+  universe: string;
+  interval: "1d" | "2h" | "4h";
+  minSignals: number;
+  includeForming: boolean;
+};
+
 export default function RecommendationsPage() {
   const workflow = useRecommendationWorkflowStore();
   const [loading, setLoading] = useState(false);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [chartRec, setChartRec] = useState<Recommendation | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
 
   const universe = workflow.universe;
   const minSignals = workflow.minSignals;
@@ -306,35 +318,88 @@ export default function RecommendationsPage() {
   const includeForming = workflow.includeForming;
   const data = workflow.data;
 
+  const [loadedFilter, setLoadedFilter] = useState<LoadedFilterSnapshot | null>(() =>
+    data
+      ? {
+          universe,
+          interval: (data.interval as "1d" | "2h" | "4h") || interval,
+          minSignals,
+          includeForming: data.include_forming ?? includeForming,
+        }
+      : null,
+  );
+
+  useEffect(() => {
+    if (!loading) return;
+    const id = setInterval(() => {
+      setElapsedSeconds((s) => s + 1);
+    }, 1000);
+    return () => clearInterval(id);
+  }, [loading]);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
+
   const handleRun = async (forceRefresh = false) => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    const runSnapshot: LoadedFilterSnapshot = {
+      universe,
+      interval,
+      minSignals,
+      includeForming,
+    };
+
+    setErrorMsg(null);
+    setElapsedSeconds(0);
     setLoading(true);
     try {
       const result = (await getRecommendations(
-        universe,
-        minSignals,
+        runSnapshot.universe,
+        runSnapshot.minSignals,
         forceRefresh,
-        interval,
-        includeForming,
+        runSnapshot.interval,
+        runSnapshot.includeForming,
+        controller.signal,
       )) as RecommendationsResponse;
       workflow.setRecommendations(result, {
-        universe,
-        minSignals,
-        interval,
-        includeForming,
+        ...runSnapshot,
         source: "recommendations",
       });
+      setLoadedFilter(runSnapshot);
       if (forceRefresh && result.data_freshness) {
         toast.success(
-          `Fresh ${interval.toUpperCase()} scan complete (${result.data_freshness.analyzed_ok}/${result.data_freshness.total_symbols} symbols)`,
+          `Fresh ${runSnapshot.interval.toUpperCase()} scan complete (${result.data_freshness.analyzed_ok}/${result.data_freshness.total_symbols} symbols)`,
           { description: `Refreshed at ${result.data_freshness.refreshed_at_ist}` },
         );
       }
     } catch (e) {
-      toast.error(errorMessage(e, "Failed to get recommendations"));
+      if ((e as { name?: string })?.name === "AbortError") {
+        return;
+      }
+      const msg = errorMessage(e, "Failed to get recommendations");
+      setErrorMsg(msg);
+      toast.error(msg);
     } finally {
-      setLoading(false);
+      if (abortRef.current === controller) {
+        setLoading(false);
+      }
     }
   };
+
+  const filtersDirty = Boolean(
+    data &&
+      loadedFilter &&
+      (loadedFilter.universe !== universe ||
+        loadedFilter.interval !== interval ||
+        loadedFilter.minSignals !== minSignals ||
+        (interval !== "1d" && loadedFilter.includeForming !== includeForming)),
+  );
 
   const totalRecs = data
     ? data.strong_buys.length + data.buys.length + data.sells.length + data.strong_sells.length
@@ -438,12 +503,24 @@ export default function RecommendationsPage() {
             </Button>
           </div>
           {loading && (
-            <p className="text-xs text-muted-foreground mt-3">
-              Analyzing {universe.toUpperCase()} stocks on {interval.toUpperCase()} candles — pulling OHLCV prices, computing signals &amp; entry/SL/target plans... (~20-60 seconds)
+            <p className="text-xs text-muted-foreground mt-3 tabular-nums">
+              Analyzing {universe.toUpperCase()} stocks on {interval.toUpperCase()} candles ({elapsedSeconds}s elapsed) — pulling OHLCV prices, computing signals &amp; entry/SL/target plans... (~20-60 seconds)
             </p>
           )}
         </CardContent>
       </Card>
+
+      {errorMsg && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3.5 py-2 text-xs text-destructive">
+          <span className="inline-flex items-center gap-1.5">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+            {errorMsg}
+          </span>
+          <Button type="button" size="sm" variant="outline" className="h-7 text-xs" onClick={() => void handleRun(false)}>
+            Retry
+          </Button>
+        </div>
+      )}
 
       <DataFreshnessBanner universeOverride={universe} showUniversePicker={false} />
 
@@ -481,93 +558,107 @@ export default function RecommendationsPage() {
         </div>
       )}
 
-      {/* Summary */}
-      {data && (
-        <div className="grid grid-cols-2 md:grid-cols-5 gap-2.5">
-          <Card className="py-0 border-green-300">
-            <CardContent className="p-2 text-center">
-              <p className="text-[11px] text-muted-foreground">Strong Buy</p>
-              <p className="text-xl font-bold text-green-700">{data.strong_buys.length}</p>
-            </CardContent>
-          </Card>
-          <Card className="py-0 border-green-200">
-            <CardContent className="p-2 text-center">
-              <p className="text-[11px] text-muted-foreground">Buy</p>
-              <p className="text-xl font-bold text-green-600">{data.buys.length}</p>
-            </CardContent>
-          </Card>
-          <Card className="py-0 border-red-200">
-            <CardContent className="p-2 text-center">
-              <p className="text-[11px] text-muted-foreground">Sell</p>
-              <p className="text-xl font-bold text-red-600">{data.sells.length}</p>
-            </CardContent>
-          </Card>
-          <Card className="py-0 border-red-300">
-            <CardContent className="p-2 text-center">
-              <p className="text-[11px] text-muted-foreground">Strong Sell</p>
-              <p className="text-xl font-bold text-red-700">{data.strong_sells.length}</p>
-            </CardContent>
-          </Card>
-          <Card className="py-0">
-            <CardContent className="p-2 text-center">
-              <p className="text-[11px] text-muted-foreground">Analyzed</p>
-              <p className="text-xl font-bold">{data.total_analyzed} <span className="text-xs font-normal text-muted-foreground">({data.total_with_signals} sig)</span></p>
-            </CardContent>
-          </Card>
+      {filtersDirty && !loading && loadedFilter && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-700 dark:text-amber-300">
+          <span className="inline-flex items-center gap-1.5 font-medium">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+            Showing {loadedFilter.universe.toUpperCase()} ({loadedFilter.interval.toUpperCase()}) results — filters changed. Click Get Recommendations to update.
+          </span>
+          <Button type="button" size="sm" variant="outline" className="h-7 text-xs" onClick={() => void handleRun(false)}>
+            Get Recommendations
+          </Button>
         </div>
       )}
 
-      {/* Tabs */}
-      {data && totalRecs > 0 && (
-        <Tabs defaultValue="short_term_buys">
-          <TabsList className="flex flex-wrap h-auto gap-1">
-            <TabsTrigger value="short_term_buys">
-              {data.interval && data.interval !== "1d" ? `Short-Term (${data.interval.toUpperCase()})` : "Short-Term Tomorrow"} ({data.short_term_buys?.length ?? 0})
-            </TabsTrigger>
-            <TabsTrigger value="long_term_buys">
-              Long-Term Positional ({data.long_term_buys?.length ?? 0})
-            </TabsTrigger>
-            <TabsTrigger value="strong_buys">Strong Buy ({data.strong_buys.length})</TabsTrigger>
-            <TabsTrigger value="buys">Buy ({data.buys.length})</TabsTrigger>
-            <TabsTrigger value="sells">Sell ({data.sells.length})</TabsTrigger>
-            <TabsTrigger value="strong_sells">Strong Sell ({data.strong_sells.length})</TabsTrigger>
-          </TabsList>
+      <div className={filtersDirty ? "space-y-3 opacity-60 transition-opacity" : "space-y-3 transition-opacity"}>
+        {/* Summary */}
+        {data && (
+          <div className="grid grid-cols-2 md:grid-cols-5 gap-2.5">
+            <Card className="py-0 border-green-300">
+              <CardContent className="p-2 text-center">
+                <p className="text-[11px] text-muted-foreground">Strong Buy</p>
+                <p className="text-xl font-bold text-green-700">{data.strong_buys.length}</p>
+              </CardContent>
+            </Card>
+            <Card className="py-0 border-green-200">
+              <CardContent className="p-2 text-center">
+                <p className="text-[11px] text-muted-foreground">Buy</p>
+                <p className="text-xl font-bold text-green-600">{data.buys.length}</p>
+              </CardContent>
+            </Card>
+            <Card className="py-0 border-red-200">
+              <CardContent className="p-2 text-center">
+                <p className="text-[11px] text-muted-foreground">Sell</p>
+                <p className="text-xl font-bold text-red-600">{data.sells.length}</p>
+              </CardContent>
+            </Card>
+            <Card className="py-0 border-red-300">
+              <CardContent className="p-2 text-center">
+                <p className="text-[11px] text-muted-foreground">Strong Sell</p>
+                <p className="text-xl font-bold text-red-700">{data.strong_sells.length}</p>
+              </CardContent>
+            </Card>
+            <Card className="py-0">
+              <CardContent className="p-2 text-center">
+                <p className="text-[11px] text-muted-foreground">Analyzed</p>
+                <p className="text-xl font-bold">{data.total_analyzed} <span className="text-xs font-normal text-muted-foreground">({data.total_with_signals} sig)</span></p>
+              </CardContent>
+            </Card>
+          </div>
+        )}
 
-          {(["short_term_buys", "long_term_buys", "strong_buys", "buys", "sells", "strong_sells"] as const).map((key) => {
-            const list = data[key] || [];
-            return (
-              <TabsContent key={key} value={key} className="space-y-3">
-                {list.length === 0 ? (
-                  <Card>
-                    <CardContent className="p-8 text-center text-muted-foreground">
-                      No {key.replace(/_/g, " ")} recommendations. Try lowering Min Signals or switching universe.
-                    </CardContent>
-                  </Card>
-                ) : (
-                  list.map((rec) => (
-                    <RecommendationCard
-                      key={`${key}-${rec.ticker}`}
-                      rec={rec}
-                      onInspectChart={(item) => setChartRec(item)}
-                    />
-                  ))
-                )}
-              </TabsContent>
-            );
-          })}
-        </Tabs>
-      )}
+        {/* Tabs */}
+        {data && totalRecs > 0 && (
+          <Tabs defaultValue="short_term_buys">
+            <TabsList className="flex flex-wrap h-auto gap-1">
+              <TabsTrigger value="short_term_buys">
+                {data.interval && data.interval !== "1d" ? `Short-Term (${data.interval.toUpperCase()})` : "Short-Term Tomorrow"} ({data.short_term_buys?.length ?? 0})
+              </TabsTrigger>
+              <TabsTrigger value="long_term_buys">
+                Long-Term Positional ({data.long_term_buys?.length ?? 0})
+              </TabsTrigger>
+              <TabsTrigger value="strong_buys">Strong Buy ({data.strong_buys.length})</TabsTrigger>
+              <TabsTrigger value="buys">Buy ({data.buys.length})</TabsTrigger>
+              <TabsTrigger value="sells">Sell ({data.sells.length})</TabsTrigger>
+              <TabsTrigger value="strong_sells">Strong Sell ({data.strong_sells.length})</TabsTrigger>
+            </TabsList>
 
-      {data && totalRecs === 0 && (
-        <Card>
-          <CardContent className="p-8 text-center">
-            <p className="text-muted-foreground">No strong recommendations found today.</p>
-            <p className="text-xs text-muted-foreground mt-2">
-              The market might be in a neutral state. Try again later or switch to a different universe.
-            </p>
-          </CardContent>
-        </Card>
-      )}
+            {(["short_term_buys", "long_term_buys", "strong_buys", "buys", "sells", "strong_sells"] as const).map((key) => {
+              const list = data[key] || [];
+              return (
+                <TabsContent key={key} value={key} className="space-y-3">
+                  {list.length === 0 ? (
+                    <Card>
+                      <CardContent className="p-8 text-center text-muted-foreground">
+                        No {key.replace(/_/g, " ")} recommendations. Try lowering Min Signals or switching universe.
+                      </CardContent>
+                    </Card>
+                  ) : (
+                    list.map((rec) => (
+                      <RecommendationCard
+                        key={`${key}-${rec.ticker}`}
+                        rec={rec}
+                        onInspectChart={(item) => setChartRec(item)}
+                      />
+                    ))
+                  )}
+                </TabsContent>
+              );
+            })}
+          </Tabs>
+        )}
+
+        {data && totalRecs === 0 && (
+          <Card>
+            <CardContent className="p-8 text-center">
+              <p className="text-muted-foreground">No strong recommendations found today.</p>
+              <p className="text-xs text-muted-foreground mt-2">
+                The market might be in a neutral state. Try again later or switch to a different universe.
+              </p>
+            </CardContent>
+          </Card>
+        )}
+      </div>
 
       {!data && !loading && (
         <Card className="h-[200px] flex items-center justify-center">

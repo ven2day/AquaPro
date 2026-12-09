@@ -11,9 +11,11 @@ import feedparser
 from datetime import datetime, timedelta
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from backend.db import get_setting, set_setting
-import json
+import html
 import io
 import ipaddress
+import json
+import re
 import socket
 import threading
 import time
@@ -213,6 +215,43 @@ def save_news_sources_config(rss_feeds: dict = None, yf_queries: list = None):
         set_setting("news_yf_queries", json.dumps(yf_queries))
 
 
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_WHITESPACE_RE = re.compile(r"\s+")
+_NON_FINANCE_NOISE_RE = re.compile(
+    r"\b(?:bollywood|box office|actress|actor|celebrity|bigg boss|horoscope|zodiac|astrology|tarot|recipe|cricket match|ipl match|film review|movie review|trailer|ott release|wedding photos|viral video|fashion week)\b",
+    re.IGNORECASE,
+)
+_FINANCE_KEEP_RE = re.compile(
+    r"\b(?:stock|stocks|share|shares|nifty|sensex|sebi|rbi|ipo|earnings|quarterly|nse|bse|dividend|equity|mutual fund|rupee|gdp|inflation|fii|dii|market cap|listing|stake sale|acquisition)\b",
+    re.IGNORECASE,
+)
+
+
+def _clean_text(text: str | None) -> str:
+    """Unescape HTML entities and strip inline HTML tags from RSS/feed snippets."""
+    if not text:
+        return ""
+    unescaped = html.unescape(str(text))
+    stripped = _HTML_TAG_RE.sub(" ", unescaped)
+    return _WHITESPACE_RE.sub(" ", stripped).strip()
+
+
+def _is_non_financial_noise(title: str, summary: str, tags: list[str] | None = None) -> bool:
+    """Return True if an article looks like entertainment/lifestyle fluff unrelated to markets."""
+    combined = f"{title} {summary}".strip()
+    if not combined:
+        return False
+    if _FINANCE_KEEP_RE.search(combined):
+        return False
+    if _NON_FINANCE_NOISE_RE.search(combined):
+        return True
+    if tags:
+        tag_text = " ".join(str(t) for t in tags).lower()
+        if any(k in tag_text for k in ("entertainment", "bollywood", "lifestyle", "astrology", "horoscope", "sports")):
+            return True
+    return False
+
+
 def _parse_rss(feed_key: str, feed_info: dict, max_items: int = 10) -> list[dict]:
     """Parse an RSS feed and return normalized articles."""
     if not feed_info.get("enabled", True):
@@ -224,7 +263,15 @@ def _parse_rss(feed_key: str, feed_info: dict, max_items: int = 10) -> list[dict
         # anything that looks like a URL or a local file path by itself.
         parsed = feedparser.parse(io.BytesIO(content), response_headers={"content-type": content_type})
         articles = []
-        for entry in parsed.entries[:max_items]:
+        for entry in parsed.entries:
+            title = _clean_text(entry.get("title", ""))
+            summary = _clean_text(entry.get("summary", "") or entry.get("description", ""))[:500]
+            raw_tags = [
+                t.get("term", "") if isinstance(t, dict) else getattr(t, "term", "")
+                for t in (entry.get("tags") or [])
+            ]
+            if _is_non_financial_noise(title, summary, raw_tags):
+                continue
             pub_date = ""
             if hasattr(entry, "published"):
                 try:
@@ -236,11 +283,13 @@ def _parse_rss(feed_key: str, feed_info: dict, max_items: int = 10) -> list[dict
                 "source_key": feed_key,
                 "source": feed_info.get("name", feed_key),
                 "source_type": "rss",
-                "title": entry.get("title", ""),
-                "summary": (entry.get("summary", "") or entry.get("description", ""))[:500],
+                "title": title,
+                "summary": summary,
                 "url": _safe_link(entry.get("link", "")),
                 "published_at": pub_date,
             })
+            if len(articles) >= max_items:
+                break
         return articles
     except Exception as e:
         return []

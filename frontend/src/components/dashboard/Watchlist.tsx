@@ -11,6 +11,7 @@ import { Plus, X, TrendingUp, TrendingDown } from "lucide-react";
 import { toast } from "sonner";
 import Link from "next/link";
 import { useVisibleInterval } from "@/hooks/useVisibleInterval";
+import { formatISTTime } from "@/lib/utils";
 
 export function Watchlist() {
   const [items, setItems] = useState<WatchlistItem[]>([]);
@@ -95,7 +96,7 @@ export function Watchlist() {
               className={`h-1.5 w-1.5 rounded-full ${isMarketOpen ? "bg-emerald-500 animate-pulse" : "bg-muted-foreground/50"}`}
             />
             {isMarketOpen ? "LIVE 15s" : "AUTO 60s"}
-            {lastSyncedAt ? ` · ${lastSyncedAt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""}
+            {lastSyncedAt ? ` · ${formatISTTime(lastSyncedAt)}` : ""}
           </span>
         </div>
         <div className="flex gap-1.5 mt-1">
@@ -106,7 +107,7 @@ export function Watchlist() {
             onKeyDown={(e) => e.key === "Enter" && handleAdd()}
             className="h-7 text-xs"
           />
-          <Button size="sm" onClick={handleAdd} className="h-7 px-2.5">
+          <Button size="sm" onClick={handleAdd} className="h-7 px-2.5" aria-label="Add ticker to watchlist">
             <Plus className="h-3 w-3" />
           </Button>
         </div>
@@ -157,7 +158,13 @@ export function Watchlist() {
                     ) : "-"}
                   </TableCell>
                   <TableCell className="py-1.5">
-                    <Button variant="ghost" size="sm" className="h-6 w-6 p-0" onClick={() => handleRemove(item.ticker)}>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="h-6 w-6 p-0"
+                      onClick={() => handleRemove(item.ticker)}
+                      aria-label={`Remove ${item.ticker} from watchlist`}
+                    >
                       <X className="h-3 w-3" />
                     </Button>
                   </TableCell>

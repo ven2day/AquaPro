@@ -718,7 +718,7 @@ function SignalsPageInner() {
                       <th className="px-2 py-2 font-medium text-right">Win Rate</th>
                       <th
                         className="px-2 py-2 font-medium text-right"
-                        title="Conservative 80% confidence win rate — penalizes small sample sizes so lucky streaks don't mislead you"
+                        title="Conservative 80% Wilson lower-bound win rate across multi-attributed +5d outcomes (all fired signals share credit/blame so small samples or lucky streaks don't mislead you)"
                       >
                         Safe WR
                       </th>
@@ -780,32 +780,50 @@ function SignalsPageInner() {
                             {s.n > 0 ? `${s.avg_return_5d_pct > 0 ? "+" : ""}${s.avg_return_5d_pct.toFixed(2)}%` : "—"}
                           </td>
                           <td className="px-2 py-2 text-right tabular-nums">
-                            <span className={overridden ? "line-through text-muted-foreground" : ""}>
-                              {s.current_weight > 0 ? "+" : ""}{s.current_weight.toFixed(1)}
-                            </span>
-                            {overridden && (
-                              <span className="ml-1 font-semibold text-purple-700 dark:text-purple-400">
-                                {liveWeight > 0 ? "+" : ""}{liveWeight.toFixed(1)}
-                              </span>
-                            )}
+                            {(() => {
+                              const needTwo =
+                                Math.abs(s.suggested_weight - liveWeight) >= 0.01 &&
+                                Math.abs(s.suggested_weight - liveWeight) < 0.05 &&
+                                liveWeight.toFixed(1) === s.suggested_weight.toFixed(1);
+                              const dec = needTwo ? 2 : 1;
+                              return (
+                                <>
+                                  <span className={overridden ? "line-through text-muted-foreground" : ""}>
+                                    {s.current_weight > 0 ? "+" : ""}{s.current_weight.toFixed(dec)}
+                                  </span>
+                                  {overridden && (
+                                    <span className="ml-1 font-semibold text-purple-700 dark:text-purple-400">
+                                      {liveWeight > 0 ? "+" : ""}{liveWeight.toFixed(dec)}
+                                    </span>
+                                  )}
+                                </>
+                              );
+                            })()}
                           </td>
                           <td className="px-2 py-2 text-right tabular-nums">
-                            {s.verdict === "INSUFFICIENT_DATA" ? (
-                              <span className="text-muted-foreground">—</span>
-                            ) : pendingAction === "applied" ? (
-                              <span className="text-purple-700 dark:text-purple-400 font-medium">
-                                {s.suggested_weight > 0 ? "+" : ""}{s.suggested_weight.toFixed(1)}
-                              </span>
-                            ) : (
-                              <span className={pendingDelta > 0 ? "text-green-700 font-semibold" : pendingDelta < 0 ? "text-red-700 font-semibold" : ""}>
-                                {s.suggested_weight > 0 ? "+" : ""}{s.suggested_weight.toFixed(1)}
-                                {Math.abs(pendingDelta) >= 0.05 && (
-                                  <span className="text-xs ml-1">
-                                    ({pendingDelta > 0 ? "+" : ""}{pendingDelta.toFixed(1)})
-                                  </span>
-                                )}
-                              </span>
-                            )}
+                            {(() => {
+                              const needTwo =
+                                Math.abs(s.suggested_weight - liveWeight) >= 0.01 &&
+                                Math.abs(s.suggested_weight - liveWeight) < 0.05 &&
+                                liveWeight.toFixed(1) === s.suggested_weight.toFixed(1);
+                              const dec = needTwo ? 2 : 1;
+                              return s.verdict === "INSUFFICIENT_DATA" ? (
+                                <span className="text-muted-foreground">—</span>
+                              ) : pendingAction === "applied" ? (
+                                <span className="text-purple-700 dark:text-purple-400 font-medium">
+                                  {s.suggested_weight > 0 ? "+" : ""}{s.suggested_weight.toFixed(dec)}
+                                </span>
+                              ) : (
+                                <span className={pendingDelta > 0 ? "text-green-700 font-semibold" : pendingDelta < 0 ? "text-red-700 font-semibold" : ""}>
+                                  {s.suggested_weight > 0 ? "+" : ""}{s.suggested_weight.toFixed(dec)}
+                                  {Math.abs(pendingDelta) >= 0.05 && (
+                                    <span className="text-xs ml-1">
+                                      ({pendingDelta > 0 ? "+" : ""}{pendingDelta.toFixed(dec)})
+                                    </span>
+                                  )}
+                                </span>
+                              );
+                            })()}
                           </td>
                           <td className="px-4 py-2">
                             {pendingAction === "applied" && (
@@ -815,12 +833,12 @@ function SignalsPageInner() {
                             )}
                             {pendingAction === "boost" && (
                               <Badge variant="outline" className="bg-green-50 text-green-700 border-green-200 dark:bg-green-950/40 dark:text-green-300 dark:border-green-800 text-xs">
-                                <TrendingUp className="h-3 w-3 mr-1" /> Boost
+                                <TrendingUp className="h-3 w-3 mr-1" /> {liveWeight < 0 ? "Strengthen" : "Boost"}
                               </Badge>
                             )}
                             {pendingAction === "dial_down" && (
                               <Badge variant="outline" className="bg-red-50 text-red-700 border-red-200 dark:bg-red-950/40 dark:text-red-300 dark:border-red-800 text-xs">
-                                <TrendingDown className="h-3 w-3 mr-1" /> Dial down
+                                <TrendingDown className="h-3 w-3 mr-1" /> {liveWeight < 0 ? "Soften" : "Dial down"}
                               </Badge>
                             )}
                             {pendingAction === "keep" && (
@@ -1010,19 +1028,27 @@ function SignalsPageInner() {
                           <ul className="text-xs space-y-1">
                             {suggEntries.slice(0, 4).map(([key, info]) => {
                               const alreadyApplied = key in active && Math.abs(active[key] - info.suggested) < 0.05;
+                              const label = key
+                                .split("_")
+                                .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+                                .join(" ");
+                              const sameAtOne =
+                                Math.abs(info.suggested - info.current) >= 0.01 &&
+                                info.current.toFixed(1) === info.suggested.toFixed(1);
+                              const dec = sameAtOne ? 2 : 1;
                               return (
                                 <li key={key} className="flex items-center justify-between gap-2">
-                                  <span className="text-muted-foreground truncate" title={key}>{key.replace(/_/g, " ")}</span>
+                                  <span className="text-muted-foreground truncate" title={key}>{label}</span>
                                   {alreadyApplied ? (
                                     <span className="tabular-nums whitespace-nowrap font-medium text-purple-700 dark:text-purple-400">
-                                      {active[key].toFixed(1)} ✓
+                                      {active[key].toFixed(dec)} ✓
                                     </span>
                                   ) : (
                                     <span className="tabular-nums whitespace-nowrap">
-                                      <span className="text-muted-foreground">{info.current.toFixed(1)}</span>
+                                      <span className="text-muted-foreground">{info.current.toFixed(dec)}</span>
                                       {" → "}
                                       <span className={info.delta > 0 ? "text-green-700 font-semibold" : "text-red-700 font-semibold"}>
-                                        {info.suggested.toFixed(1)}
+                                        {info.suggested.toFixed(dec)}
                                       </span>
                                     </span>
                                   )}

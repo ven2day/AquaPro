@@ -19,7 +19,7 @@ import {
   stagePaperOrder,
 } from "@/lib/api";
 import { toast } from "sonner";
-import { errorMessage } from "@/lib/utils";
+import { errorMessage, formatISTDateTime, formatISTTime } from "@/lib/utils";
 import { useVisibleInterval } from "@/hooks/useVisibleInterval";
 import {
   Clock,
@@ -349,7 +349,7 @@ export function NextDayDeskPanel() {
 
             {status?.runtime?.last_scan_at && (
               <span className="ml-auto text-muted-foreground tabular-nums">
-                Last scan: {new Date(status.runtime.last_scan_at).toLocaleTimeString()} · Runs: {status.runtime.cycles_completed}
+                Last scan: {status.runtime.last_scan_at_ist || formatISTTime(status.runtime.last_scan_at)} · Runs: {status.runtime.cycles_completed}
               </span>
             )}
           </CardContent>
@@ -361,7 +361,7 @@ export function NextDayDeskPanel() {
               <strong className="text-foreground">Data Pulled:</strong>{" "}
               {status.runtime?.last_data_freshness?.refreshed_at_ist ||
                 (status.cache_coverage?.newest_fetched_at
-                  ? new Date(status.cache_coverage.newest_fetched_at).toLocaleString()
+                  ? formatISTDateTime(status.cache_coverage.newest_fetched_at)
                   : "Not pulled yet")}
             </span>
             <span>

@@ -6,7 +6,6 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { LLMSettings } from "@/components/settings/LLMSettings";
 import { AIOpsPanel } from "@/components/settings/AIOpsPanel";
-import { ThemeToggle } from "@/components/theme/ThemeToggle";
 import { ChevronDown, ShieldCheck } from "lucide-react";
 
 // GET /api/config → backend/app.py get_config(): a whitelisted slice of DEFAULT_CONFIG.
@@ -57,17 +56,13 @@ export default function SettingsPage() {
 
   return (
     <div className="p-4 sm:p-5 space-y-3.5 max-w-7xl mx-auto">
-      {/* Compact Header with inline Appearance Toggle */}
+      {/* Compact Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold tracking-tight">Settings</h1>
           <p className="text-xs text-muted-foreground">
             LLM key &amp; models, AI Ops budget, and runtime guardrails
           </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <span className="text-xs text-muted-foreground hidden sm:inline">Theme</span>
-          <ThemeToggle />
         </div>
       </div>
 

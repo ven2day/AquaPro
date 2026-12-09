@@ -78,26 +78,53 @@ async function getCsrfToken(apiBase: string): Promise<string | null> {
   return csrfToken;
 }
 
-async function fetchAPI<T>(path: string, options?: RequestInit): Promise<T> {
+type FetchAPIOptions = RequestInit & { timeoutMs?: number };
+
+async function fetchAPI<T>(path: string, options?: FetchAPIOptions): Promise<T> {
   const apiBase = getApiBase();
+  const { timeoutMs, ...requestInit } = options || {};
   let res: Response;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let internalController: AbortController | null = null;
+  let signal = requestInit.signal;
+
+  if (timeoutMs && timeoutMs > 0) {
+    internalController = new AbortController();
+    const externalSignal = requestInit.signal;
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        internalController.abort();
+      } else {
+        externalSignal.addEventListener("abort", () => internalController?.abort(), { once: true });
+      }
+    }
+    signal = internalController.signal;
+    timer = setTimeout(() => internalController?.abort(), timeoutMs);
+  }
+
   try {
-    const headers = new Headers(options?.headers);
-    if (options?.body !== undefined && options.body !== null) {
+    const headers = new Headers(requestInit.headers);
+    if (requestInit.body !== undefined && requestInit.body !== null) {
       headers.set("Content-Type", "application/json");
     }
-    const method = (options?.method || "GET").toUpperCase();
+    const method = (requestInit.method || "GET").toUpperCase();
     if (["POST", "PUT", "PATCH", "DELETE"].includes(method) && path !== "/api/auth/login") {
       const token = await getCsrfToken(apiBase);
       if (token) headers.set("X-CSRF-Token", token);
     }
     res = await fetch(`${apiBase}${path}`, {
-      ...options,
+      ...requestInit,
+      signal,
       credentials: "include",
       headers,
     });
-  } catch {
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      throw new Error("Request timed out or was cancelled. Try a smaller universe or refresh cached data.");
+    }
     throw new Error(`Cannot connect to backend at ${apiBase}. Is it running?`);
+  } finally {
+    if (timer) clearTimeout(timer);
   }
   if (res.status === 401) {
     notifyAuthRequired();
@@ -258,7 +285,8 @@ export const resetAIOpsLedger = (newLimitUsd?: number) =>
 export const getLearningInsights = () => fetchAPI(`/api/insights/`);
 
 // Daily Verdict (synthesized trade-or-skip decision)
-export const getDailyVerdict = () => fetchAPI(`/api/daily-verdict/`);
+export const getDailyVerdict = (universe?: string) =>
+  fetchAPI(`/api/daily-verdict/${universe ? `?universe=${encodeURIComponent(universe)}` : ""}`);
 
 // Concentration (Sector Exposure Tracker)
 export const getConcentrationSummary = () => fetchAPI(`/api/concentration/summary`);
@@ -309,7 +337,7 @@ export const getMonthlySeasonality = (ticker: string, years = 5) =>
 export const getDayOfWeek = (ticker: string, months = 6) =>
   fetchAPI(`/api/strategies/cyclical/day-of-week/${ticker}?months=${months}`);
 export const getSectorRotation = (months = 3) =>
-  fetchAPI(`/api/strategies/cyclical/sector-rotation?months=${months}`);
+  fetchAPI(`/api/strategies/cyclical/sector-rotation?months=${months}`, { timeoutMs: 25000 });
 export const backtestSeasonal = (ticker: string, buyMonths: string, sellMonths: string, years = 5) =>
   fetchAPI(`/api/strategies/cyclical/backtest-seasonal?ticker=${ticker}&buy_months=${buyMonths}&sell_months=${sellMonths}&years=${years}`, { method: "POST" });
 
@@ -398,9 +426,11 @@ export const getRecommendations = (
   forceRefresh = false,
   interval: "1d" | "2h" | "4h" = "1d",
   includeForming = true,
+  signal?: AbortSignal,
 ) =>
   fetchAPI(
     `/api/recommend/?universe=${encodeURIComponent(universe)}&min_signals=${minSignals}&force_refresh=${forceRefresh}&interval=${encodeURIComponent(interval)}&include_forming=${includeForming}`,
+    { timeoutMs: 90000, signal },
   );
 export const analyzeRecommendation = (
   ticker: string,

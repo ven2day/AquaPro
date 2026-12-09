@@ -1130,33 +1130,54 @@ def prefetch_histories(
 
     # Step 2: Full-period download for cold symbols or symbols flagged for >25% split divergence
     if full_syms:
+        remaining_yf_syms = list(full_syms)
         if dhan_enabled:
-            workers = min(4, max(1, int(max_workers or 4)))
-            with ThreadPoolExecutor(max_workers=workers) as ex:
-                futs = {
-                    ex.submit(
-                        get_history,
-                        sym,
-                        period=period,
-                        interval=interval,
-                        ttl_seconds=ttl,
-                        force_refresh=True,
-                    ): sym
-                    for sym in full_syms
-                }
-                for fut in as_completed(futs):
-                    sym = futs[fut]
-                    try:
-                        df = fut.result()
-                        if df is not None and not df.empty:
-                            results[sym] = df
-                    except Exception:
-                        pass
-        else:
+            # Probe first symbol when Dhan is enabled so a dead/invalid token doesn't waste 45 calls
+            first_sym = remaining_yf_syms[0]
+            try:
+                df_first = get_history(
+                    first_sym,
+                    period=period,
+                    interval=interval,
+                    ttl_seconds=ttl,
+                    force_refresh=True,
+                )
+                if df_first is not None and not df_first.empty:
+                    results[first_sym] = df_first
+            except Exception:
+                pass
+            if dhan_ready():
+                workers = min(4, max(1, int(max_workers or 4)))
+                with ThreadPoolExecutor(max_workers=workers) as ex:
+                    futs = {
+                        ex.submit(
+                            get_history,
+                            sym,
+                            period=period,
+                            interval=interval,
+                            ttl_seconds=ttl,
+                            force_refresh=True,
+                        ): sym
+                        for sym in remaining_yf_syms[1:]
+                    }
+                    for fut in as_completed(futs):
+                        sym = futs[fut]
+                        try:
+                            df = fut.result()
+                            if df is not None and not df.empty:
+                                results[sym] = df
+                        except Exception:
+                            pass
+                remaining_yf_syms = []
+            else:
+                dhan_enabled = False
+                remaining_yf_syms = [s for s in remaining_yf_syms if s not in results]
+
+        if remaining_yf_syms:
             try:
                 threads_opt_full: Any = int(max_workers) if max_workers and max_workers > 0 else True
                 downloaded = yf.download(
-                    tickers=full_syms,
+                    tickers=remaining_yf_syms,
                     period=period,
                     interval=interval,
                     group_by="ticker",
@@ -1165,8 +1186,8 @@ def prefetch_histories(
                 )
                 ts_full = time.monotonic()
                 if downloaded is not None and not downloaded.empty:
-                    if len(full_syms) == 1:
-                        sym = full_syms[0]
+                    if len(remaining_yf_syms) == 1:
+                        sym = remaining_yf_syms[0]
                         sub = _sanitize_ohlcv_df(downloaded.dropna(how="all"))
                         if not sub.empty:
                             k = (sym, period, interval)
@@ -1176,7 +1197,7 @@ def prefetch_histories(
                             _clear_unavailable(sym)
                     else:
                         lvl0 = set(downloaded.columns.get_level_values(0)) if hasattr(downloaded.columns, "get_level_values") else set()
-                        for sym in full_syms:
+                        for sym in remaining_yf_syms:
                             if sym in lvl0:
                                 sub = _sanitize_ohlcv_df(downloaded[sym].dropna(how="all"))
                                 if not sub.empty:

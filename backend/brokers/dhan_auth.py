@@ -9,15 +9,28 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import os
 import struct
+import threading
 import time
 from datetime import datetime, timezone
 from typing import Any, Optional
 
 import requests
 
-from backend.brokers.dhan_config import SETTING_KEYS, get_dhan_status, load_dhan_config, save_dhan_credentials
+from backend.brokers.dhan_config import (
+    SETTING_KEYS,
+    get_dhan_status,
+    load_dhan_config,
+    mark_dhan_token_invalid,
+    mark_dhan_token_valid,
+    save_dhan_credentials,
+    token_fingerprint,
+)
 from backend.db import get_setting, set_setting
+
+_AUTO_REFRESH_LOCK = threading.Lock()
+_AUTO_REFRESH_FAILED_FPS: set[str] = set()
 
 
 class DhanAuthError(RuntimeError):
@@ -102,12 +115,14 @@ def generate_token_with_totp(
     now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
     save_dhan_credentials(client_id=cid, access_token=token, token_updated_at=now_iso)
     _record_auth_result(True)
+    with _AUTO_REFRESH_LOCK:
+        _AUTO_REFRESH_FAILED_FPS.clear()
     return {
         "status": "authenticated",
         "mode": "totp_pin",
         "expiryTime": data.get("expiryTime"),
         "dhanClientName": data.get("dhanClientName"),
-        "dhan": get_dhan_status(),
+        "dhan": get_dhan_status(verify=False),
     }
 
 
@@ -183,12 +198,14 @@ def consume_consent_token(
     now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
     save_dhan_credentials(client_id=resolved_cid, access_token=token, token_updated_at=now_iso)
     _record_auth_result(True)
+    with _AUTO_REFRESH_LOCK:
+        _AUTO_REFRESH_FAILED_FPS.clear()
     return {
         "status": "authenticated",
         "mode": "api_key_consent",
         "expiryTime": data.get("expiryTime"),
         "dhanClientName": data.get("dhanClientName"),
-        "dhan": get_dhan_status(),
+        "dhan": get_dhan_status(verify=False),
     }
 
 
@@ -211,15 +228,20 @@ def renew_access_token() -> dict[str, Any]:
 
     token = data.get("accessToken") or data.get("access_token") or data.get("token")
     if resp.status_code != 200 or not token:
+        msg = data.get("errorMessage") or data.get("message") or str(data)
+        if resp.status_code in (400, 401):
+            mark_dhan_token_invalid(cfg.access_token, f"Dhan RenewToken rejected: {msg}", client_id=cfg.client_id)
         raise DhanAuthError(f"Dhan RenewToken rejected: {data}")
 
     now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
     save_dhan_credentials(access_token=token, token_updated_at=now_iso)
     _record_auth_result(True)
-    return {"status": "renewed", "dhan": get_dhan_status()}
+    with _AUTO_REFRESH_LOCK:
+        _AUTO_REFRESH_FAILED_FPS.clear()
+    return {"status": "renewed", "dhan": get_dhan_status(verify=False)}
 
 
-def fetch_dhan_profile() -> dict[str, Any]:
+def fetch_dhan_profile(timeout: Optional[float] = None) -> dict[str, Any]:
     """Verify active token and return subscription/validity info via GET /v2/profile."""
     cfg = load_dhan_config()
     if not (cfg.client_id and cfg.access_token):
@@ -229,12 +251,75 @@ def fetch_dhan_profile() -> dict[str, Any]:
     resp = requests.get(
         url,
         headers={"access-token": cfg.access_token, "dhanClientId": cfg.client_id},
-        timeout=cfg.auth_timeout_seconds,
+        timeout=timeout if timeout is not None else min(cfg.auth_timeout_seconds, 5.0),
     )
-    data = resp.json()
+    try:
+        data = resp.json()
+    except Exception:
+        data = {"raw": resp.text}
     if resp.status_code != 200:
+        msg = data.get("errorMessage") or data.get("message") or str(data)
+        if resp.status_code in (400, 401):
+            mark_dhan_token_invalid(cfg.access_token, f"Invalid Token ({resp.status_code}): {msg}", client_id=cfg.client_id)
         raise DhanAuthError(f"Dhan profile check failed: {data}")
-    return data
+    mark_dhan_token_valid(cfg.access_token, client_id=cfg.client_id, profile=data if isinstance(data, dict) else {})
+    return data if isinstance(data, dict) else {}
+
+
+def try_auto_refresh_totp(failed_token: Optional[str] = None) -> bool:
+    """Attempt a single automatic TOTP+PIN token refresh when an active token is rejected.
+
+    Safe for concurrent requests: locks and records attempted failed token fingerprints
+    so an invalid/open-circuit TOTP configuration does not hammer auth.dhan.co.
+    """
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return False
+    cfg = load_dhan_config()
+    if cfg.auth_mode not in {"totp_pin", "auto"}:
+        return False
+    if not (cfg.client_id and cfg.pin and cfg.totp_secret):
+        return False
+    target_tok = failed_token or cfg.access_token
+    if not target_tok:
+        return False
+    fp = token_fingerprint(cfg.client_id, target_tok)
+
+    with _AUTO_REFRESH_LOCK:
+        # Another thread already replaced the token while we were waiting
+        latest = load_dhan_config()
+        if latest.access_token and latest.access_token != target_tok:
+            return True
+        if fp in _AUTO_REFRESH_FAILED_FPS:
+            return False
+        try:
+            generate_token_with_totp()
+            return True
+        except Exception:
+            _AUTO_REFRESH_FAILED_FPS.add(fp)
+            return False
+
+
+def verify_dhan_token_cached(force: bool = False) -> bool:
+    """Verify current Dhan token via /v2/profile, attempting TOTP auto-refresh if expired."""
+    cfg = load_dhan_config()
+    if not (cfg.client_id and cfg.access_token):
+        return False
+    try:
+        fetch_dhan_profile(timeout=4.0)
+        return True
+    except DhanAuthError as exc:
+        # Try automatic TOTP refresh once if configured
+        if try_auto_refresh_totp(failed_token=cfg.access_token):
+            try:
+                fetch_dhan_profile(timeout=4.0)
+                return True
+            except Exception:
+                return False
+        mark_dhan_token_invalid(cfg.access_token, str(exc), client_id=cfg.client_id)
+        return False
+    except Exception:
+        # Network timeout / transient connectivity issue — don't falsely mark credentials revoked
+        return False
 
 
 def ensure_dhan_token_on_startup() -> bool:
@@ -243,7 +328,6 @@ def ensure_dhan_token_on_startup() -> bool:
     Returns True if an active token is available after the check, False otherwise.
     """
     import logging
-    import os
     from datetime import timedelta
 
     if os.environ.get("PYTEST_CURRENT_TEST"):
@@ -270,7 +354,13 @@ def ensure_dhan_token_on_startup() -> bool:
                 pass
 
     if not needs_refresh:
-        return True
+        try:
+            fetch_dhan_profile(timeout=4.0)
+            return True
+        except DhanAuthError:
+            needs_refresh = True
+        except Exception:
+            return True
 
     try:
         generate_token_with_totp()

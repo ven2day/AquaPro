@@ -3,8 +3,9 @@
 import math
 import threading
 import time
-import numpy as np
 from collections import defaultdict
+from datetime import datetime
+import numpy as np
 from backend.market_cache import get_history, prefetch_histories
 from tradingagents.utils.ticker import normalize_ticker
 
@@ -32,22 +33,29 @@ def analyze_monthly_seasonality(ticker: str, years: int = 5) -> dict:
     symbol = normalize_ticker(ticker)
     hist = get_history(symbol, period=f"{years}y").copy()
 
-    if hist.empty or len(hist) < 100:
+    if hist.empty or len(hist) < 100 or "Close" not in hist.columns:
         return {"error": f"Insufficient data for {symbol}"}
 
     # Calculate monthly returns
     monthly_data = defaultdict(list)
 
+    hist = hist.dropna(subset=["Close"])
+    if hist.empty or len(hist) < 100:
+        return {"error": f"Insufficient data for {symbol}"}
+
     hist["Month"] = hist.index.month
     hist["Year"] = hist.index.year
-    hist["Return"] = hist["Close"].pct_change()
 
-    for year in hist["Year"].unique():
+    for year in sorted(hist["Year"].unique()):
         for month in range(1, 13):
             month_data = hist[(hist["Year"] == year) & (hist["Month"] == month)]
             if len(month_data) > 5:
-                month_return = float((month_data["Close"].iloc[-1] / month_data["Close"].iloc[0] - 1) * 100)
-                monthly_data[month].append(month_return)
+                start_c = float(month_data["Close"].iloc[0])
+                end_c = float(month_data["Close"].iloc[-1])
+                if math.isfinite(start_c) and math.isfinite(end_c) and start_c > 0:
+                    month_return = float((end_c / start_c - 1) * 100)
+                    if math.isfinite(month_return):
+                        monthly_data[month].append(month_return)
 
     # Calculate stats per month
     months = []
@@ -57,8 +65,10 @@ def analyze_monthly_seasonality(ticker: str, years: int = 5) -> dict:
             continue
         avg = float(np.mean(returns))
         win_rate = float(sum(1 for r in returns if r > 0) / len(returns) * 100)
-        best = float(max(returns)) if returns else 0
-        worst = float(min(returns)) if returns else 0
+        best = float(max(returns)) if returns else 0.0
+        worst = float(min(returns)) if returns else 0.0
+        if not (math.isfinite(avg) and math.isfinite(best) and math.isfinite(worst)):
+            continue
 
         months.append({
             "month": m,
@@ -93,7 +103,7 @@ def analyze_day_of_week(ticker: str, months: int = 6) -> dict:
     symbol = normalize_ticker(ticker)
     hist = get_history(symbol, period=f"{months}mo").copy()
 
-    if hist.empty or len(hist) < 20:
+    if hist.empty or len(hist) < 20 or "Close" not in hist.columns:
         return {"error": f"Insufficient data for {symbol}"}
 
     hist["DayOfWeek"] = hist.index.dayofweek
@@ -103,7 +113,7 @@ def analyze_day_of_week(ticker: str, months: int = 6) -> dict:
     days = []
 
     for d in range(5):
-        day_returns = hist[hist["DayOfWeek"] == d]["Return"].dropna().tolist()
+        day_returns = [float(r) for r in hist[hist["DayOfWeek"] == d]["Return"].dropna().tolist() if math.isfinite(float(r))]
         if not day_returns:
             continue
         avg = float(np.mean(day_returns))
@@ -131,6 +141,7 @@ def analyze_sector_rotation(months: int = 3) -> dict:
         if cached and (now - cached[0]) < _SECTOR_ROTATION_TTL:
             return cached[1]
 
+    started = time.monotonic()
     sector_performance = []
     period = f"{months}mo"
     all_symbols = [f"{ticker}.NS" for tickers in SECTOR_MAP.values() for ticker in tickers[:5]]
@@ -142,7 +153,7 @@ def analyze_sector_rotation(months: int = 3) -> dict:
             try:
                 symbol = f"{ticker}.NS"
                 hist = histories.get(symbol)
-                if hist is None:
+                if hist is None and (time.monotonic() - started) < 8.0:
                     hist = get_history(symbol, period=period)
                 if hist is not None and len(hist) > 10:
                     start_c = float(hist["Close"].iloc[0])

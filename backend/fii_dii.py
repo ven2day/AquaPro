@@ -295,48 +295,53 @@ def get_market_bias() -> dict:
     score_adj = 0
     reasoning_parts = []
 
+    def _fmt_inr(val: float) -> str:
+        sign = "+" if val >= 0 else "−"
+        return f"{sign}₹{abs(val):,.0f} Cr"
+
     # Strong FII selling (>2000 Cr) — bearish
     if fii_today < -2000:
         bias = "BEARISH"
         confidence = "HIGH"
         score_adj = -1.5
-        reasoning_parts.append(f"FIIs selling heavily today (Rs.{fii_today:,.0f} Cr)")
+        reasoning_parts.append(f"FIIs selling heavily today ({_fmt_inr(fii_today)})")
     elif fii_today < -1000:
         bias = "BEARISH"
         confidence = "MEDIUM"
         score_adj = -1.0
-        reasoning_parts.append(f"FIIs net sellers today (Rs.{fii_today:,.0f} Cr)")
+        reasoning_parts.append(f"FIIs net sellers today ({_fmt_inr(fii_today)})")
     elif fii_today > 2000:
         bias = "BULLISH"
         confidence = "HIGH"
         score_adj = +1.5
-        reasoning_parts.append(f"FIIs buying aggressively today (+Rs.{fii_today:,.0f} Cr)")
+        reasoning_parts.append(f"FIIs buying aggressively today ({_fmt_inr(fii_today)})")
     elif fii_today > 1000:
         bias = "BULLISH"
         confidence = "MEDIUM"
         score_adj = +1.0
-        reasoning_parts.append(f"FIIs net buyers today (+Rs.{fii_today:,.0f} Cr)")
+        reasoning_parts.append(f"FIIs net buyers today ({_fmt_inr(fii_today)})")
 
     # DII offset
     if bias == "BEARISH" and dii_today > abs(fii_today) * 0.7:
         # DIIs absorbing the FII selling
         bias = "MIXED"
         score_adj = score_adj * 0.5  # reduce penalty
-        reasoning_parts.append(f"DIIs absorbing some selling (+Rs.{dii_today:,.0f} Cr)")
+        reasoning_parts.append(f"DIIs absorbing some selling ({_fmt_inr(dii_today)})")
     elif bias == "BULLISH" and dii_today < -abs(fii_today) * 0.5:
         bias = "MIXED"
         score_adj = score_adj * 0.5
-        reasoning_parts.append(f"But DIIs selling (Rs.{dii_today:,.0f} Cr)")
+        reasoning_parts.append(f"But DIIs selling ({_fmt_inr(dii_today)})")
 
-    # 5-day trend
+    # Multi-day trend
+    days_n = len(history)
     if fii_5d < -5000:
-        reasoning_parts.append(f"FIIs sold Rs.{abs(fii_5d):,.0f} Cr over 5 days — sustained outflow")
+        reasoning_parts.append(f"FIIs sold ₹{abs(fii_5d):,.0f} Cr over {days_n} day{'s' if days_n != 1 else ''} — sustained outflow")
         if bias == "NEUTRAL":
             bias = "BEARISH"
             confidence = "MEDIUM"
             score_adj = -0.5
     elif fii_5d > 5000:
-        reasoning_parts.append(f"FIIs bought Rs.{fii_5d:,.0f} Cr over 5 days — sustained inflow")
+        reasoning_parts.append(f"FIIs bought ₹{fii_5d:,.0f} Cr over {days_n} day{'s' if days_n != 1 else ''} — sustained inflow")
         if bias == "NEUTRAL":
             bias = "BULLISH"
             confidence = "MEDIUM"
@@ -354,5 +359,6 @@ def get_market_bias() -> dict:
         "today_dii_net": round(dii_today, 0),
         "fii_5d_net": round(fii_5d, 0),
         "dii_5d_net": round(dii_5d, 0),
+        "history_days": days_n,
         "data_date": today.get("date"),
     }

@@ -21,6 +21,32 @@ const InteractiveStockChart = dynamic(
   { ssr: false, loading: () => <div className="h-[400px] animate-pulse rounded-md bg-muted" /> },
 );
 
+const LAYER_LABELS: Record<string, string> = {
+  L1_CIRCUIT_BREAKER: "L1 · Circuit Breaker",
+  L1_TRADE_CAP: "L1 · Daily Trade Cap",
+  L2_NO_TRADE_ZONE: "L2 · Index No-Trade Zone",
+  L3_DEEP_BEAR: "L3 · Deep Bear Caution",
+  L3_REVERSAL: "L3 · Bear Reversal Watch",
+  L4_SECTOR: "L4 · Sector Divergence Guard",
+  L5_REVERSAL: "L5 · Early Reversal Trim",
+  L6_TARGET: "L6 · Target Zone Profit-Take",
+  L6_PROTECT: "L6 · Profit Protection Trail",
+  L6_ACCUMULATE: "L6 · Dip Accumulation",
+  L6_HOLD: "L6 · Trend Hold",
+  L7_STRONG_BUY: "L7 · Strong Buy Confluence",
+  L7_STRONG_SELL: "L7 · Strong Sell Risk",
+  L8_DEFAULT: "L8 · Standard Guardrail",
+};
+
+function formatLayerLabel(layer?: string): string {
+  if (!layer) return "Capital Guard";
+  if (LAYER_LABELS[layer]) return LAYER_LABELS[layer];
+  return layer
+    .replace(/^L(\d+)_/, "L$1 · ")
+    .toLowerCase()
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
 type TechnicalPayload = {
   symbol: string;
   price: number;
@@ -170,7 +196,7 @@ export default function TechnicalsGuardPage() {
             Technicals & 8-Layer Capital Guard
           </h1>
           <p className="text-sm text-muted-foreground">
-            20+ DEV_14 indicators, reversal detection, ATR targets, AI Council consensus, and 50/50 savings sweep.
+            20+ Technical Indicators, reversal detection, ATR targets, AI Council consensus, and 50/50 savings sweep.
           </p>
         </div>
       </div>
@@ -236,7 +262,7 @@ export default function TechnicalsGuardPage() {
                   {tech.symbol} — ₹{tech.price}
                 </span>
                 <div className="flex items-center gap-2">
-                  <Badge variant="outline">{dec.layer}</Badge>
+                  <Badge variant="outline" title={dec.layer}>{formatLayerLabel(dec.layer)}</Badge>
                   <Badge className="text-base px-3 py-1">
                     {dec.action} ({dec.confidence}%)
                   </Badge>
@@ -381,7 +407,7 @@ export default function TechnicalsGuardPage() {
                       </span>
                     </div>
                     <div className="flex items-center gap-2">
-                      <Badge variant="outline">{item.decision.layer}</Badge>
+                      <Badge variant="outline" title={item.decision.layer}>{formatLayerLabel(item.decision.layer)}</Badge>
                       <Badge>{item.decision.action}</Badge>
                     </div>
                   </div>

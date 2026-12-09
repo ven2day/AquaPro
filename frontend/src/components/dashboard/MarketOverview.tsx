@@ -6,6 +6,7 @@ import type { MarketStatus } from "@/lib/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useVisibleInterval } from "@/hooks/useVisibleInterval";
+import { formatISTTime } from "@/lib/utils";
 import { TrendingUp, TrendingDown, RefreshCw, Clock } from "lucide-react";
 
 export function MarketOverview() {
@@ -83,9 +84,8 @@ export function MarketOverview() {
     );
   };
 
-  const refreshedAt = data.data_refreshed_at
-    ? new Date(data.data_refreshed_at).toLocaleTimeString()
-    : data.data_refreshed_at_ist || null;
+  const refreshedAt =
+    data.data_refreshed_at_ist || (data.data_refreshed_at ? formatISTTime(data.data_refreshed_at) : null);
 
   return (
     <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-1.5 px-3 py-1.5 bg-card rounded-lg border border-border">

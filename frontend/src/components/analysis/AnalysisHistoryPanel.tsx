@@ -11,6 +11,7 @@ import { Badge } from "@/components/ui/badge";
 import { Brain, DollarSign, Clock, CheckCircle2 } from "lucide-react";
 import Link from "next/link";
 import { PnLDialog } from "@/components/history/PnLDialog";
+import { formatISTDate } from "@/lib/utils";
 
 const signalColors: Record<string, string> = {
   BUY: "bg-green-500/20 text-green-400",
@@ -185,7 +186,7 @@ export function AnalysisHistoryPanel({ onRunFirst }: { onRunFirst?: () => void }
                       tab.data.map((a) => (
                         <TableRow key={a.task_id}>
                           <TableCell className="text-sm">
-                            {a.created_at ? new Date(a.created_at).toLocaleDateString() : "-"}
+                            {a.created_at ? formatISTDate(a.created_at) : "-"}
                           </TableCell>
                           <TableCell className="font-medium">{a.ticker}</TableCell>
                           <TableCell className="text-sm">{a.trade_date}</TableCell>

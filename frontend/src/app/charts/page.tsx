@@ -42,7 +42,7 @@ function ChartsPageInner() {
       <div>
         <h1 className="text-2xl font-bold tracking-tight">Charts &amp; Technical Indicators</h1>
         <p className="text-sm text-muted-foreground">
-          StockSahi TradingView Lightweight Charts with 40+ interactive indicators, strategy presets, sub-panes, and support/resistance lines
+          AquaPro TradingView Lightweight Charts with 40+ interactive indicators, strategy presets, sub-panes, and support/resistance lines
         </p>
       </div>
 

@@ -22,6 +22,7 @@ import { statusColors } from "@/lib/status-colors";
 type DailyVerdictResponse = {
   verdict: "GREEN" | "YELLOW" | "RED";
   label: "TRADE" | "SELECTIVE" | "STAND DOWN";
+  universe?: string;
   action: string;
   caution_flags: string[];
   favorable_flags: string[];
@@ -63,24 +64,38 @@ const verdictStyles: Record<string, {
   },
 };
 
-export function DailyVerdict() {
+export function DailyVerdict({ universe = "nifty100" }: { universe?: string }) {
   const [verdict, setVerdict] = useState<DailyVerdictResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [expanded, setExpanded] = useState(false);
 
+  const [prevUniverse, setPrevUniverse] = useState(universe);
+  if (universe !== prevUniverse) {
+    setPrevUniverse(universe);
+    setLoading(true);
+  }
+
   useEffect(() => {
-    getDailyVerdict()
-      .then((data) => setVerdict(data as DailyVerdictResponse))
+    let cancelled = false;
+    getDailyVerdict(universe)
+      .then((data) => {
+        if (!cancelled) setVerdict(data as DailyVerdictResponse);
+      })
       .catch(() => {})
-      .finally(() => setLoading(false));
-  }, []);
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [universe]);
 
   if (loading) {
     return (
       <Card className="border border-border">
         <CardContent className="px-3.5 py-2.5 flex items-center gap-2.5 text-xs text-muted-foreground">
           <Loader2 className="h-4 w-4 animate-spin" />
-          Computing today&apos;s trading verdict...
+          Computing today&apos;s trading verdict ({universe.toUpperCase()})...
         </CardContent>
       </Card>
     );
@@ -95,6 +110,7 @@ export function DailyVerdict() {
   const sizePct = Math.round(verdict.recommended_position_size_pct * 100);
   const cautionFlags = verdict.caution_flags || [];
   const favorableFlags = verdict.favorable_flags || [];
+  const universeLabel = (verdict.universe || universe).toUpperCase();
 
   return (
     <Card className={`py-0 border ${style.border} ${style.bg}`}>
@@ -110,6 +126,9 @@ export function DailyVerdict() {
                 <span className="text-[10px] uppercase tracking-wider text-muted-foreground font-semibold">
                   Today&apos;s Verdict
                 </span>
+                <Badge variant="outline" className="h-4 px-1.5 text-[10px] font-mono">
+                  {universeLabel}
+                </Badge>
                 <span className={`text-sm font-bold leading-none ${style.text}`}>{verdict.label}</span>
                 <Badge className={`${style.pillBg} text-white text-[10px] h-4 px-1.5`}>{verdict.verdict}</Badge>
                 <span className="text-xs text-foreground/85 truncate">

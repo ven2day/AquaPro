@@ -96,6 +96,26 @@ def _find_support_resistance(highs: list, lows: list, closes: list, n_levels: in
     }
 
 
+def _canonical_daily_pivots(symbol: str, daily_hist=None) -> tuple[dict | None, dict | None, float | None]:
+    """Return (pivots, based_on, current_close) using the previous completed daily session."""
+    hist = daily_hist if daily_hist is not None and not daily_hist.empty else get_history(symbol, period="5d")
+    if hist is None or hist.empty:
+        return None, None, None
+    current_close = round(float(hist.iloc[-1]["Close"]), 2)
+    idx = -2 if len(hist) >= 2 else -1
+    prev = hist.iloc[idx]
+    pivots = _calculate_pivot_points(float(prev["High"]), float(prev["Low"]), float(prev["Close"]))
+    dt = hist.index[idx]
+    date_str = dt.strftime("%Y-%m-%d") if hasattr(dt, "strftime") else str(dt)[:10]
+    based_on = {
+        "date": date_str,
+        "high": round(float(prev["High"]), 2),
+        "low": round(float(prev["Low"]), 2),
+        "close": round(float(prev["Close"]), 2),
+    }
+    return pivots, based_on, current_close
+
+
 @router.get("/support-resistance/{ticker}")
 def get_support_resistance(
     ticker: str,
@@ -114,7 +134,9 @@ def get_support_resistance(
     closes = hist["Close"].tolist()
 
     sr = _find_support_resistance(highs, lows, closes, n_levels)
-    pivots = _calculate_pivot_points(highs[-1], lows[-1], closes[-1])
+    pivots, based_on, _ = _canonical_daily_pivots(symbol, daily_hist=hist if period in ("1mo", "3mo", "6mo", "1y", "2y", "5y") else None)
+    if pivots is None:
+        pivots = _calculate_pivot_points(highs[-1], lows[-1], closes[-1])
 
     # Also calculate from last N-day high/low
     period_high = round(max(highs), 2)
@@ -129,6 +151,7 @@ def get_support_resistance(
         "period_low": period_low,
         "support_resistance": sr,
         "pivot_points": pivots,
+        "pivot_based_on": based_on,
         "analysis": {
             "nearest_support": sr["supports"][0]["level"] if sr["supports"] else None,
             "nearest_resistance": sr["resistances"][0]["level"] if sr["resistances"] else None,
@@ -144,28 +167,19 @@ def get_support_resistance(
 
 @router.get("/pivot-points/{ticker}")
 def get_pivot_points(ticker: str):
-    """Calculate daily pivot points (based on previous session)."""
+    """Calculate daily pivot points (based on previous completed session)."""
     symbol = normalize_ticker(ticker)
     hist = get_history(symbol, period="5d")
 
     if hist.empty or len(hist) < 2:
         return {"error": f"Insufficient data for {symbol}"}
 
-    # Use previous session for pivot calculation
-    prev = hist.iloc[-2]
-    current_close = hist.iloc[-1]["Close"]
-
-    pivots = _calculate_pivot_points(prev["High"], prev["Low"], prev["Close"])
+    pivots, based_on, current_close = _canonical_daily_pivots(symbol, daily_hist=hist)
 
     return {
         "ticker": symbol,
-        "current_price": round(current_close, 2),
-        "based_on": {
-            "date": hist.index[-2].strftime("%Y-%m-%d"),
-            "high": round(prev["High"], 2),
-            "low": round(prev["Low"], 2),
-            "close": round(prev["Close"], 2),
-        },
+        "current_price": current_close,
+        "based_on": based_on,
         "pivot_points": pivots,
     }
 

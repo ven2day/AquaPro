@@ -25,7 +25,7 @@ const InteractiveStockChart = dynamic(
   { ssr: false, loading: () => <div className="h-[400px] animate-pulse rounded-md bg-muted" /> },
 );
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { useRecommendationWorkflowStore } from "@/lib/store";
 import {
   CandlestickChart,
@@ -39,16 +39,27 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 
+function getISTHourMinute(): { hour: number; minute: number } {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Kolkata",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(new Date());
+  const hour = Number(parts.find((p) => p.type === "hour")?.value ?? 0) % 24;
+  const minute = Number(parts.find((p) => p.type === "minute")?.value ?? 0);
+  return { hour, minute };
+}
+
 function getGreeting() {
-  const hour = new Date().getHours();
+  const { hour } = getISTHourMinute();
   if (hour < 12) return "Good morning";
   if (hour < 17) return "Good afternoon";
   return "Good evening";
 }
 
 function getDayContext() {
-  const hour = new Date().getHours();
-  const minute = new Date().getMinutes();
+  const { hour, minute } = getISTHourMinute();
   const totalMin = hour * 60 + minute;
   if (totalMin < 9 * 60) return "Pre-open — review picks & plan levels before 9:15 AM IST.";
   if (totalMin < 9 * 60 + 15) return "Opening bell in minutes — check gaps & top picks.";
@@ -129,11 +140,12 @@ export default function DashboardPage() {
             <Calculator className="h-3.5 w-3.5" aria-hidden="true" />
             <span className="hidden sm:inline">Size Calc</span>
           </Button>
-          <Link href="/scanner">
-            <Button type="button" variant="outline" size="sm" className="h-8 gap-1.5">
-              <Radar className="h-3.5 w-3.5" aria-hidden="true" />
-              <span className="hidden sm:inline">Scanner</span>
-            </Button>
+          <Link
+            href="/scanner"
+            className={buttonVariants({ variant: "outline", size: "sm", className: "h-8 gap-1.5" })}
+          >
+            <Radar className="h-3.5 w-3.5" aria-hidden="true" />
+            <span className="hidden sm:inline">Scanner</span>
           </Link>
         </div>
       </div>
@@ -181,16 +193,16 @@ export default function DashboardPage() {
               </TabsTrigger>
             </TabsList>
 
-            <TabsContent value="desk" className="space-y-2.5 mt-0">
-              <DailyVerdict />
-              <TodayPicks universe="nifty100" />
+            <TabsContent value="desk" keepMounted className="space-y-2.5 mt-0">
+              <DailyVerdict universe={workflow.universe} />
+              <TodayPicks universe={workflow.universe} />
             </TabsContent>
 
-            <TabsContent value="nextday" className="space-y-2.5 mt-0">
+            <TabsContent value="nextday" keepMounted className="space-y-2.5 mt-0">
               <NextDayDeskPanel />
             </TabsContent>
 
-            <TabsContent value="chart" className="space-y-3 mt-0">
+            <TabsContent value="chart" keepMounted className="space-y-3 mt-0">
               {quickPicks.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="text-xs text-muted-foreground">Load pick:</span>
@@ -213,13 +225,13 @@ export default function DashboardPage() {
               <InteractiveStockChart symbol={activeChartSymbol} height={420} />
             </TabsContent>
 
-            <TabsContent value="macro" className="space-y-4 mt-0">
+            <TabsContent value="macro" keepMounted className="space-y-4 mt-0">
               <ConcentrationWidget />
               <CalendarBanner />
               <SectorHeatmap />
             </TabsContent>
 
-            <TabsContent value="tools" className="space-y-4 mt-0">
+            <TabsContent value="tools" keepMounted className="space-y-4 mt-0">
               <QuickActions />
               <WorkflowGuide />
             </TabsContent>

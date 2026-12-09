@@ -251,7 +251,7 @@ export function PositionSizeCalculator({ open, onClose, defaultEntry, defaultSL,
           )}
 
           <div className="flex justify-end">
-            <Button variant="outline" onClick={onClose}>Close</Button>
+            <Button variant="outline" onClick={onClose}>Done</Button>
           </div>
         </div>
       </DialogContent>

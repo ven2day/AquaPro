@@ -17,15 +17,23 @@ This is the "what should I actually do today" answer that ties everything togeth
 from datetime import date
 
 
-def compute_daily_verdict(force_refresh: bool = False) -> dict:
+def compute_daily_verdict(force_refresh: bool = False, universe: str = "nifty100") -> dict:
     """Synthesize all market filters into a single actionable verdict."""
     from backend.fast_store import fast_get, fast_set
     from backend.market_cache import _ttl_seconds
     import backend.recommender as rec_mod
 
+    universe_key = (universe or "nifty100").strip().lower()
+    universe_label = (
+        f"NIFTY {universe_key[5:]}"
+        if universe_key.startswith("nifty") and universe_key[5:].isdigit()
+        else universe_key.upper()
+    )
+    cache_key = f"daily_verdict:{universe_key}"
+
     real_mc = getattr(rec_mod.get_history, "__module__", "") == "backend.market_cache"
     if real_mc and not force_refresh:
-        cached = fast_get("daily_verdict")
+        cached = fast_get(cache_key)
         if isinstance(cached, dict) and cached.get("verdict"):
             return cached
 
@@ -42,11 +50,11 @@ def compute_daily_verdict(force_refresh: bool = False) -> dict:
         if bias["bias"] == "BEARISH" and bias["confidence"] == "HIGH":
             caution_flags.append(f"FIIs heavily selling ({bias.get('today_fii_net', 0):,.0f} Cr)")
         elif bias["bias"] == "BEARISH":
-            caution_flags.append(f"FIIs net sellers")
+            caution_flags.append("FIIs net sellers")
         elif bias["bias"] == "BULLISH" and bias["confidence"] == "HIGH":
             favorable_flags.append(f"FIIs heavily buying (+{bias.get('today_fii_net', 0):,.0f} Cr)")
         elif bias["bias"] == "BULLISH":
-            favorable_flags.append(f"FIIs net buyers")
+            favorable_flags.append("FIIs net buyers")
         elif bias["bias"] == "MIXED":
             caution_flags.append("FII/DII flows are conflicting")
     except Exception:
@@ -94,12 +102,11 @@ def compute_daily_verdict(force_refresh: bool = False) -> dict:
     except Exception:
         filter_results["concentration"] = None
 
-    # === 4. Quick scan: how many HIGH-conviction setups exist? ===
+    # === 4. Quick scan: how many HIGH-conviction setups exist in the selected universe? ===
     high_conviction_count = 0
     try:
-        # Lightweight check — analyze NIFTY 50 only for speed
         from backend.recommender import recommend
-        recs = recommend(universe="nifty50", min_signals=2)
+        recs = recommend(universe=universe_key, min_signals=2)
         filter_results["recommendation_counts"] = {
             "strong_buys": len(recs["strong_buys"]),
             "buys": len(recs["buys"]),
@@ -111,9 +118,9 @@ def compute_daily_verdict(force_refresh: bool = False) -> dict:
                 high_conviction_count += 1
 
         if high_conviction_count >= 3:
-            favorable_flags.append(f"{high_conviction_count} HIGH-conviction setups available")
+            favorable_flags.append(f"{high_conviction_count} HIGH-conviction setups in {universe_label}")
         elif high_conviction_count == 0:
-            caution_flags.append("No HIGH-conviction setups in NIFTY 50")
+            caution_flags.append(f"No HIGH-conviction setups in {universe_label}")
     except Exception as e:
         print(f"[Daily Verdict] Recommender check failed: {e}", flush=True)
         filter_results["recommendation_counts"] = None
@@ -187,6 +194,7 @@ def compute_daily_verdict(force_refresh: bool = False) -> dict:
         "verdict": verdict,
         "label": label,
         "action": action,
+        "universe": universe_key,
         "caution_flags": caution_flags,
         "favorable_flags": favorable_flags,
         "recommended_position_size_pct": position_size,
@@ -198,7 +206,7 @@ def compute_daily_verdict(force_refresh: bool = False) -> dict:
     }
     if real_mc:
         try:
-            fast_set("daily_verdict", verdict_payload, ttl_seconds=_ttl_seconds())
+            fast_set(cache_key, verdict_payload, ttl_seconds=_ttl_seconds())
         except Exception:
             pass
     return verdict_payload

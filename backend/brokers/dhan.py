@@ -22,7 +22,13 @@ from typing import Any, Iterable, Optional
 import pandas as pd
 import requests
 
-from backend.brokers.dhan_config import DhanConfig, is_dhan_configured, load_dhan_config
+from backend.brokers.dhan_config import (
+    DhanConfig,
+    is_dhan_configured,
+    is_dhan_token_known_invalid,
+    load_dhan_config,
+    mark_dhan_token_invalid,
+)
 from backend.brokers.dhan_instruments import DhanInstrument, resolve_instrument
 
 ALL_24_DHAN_INDICATORS: list[str] = [
@@ -115,8 +121,39 @@ class DhanClient:
                 "DhanHQ v2 credentials are not configured (ATLASPRO_DHAN_CLIENT_ID + ATLASPRO_DHAN_ACCESS_TOKEN)."
             )
 
+    @staticmethod
+    def _is_auth_error(status_code: int, data: dict[str, Any], msg: str) -> bool:
+        if status_code == 401:
+            return True
+        if status_code == 400:
+            low = (msg or "").lower()
+            err_code = str(data.get("errorCode") or "").upper()
+            raw_data = data.get("data")
+            data_str = str(raw_data).lower() if raw_data is not None else ""
+            if (
+                err_code in {"DH-906", "DH-901", "808"}
+                or "invalid token" in low
+                or "token invalid" in low
+                or "token expired" in low
+                or "authentication failed" in low
+                or "invalid token" in data_str
+                or "token invalid" in data_str
+                or "authentication failed" in data_str
+            ):
+                return True
+        return False
+
     def request(self, method: str, endpoint: str, payload: Optional[dict[str, Any]] = None) -> dict[str, Any]:
         self._require_auth()
+        return self._request_once(method, endpoint, payload, allow_refresh=True)
+
+    def _request_once(
+        self,
+        method: str,
+        endpoint: str,
+        payload: Optional[dict[str, Any]] = None,
+        allow_refresh: bool = True,
+    ) -> dict[str, Any]:
         url = f"{self.cfg.api_base_url}{endpoint}"
         body = dict(payload) if payload is not None else None
         if body is not None:
@@ -150,11 +187,28 @@ class DhanClient:
             if 200 <= resp.status_code < 300:
                 return data if isinstance(data, dict) else {"data": data}
 
+            if not isinstance(data, dict):
+                data = {"data": data}
+
+            msg = data.get("errorMessage") or data.get("message") or str(data)
+            if self._is_auth_error(resp.status_code, data, msg):
+                mark_dhan_token_invalid(
+                    self.cfg.access_token,
+                    f"Dhan API error {resp.status_code} ({endpoint}): {msg}",
+                    client_id=self.cfg.client_id,
+                )
+                if allow_refresh:
+                    from backend.brokers.dhan_auth import try_auto_refresh_totp
+
+                    if try_auto_refresh_totp(failed_token=self.cfg.access_token):
+                        self.cfg = load_dhan_config()
+                        return self._request_once(method, endpoint, payload, allow_refresh=False)
+                raise DhanApiError(f"Dhan API error {resp.status_code} ({endpoint}): {msg}")
+
             if resp.status_code in (429, 500, 502, 503, 504) and attempt + 1 < self.cfg.max_attempts:
                 time.sleep(0.5 * (2 ** attempt))
                 continue
 
-            msg = data.get("errorMessage") or data.get("message") or str(data)
             raise DhanApiError(f"Dhan API error {resp.status_code} ({endpoint}): {msg}")
 
         raise DhanApiError(f"Dhan request exhausted retries ({endpoint}): {last_err}")
@@ -425,4 +479,7 @@ def get_dhan_client() -> DhanClient:
 
 
 def dhan_ready() -> bool:
-    return is_dhan_configured()
+    if not is_dhan_configured():
+        return False
+    invalid, _ = is_dhan_token_known_invalid()
+    return not invalid

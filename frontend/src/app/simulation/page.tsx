@@ -70,7 +70,7 @@ import {
 import Link from "next/link";
 import { toast } from "sonner";
 import { statusColors, directionBg } from "@/lib/status-colors";
-import { errorMessage } from "@/lib/utils";
+import { errorMessage, formatISTDateTime, getISTDateInputValue } from "@/lib/utils";
 
 // --- Paper trades (backend/routers/simulation.py + backend/simulation.py) ---
 
@@ -491,7 +491,13 @@ function PaperTradeRow({
       <TableRow>
         <TableCell>
           {hasDetails && (
-            <button onClick={() => setExpanded(!expanded)} className="text-muted-foreground hover:text-foreground">
+            <button
+              type="button"
+              onClick={() => setExpanded(!expanded)}
+              aria-label={`Toggle details for ${t.ticker}`}
+              aria-expanded={expanded}
+              className="text-muted-foreground hover:text-foreground"
+            >
               {expanded ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
             </button>
           )}
@@ -626,11 +632,11 @@ function PaperTradeRow({
 }
 
 function isoDaysAgo(days: number): string {
-  return new Date(Date.now() - days * 86400_000).toISOString().slice(0, 10);
+  return getISTDateInputValue(new Date(Date.now() - days * 86400_000));
 }
 
 function isoToday(): string {
-  return new Date().toISOString().slice(0, 10);
+  return getISTDateInputValue();
 }
 
 type SimTab = "paper" | "backtest" | "forward" | "strategies";
@@ -773,6 +779,22 @@ function SimulationPageInner() {
     const ticker = quickTicker.trim().toUpperCase();
     if (!ticker) {
       toast.error("Enter an NSE/BSE ticker symbol first");
+      return;
+    }
+    const todayIst = getISTDateInputValue();
+    const duplicate = trades.find(
+      (tr) =>
+        tr.ticker === ticker &&
+        (tr.timeframe || "1d").toLowerCase() === quickTimeframe &&
+        tr.entry_date === todayIst &&
+        tr.status === "active",
+    );
+    if (
+      duplicate &&
+      !confirm(
+        `You already have an active ${quickTimeframe.toUpperCase()} paper trade for ${ticker} opened today (${todayIst}). Open another one?`,
+      )
+    ) {
       return;
     }
     setLaunchingQuick(true);
@@ -1293,23 +1315,36 @@ function SimulationPageInner() {
                   />
                 </div>
                 <div className="sm:col-span-3 flex gap-1.5">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    disabled={!quickTicker.trim()}
-                    className="h-9 px-2.5 text-xs gap-1 shrink-0"
-                    title="View 2H / 4H / 1D bars before placing trade"
-                    onClick={() =>
-                      setChartModal({
-                        symbol: quickTicker.trim().toUpperCase(),
-                        interval: quickTimeframe,
-                        subtitle: `Preview ${quickTimeframe.toUpperCase()} bars · ${quickSignal}`,
-                      })
+                  <span
+                    className="shrink-0"
+                    title={
+                      quickTicker.trim()
+                        ? `View ${quickTimeframe.toUpperCase()} bars for ${quickTicker.trim().toUpperCase()} before placing trade`
+                        : "Enter a ticker symbol first to inspect 2H / 4H / 1D bars"
                     }
                   >
-                    <CandlestickChart className="h-3.5 w-3.5" />
-                    Bars
-                  </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={!quickTicker.trim()}
+                      className="h-9 px-2.5 text-xs gap-1"
+                      aria-label={
+                        quickTicker.trim()
+                          ? `View ${quickTimeframe.toUpperCase()} bars for ${quickTicker.trim().toUpperCase()}`
+                          : "View bars (enter a ticker symbol first)"
+                      }
+                      onClick={() =>
+                        setChartModal({
+                          symbol: quickTicker.trim().toUpperCase(),
+                          interval: quickTimeframe,
+                          subtitle: `Preview ${quickTimeframe.toUpperCase()} bars · ${quickSignal}`,
+                        })
+                      }
+                    >
+                      <CandlestickChart className="h-3.5 w-3.5" />
+                      Bars
+                    </Button>
+                  </span>
                   <Button
                     type="button"
                     onClick={handleQuickLaunchPaper}
@@ -1782,7 +1817,7 @@ function SimulationPageInner() {
                     <span>
                       <strong className="text-foreground">{bt_result.dates_tested ?? availableDates.length}</strong>{" "}
                       {isIntradayRun ? "bars" : "signal dates"} ·{" "}
-                      <strong className="text-foreground">{bt_result.total_signals}</strong> signals
+                      <strong className="text-foreground">{bt_result.total_signals}</strong> non-HOLD signals
                     </span>
                   </div>
                 </div>
@@ -2200,7 +2235,7 @@ function SimulationPageInner() {
                       <div className="flex items-center justify-between flex-wrap gap-2">
                         <div className="flex items-center gap-2 flex-wrap">
                           <CardTitle className="text-sm">
-                            Signals ({sortedRows.length}{sortedRows.length !== allRows.length ? ` of ${allRows.length}` : ""})
+                            Actionable Signals ({sortedRows.length}{sortedRows.length !== allRows.length ? ` of ${allRows.length}` : ""} non-HOLD)
                           </CardTitle>
                           {btRowsSort && (
                             <Button
@@ -2490,7 +2525,7 @@ function SimulationPageInner() {
                               <TableCell className={`text-right text-xs ${h.avg_return_30d == null ? "text-muted-foreground" : h.avg_return_30d >= 0 ? "text-green-600" : "text-red-600"}`}>
                                 {h.avg_return_30d == null ? "—" : `${h.avg_return_30d >= 0 ? "+" : ""}${h.avg_return_30d.toFixed(2)}%`}
                               </TableCell>
-                              <TableCell className="text-xs text-muted-foreground">{h.created_at}</TableCell>
+                              <TableCell className="text-xs text-muted-foreground">{formatISTDateTime(h.created_at)}</TableCell>
                               <TableCell>
                                 <Button size="sm" variant="ghost" className="h-6" onClick={() => handleLoadHistoricalRun(h.run_id)}>
                                   View

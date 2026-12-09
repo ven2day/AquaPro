@@ -351,6 +351,7 @@ export function LLMSettings() {
                     <button
                       type="button"
                       onClick={() => setShowKey((s) => !s)}
+                      aria-label={showKey ? "Hide API key" : "Show API key"}
                       className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
                     >
                       {showKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}

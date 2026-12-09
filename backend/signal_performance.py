@@ -500,12 +500,19 @@ def _suggest_weight(current: float, wilson_lower: float) -> float:
     return round(sign * new_mag, 2)
 
 
+_EXTRA_KEY_LABELS = {
+    "golden_stack": "Golden Stack (20>50>200 SMA)",
+}
+
+
 def _key_to_label(key: str) -> str:
     """Best-effort reverse lookup for display when no trades hit this signal yet."""
+    if key in _EXTRA_KEY_LABELS:
+        return _EXTRA_KEY_LABELS[key]
     for label, k in SIGNAL_TYPE_TO_KEY.items():
         if k == key:
             return label
-    return key
+    return " ".join(w.capitalize() for w in key.split("_"))
 
 
 # --- Tuned weight persistence ---

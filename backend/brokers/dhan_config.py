@@ -7,7 +7,10 @@ Credentials are NEVER returned unmasked to browser clients.
 
 from __future__ import annotations
 
+import hashlib
 import os
+import threading
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -24,7 +27,94 @@ SETTING_KEYS = {
     "pin": "dhan_pin",
     "totp_secret": "dhan_totp_secret",
     "auth_failures": "dhan_auth_consecutive_failures",
+    "token_invalid_fp": "dhan_token_invalid_fp",
+    "token_error": "dhan_token_error",
 }
+
+_TOKEN_STATUS_LOCK = threading.Lock()
+_TOKEN_VERIFY_TTL_SECONDS = 60.0
+_TOKEN_VERIFY_CACHE: dict[str, dict[str, Any]] = {}
+
+
+def token_fingerprint(client_id: str, access_token: str) -> str:
+    raw = f"{(client_id or '').strip()}:{(access_token or '').strip()}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+
+
+def clear_dhan_token_verification_cache() -> None:
+    with _TOKEN_STATUS_LOCK:
+        _TOKEN_VERIFY_CACHE.clear()
+    try:
+        set_setting(SETTING_KEYS["token_invalid_fp"], "")
+        set_setting(SETTING_KEYS["token_error"], "")
+    except Exception:
+        pass
+
+
+def mark_dhan_token_valid(
+    access_token: str,
+    client_id: str = "",
+    profile: dict[str, Any] | None = None,
+) -> None:
+    if not access_token:
+        return
+    fp = token_fingerprint(client_id, access_token)
+    with _TOKEN_STATUS_LOCK:
+        _TOKEN_VERIFY_CACHE[fp] = {
+            "valid": True,
+            "verified": True,
+            "error": "",
+            "checked_at": time.monotonic(),
+            "profile": profile or {},
+        }
+    try:
+        cur_fp = (get_setting(SETTING_KEYS["token_invalid_fp"]) or "").strip()
+        if cur_fp == fp or cur_fp:
+            set_setting(SETTING_KEYS["token_invalid_fp"], "")
+            set_setting(SETTING_KEYS["token_error"], "")
+    except Exception:
+        pass
+
+
+def mark_dhan_token_invalid(access_token: str, reason: str, client_id: str = "") -> None:
+    if not access_token:
+        return
+    fp = token_fingerprint(client_id, access_token)
+    clean_reason = (reason or "Invalid or expired DhanHQ access token").strip()
+    with _TOKEN_STATUS_LOCK:
+        _TOKEN_VERIFY_CACHE[fp] = {
+            "valid": False,
+            "verified": True,
+            "error": clean_reason,
+            "checked_at": time.monotonic(),
+            "profile": {},
+        }
+    try:
+        set_setting(SETTING_KEYS["token_invalid_fp"], fp)
+        set_setting(SETTING_KEYS["token_error"], clean_reason[:500])
+    except Exception:
+        pass
+
+
+def is_dhan_token_known_invalid(cfg: "DhanConfig | None" = None) -> tuple[bool, str]:
+    c = cfg or load_dhan_config()
+    if not (c.client_id and c.access_token):
+        return False, ""
+    fp = token_fingerprint(c.client_id, c.access_token)
+    with _TOKEN_STATUS_LOCK:
+        cached = _TOKEN_VERIFY_CACHE.get(fp)
+        if cached is not None:
+            if cached.get("valid") is False:
+                return True, str(cached.get("error") or "DhanHQ access token is invalid or expired")
+            if cached.get("valid") is True:
+                return False, ""
+    try:
+        invalid_fp = (get_setting(SETTING_KEYS["token_invalid_fp"]) or "").strip()
+        if invalid_fp and invalid_fp == fp:
+            return True, (get_setting(SETTING_KEYS["token_error"]) or "DhanHQ access token is invalid or expired").strip()
+    except Exception:
+        pass
+    return False, ""
 
 
 def _env(*names: str, default: str = "") -> str:
@@ -174,6 +264,8 @@ def save_dhan_credentials(
     for field, value in updates.items():
         if value is not None:
             set_setting(SETTING_KEYS[field], value.strip())
+    if access_token is not None or client_id is not None:
+        clear_dhan_token_verification_cache()
 
 
 def is_dhan_configured() -> bool:
@@ -181,13 +273,60 @@ def is_dhan_configured() -> bool:
     return bool(cfg.client_id and cfg.access_token)
 
 
-def get_dhan_status() -> dict[str, Any]:
-    """Return masked DhanHQ v2 configuration status safe for UI display."""
+def get_dhan_status(verify: bool | None = None) -> dict[str, Any]:
+    """Return masked DhanHQ v2 configuration status safe for UI display.
+
+    When `verify` is True (or None outside pytest), validates the token against
+    GET /v2/profile using a 60s in-memory cache so expired/invalid tokens are
+    truthfully reported instead of falsely appearing green.
+    """
     cfg = load_dhan_config()
+    has_creds = bool(cfg.client_id and cfg.access_token)
     failures = int((get_setting(SETTING_KEYS["auth_failures"]) or "0") or 0)
+
+    should_verify = has_creds and (
+        verify is True or (verify is None and not os.environ.get("PYTEST_CURRENT_TEST"))
+    )
+    if should_verify:
+        fp = token_fingerprint(cfg.client_id, cfg.access_token)
+        need_probe = True
+        with _TOKEN_STATUS_LOCK:
+            cached = _TOKEN_VERIFY_CACHE.get(fp)
+            if cached and (time.monotonic() - float(cached.get("checked_at", 0.0))) < _TOKEN_VERIFY_TTL_SECONDS:
+                need_probe = False
+        if need_probe:
+            try:
+                from backend.brokers.dhan_auth import verify_dhan_token_cached
+
+                verify_dhan_token_cached(force=False)
+                cfg = load_dhan_config()
+                has_creds = bool(cfg.client_id and cfg.access_token)
+                failures = int((get_setting(SETTING_KEYS["auth_failures"]) or "0") or 0)
+            except Exception:
+                pass
+
+    known_invalid, invalid_reason = is_dhan_token_known_invalid(cfg)
+    verified = False
+    token_validity = ""
+    if has_creds:
+        fp = token_fingerprint(cfg.client_id, cfg.access_token)
+        with _TOKEN_STATUS_LOCK:
+            cached = _TOKEN_VERIFY_CACHE.get(fp)
+            if cached:
+                verified = bool(cached.get("verified"))
+                prof = cached.get("profile") or {}
+                token_validity = str(prof.get("tokenValidity") or "")
+
+    token_active = bool(has_creds and not known_invalid)
     return {
         "configured": bool(cfg.client_id),
-        "token_active": bool(cfg.client_id and cfg.access_token),
+        "has_token": has_creds,
+        "token_active": token_active,
+        "token_valid": token_active,
+        "token_verified": verified,
+        "token_error": invalid_reason if known_invalid else "",
+        "token_validity": token_validity,
+        "can_auto_refresh": bool(cfg.client_id and cfg.pin and cfg.totp_secret),
         "auth_mode": cfg.auth_mode,
         "masked_client_id": _mask(cfg.client_id),
         "masked_access_token": _mask(cfg.access_token),

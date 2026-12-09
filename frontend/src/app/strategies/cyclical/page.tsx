@@ -3,14 +3,14 @@
 import { useState } from "react";
 import { getMonthlySeasonality, getDayOfWeek, getSectorRotation, backtestSeasonal } from "@/lib/api";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { TickerSearch } from "@/components/TickerSearch";
 import { HelpSection } from "@/components/HelpSection";
-import { Loader2, BarChart3, TrendingUp, TrendingDown, ArrowLeft } from "lucide-react";
+import { Loader2, BarChart3, TrendingUp, TrendingDown, ArrowLeft, AlertCircle } from "lucide-react";
 import Link from "next/link";
 import { toast } from "sonner";
 import { statusColors, splitStatusColor } from "@/lib/status-colors";
@@ -345,8 +345,11 @@ export default function CyclicalPage() {
   const [ticker, setTicker] = useState("");
   const [loading, setLoading] = useState(false);
   const [monthlyData, setMonthlyData] = useState<MonthlySeasonality | null>(null);
+  const [monthlyError, setMonthlyError] = useState<string | null>(null);
   const [dowData, setDowData] = useState<DayOfWeekPattern | null>(null);
+  const [dowError, setDowError] = useState<string | null>(null);
   const [sectorData, setSectorData] = useState<SectorRotation | null>(null);
+  const [sectorError, setSectorError] = useState<string | null>(null);
   const [sectorLoading, setSectorLoading] = useState(false);
   const [backtestResult, setBacktestResult] = useState<SeasonalBacktest | null>(null);
   const [buyMonths, setBuyMonths] = useState("");
@@ -356,37 +359,63 @@ export default function CyclicalPage() {
     if (!ticker.trim()) return;
     setLoading(true);
     setMonthlyData(null);
+    setMonthlyError(null);
     setDowData(null);
+    setDowError(null);
     setBacktestResult(null);
-    try {
-      const [monthly, dow] = (await Promise.all([
-        getMonthlySeasonality(ticker.trim()),
-        getDayOfWeek(ticker.trim()),
-      ])) as [MonthlySeasonality, DayOfWeekPattern];
-      setMonthlyData(monthly);
-      setDowData(dow);
-      // Auto-suggest buy/sell months, matching the insight's advice:
-      // buy in the historically weakest months, sell in the strongest
-      if (monthly.worst_months?.length > 0) {
-        setBuyMonths(monthly.worst_months.map((m) => m.month).join(","));
+
+    const [monthlyRes, dowRes] = await Promise.allSettled([
+      getMonthlySeasonality(ticker.trim()),
+      getDayOfWeek(ticker.trim()),
+    ]);
+
+    if (monthlyRes.status === "fulfilled") {
+      const monthly = monthlyRes.value as MonthlySeasonality;
+      if (monthly?.error) {
+        setMonthlyError(monthly.error);
+      } else {
+        setMonthlyData(monthly);
+        // Auto-suggest buy/sell months, matching the insight's advice:
+        // buy in the historically weakest months, sell in the strongest
+        if (monthly.worst_months?.length > 0) {
+          setBuyMonths(monthly.worst_months.map((m) => m.month).join(","));
+        }
+        if (monthly.best_months?.length > 0) {
+          setSellMonths(monthly.best_months.map((m) => m.month).join(","));
+        }
       }
-      if (monthly.best_months?.length > 0) {
-        setSellMonths(monthly.best_months.map((m) => m.month).join(","));
-      }
-    } catch (e) {
-      toast.error(errorMessage(e, "Failed to analyze"));
-    } finally {
-      setLoading(false);
+    } else {
+      const msg = errorMessage(monthlyRes.reason, "Failed to analyze monthly seasonality");
+      setMonthlyError(msg);
+      toast.error(msg);
     }
+
+    if (dowRes.status === "fulfilled") {
+      const dow = dowRes.value as DayOfWeekPattern;
+      if (dow?.error) {
+        setDowError(dow.error);
+      } else {
+        setDowData(dow);
+      }
+    } else {
+      const msg = errorMessage(dowRes.reason, "Failed to analyze day-of-week pattern");
+      setDowError(msg);
+      toast.error(msg);
+    }
+
+    setLoading(false);
   };
 
   const handleSectorScan = async () => {
     setSectorLoading(true);
+    setSectorError(null);
     try {
       const data = (await getSectorRotation(3)) as SectorRotation;
       setSectorData(data);
     } catch (e) {
-      toast.error(errorMessage(e, "Failed to load sectors"));
+      const msg = errorMessage(e, "Failed to load sectors");
+      setSectorError(msg);
+      toast.error(msg);
     } finally {
       setSectorLoading(false);
     }
@@ -408,8 +437,8 @@ export default function CyclicalPage() {
   return (
     <div className="p-6 space-y-6">
       <div className="flex items-center gap-3">
-        <Link href="/strategies">
-          <Button variant="ghost" size="sm"><ArrowLeft className="h-4 w-4 mr-1" /> Strategies</Button>
+        <Link href="/strategies" className={buttonVariants({ variant: "ghost", size: "sm" })}>
+          <ArrowLeft className="h-4 w-4 mr-1" /> Strategies
         </Link>
         <div>
           <h1 className="text-2xl font-bold">Cyclical Patterns</h1>
@@ -439,6 +468,20 @@ export default function CyclicalPage() {
               </div>
             </CardContent>
           </Card>
+
+          {monthlyError && (
+            <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-700 dark:text-red-300 flex items-center gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>Monthly Seasonality: {monthlyError}</span>
+            </div>
+          )}
+
+          {dowError && (
+            <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-700 dark:text-amber-300 flex items-center gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>Day-of-Week Pattern: {dowError}</span>
+            </div>
+          )}
 
           {/* Monthly Seasonality */}
           {monthlyData && !monthlyData.error && (
@@ -689,6 +732,13 @@ export default function CyclicalPage() {
               </Button>
             </CardContent>
           </Card>
+
+          {sectorError && (
+            <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-700 dark:text-red-300 flex items-center gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>{sectorError}</span>
+            </div>
+          )}
 
           {sectorData && (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">

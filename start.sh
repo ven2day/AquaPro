@@ -4,12 +4,26 @@
 # Ctrl+C cleanly shuts both down.
 #
 # Usage:
-#   ./start.sh                    # default: backend :8000, frontend :3000
+#   ./start.sh                    # default (prod): next build (if needed) + next start :3000, uvicorn :8000
+#   ./start.sh --rebuild          # force rebuild frontend before starting prod servers
+#   ./start.sh --dev              # dev mode: uvicorn --reload + next dev
 #   FRONTEND_PORT=3001 ./start.sh # override frontend port
 #
 # Requirements: venv at ./venv, frontend deps installed (./frontend/node_modules).
 
 set -euo pipefail
+
+# --- CLI / Mode Configuration ---
+AQUAPRO_MODE="${AQUAPRO_MODE:-prod}"
+FORCE_REBUILD="${AQUAPRO_REBUILD:-0}"
+for arg in "$@"; do
+  case "$arg" in
+    --dev) AQUAPRO_MODE="dev" ;;
+    --prod) AQUAPRO_MODE="prod" ;;
+    --rebuild) FORCE_REBUILD="1" ;;
+    *) echo "Unknown argument: $arg (supported: --prod, --dev, --rebuild)" >&2; exit 2 ;;
+  esac
+done
 
 # --- Configuration ---
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -51,6 +65,14 @@ fi
 if [[ ! -d "frontend/node_modules" ]]; then
   warn "frontend/node_modules missing. Running 'npm install' (one-time setup)..."
   (cd frontend && npm install)
+fi
+
+if [[ "$AQUAPRO_MODE" == "prod" ]]; then
+  if [[ "$FORCE_REBUILD" == "1" || ! -f "$ROOT_DIR/frontend/.next/BUILD_ID" ]]; then
+    log "Building Next.js production bundle..."
+    (cd "$ROOT_DIR/frontend" && npm run build)
+    ok "Frontend production build complete."
+  fi
 fi
 
 # --- Free ports if something's already running ---
@@ -98,25 +120,34 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 # --- Start backend ---
-log "Starting backend on :${BACKEND_PORT}..."
+log "Starting backend (${AQUAPRO_MODE}) on :${BACKEND_PORT}..."
 : > "$BACKEND_LOG"
 (
   cd "$ROOT_DIR"
   # shellcheck disable=SC1091
   source venv/bin/activate
-  exec uvicorn backend.app:app --reload \
-    --reload-dir backend --reload-dir aquapro --reload-dir tradingagents \
-    --host "$BACKEND_HOST" --port "$BACKEND_PORT"
+  if [[ "$AQUAPRO_MODE" == "dev" ]]; then
+    exec uvicorn backend.app:app --reload \
+      --reload-dir backend --reload-dir aquapro --reload-dir tradingagents \
+      --host "$BACKEND_HOST" --port "$BACKEND_PORT"
+  else
+    exec uvicorn backend.app:app \
+      --host "$BACKEND_HOST" --port "$BACKEND_PORT"
+  fi
 ) >>"$BACKEND_LOG" 2>&1 &
 BACKEND_PID=$!
 
 # --- Start frontend ---
-log "Starting frontend on :${FRONTEND_PORT}..."
+log "Starting frontend (${AQUAPRO_MODE}) on :${FRONTEND_PORT}..."
 : > "$FRONTEND_LOG"
 rm -rf "$ROOT_DIR/frontend/.next/dev"
 (
   cd "$ROOT_DIR/frontend"
-  exec npm run dev -- --port "$FRONTEND_PORT"
+  if [[ "$AQUAPRO_MODE" == "dev" ]]; then
+    exec npm run dev -- --port "$FRONTEND_PORT"
+  else
+    exec env NODE_ENV=production npm run start -- --port "$FRONTEND_PORT"
+  fi
 ) >>"$FRONTEND_LOG" 2>&1 &
 FRONTEND_PID=$!
 

@@ -50,7 +50,7 @@ function DialogContent({
   portalContainer?: HTMLElement | null
 }) {
   return (
-    <DialogPortal container={portalContainer}>
+    <DialogPortal container={portalContainer ?? undefined}>
       <DialogOverlay />
       <DialogPrimitive.Popup
         data-slot="dialog-content"
