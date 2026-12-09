@@ -330,7 +330,8 @@ def test_horizon_split_auto_scanner_and_next_day_paper_queue(isolated_home, monk
     assert any(a["horizon"] == "LONG_TERM" and a["ticker"] == "RELIANCE" for a in alerts)
     with patch("backend.scanner.UNIVERSES", {"nifty50": ["TCS"], "nifty100": ["TCS"], "bse250": ["TCS"]}):
         assert list_scan_alerts(universe="nifty50") == []
-        assert any(a["ticker"] == "RELIANCE" for a in list_scan_alerts())
+    with patch("backend.scanner.UNIVERSES", {"nifty50": ["RELIANCE"], "nifty100": ["RELIANCE"], "bse250": ["RELIANCE"]}):
+        assert any(a["ticker"] == "RELIANCE" for a in list_scan_alerts(universe="nifty50"))
 
     monkeypatch.delenv("TRADINGAGENTS_AUTH_PASSWORD", raising=False)
     monkeypatch.delenv("TRADINGAGENTS_LOCAL_AUTH_SECRET", raising=False)

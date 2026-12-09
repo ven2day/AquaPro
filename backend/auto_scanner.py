@@ -226,7 +226,14 @@ def list_scan_alerts(
             from backend.universe_store import resolve_universe_tickers
 
             resolved = resolve_universe_tickers(universe)
-            allowed_tickers = {normalize_ticker(t).upper() for t in resolved if t}
+            allowed_tickers = set()
+            for t in resolved:
+                raw = str(t or "").strip().upper()
+                if not raw:
+                    continue
+                allowed_tickers.add(raw)
+                if raw.endswith(".NS") or raw.endswith(".BO"):
+                    allowed_tickers.add(raw[:-3])
         except Exception:
             allowed_tickers = None
 
@@ -249,8 +256,9 @@ def list_scan_alerts(
     seen_pairs: set[tuple[str, str]] = set()
     for r in rows:
         d = dict(r)
-        ticker_up = str(d.get("ticker", "")).upper()
-        if allowed_tickers is not None and ticker_up not in allowed_tickers:
+        ticker_up = str(d.get("ticker", "")).strip().upper()
+        bare_up = ticker_up[:-3] if (ticker_up.endswith(".NS") or ticker_up.endswith(".BO")) else ticker_up
+        if allowed_tickers is not None and ticker_up not in allowed_tickers and bare_up not in allowed_tickers:
             continue
         pair = (ticker_up, str(d.get("horizon", "")).upper())
         if pair in seen_pairs:
