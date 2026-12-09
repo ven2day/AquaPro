@@ -26,7 +26,49 @@ export type CanonicalStrategyKey =
   | "sr_bounce"
   | "gap"
   | "trend"
-  | "seasonal";
+  | "seasonal"
+  | "dhan_catalyst"
+  | "cas_auction";
+
+export interface DhanIntelItem {
+  news_sentiment?: "POSITIVE" | "NEGATIVE" | "NEUTRAL" | null;
+  latest_headline?: string | null;
+  mover_tags?: string[];
+  tech_consensus?: "BULLISH" | "BEARISH" | "NEUTRAL" | null;
+  tech_bullish_count?: number | null;
+  tech_bearish_count?: number | null;
+  tech_total_votes?: number | null;
+  adx_14?: number | null;
+  pivot_s1?: number | null;
+  pivot_r1?: number | null;
+  pivot_r2?: number | null;
+  roe?: number | null;
+  pe_ratio?: number | null;
+  debt_to_equity?: number | null;
+  institutional_holding_pct?: number | null;
+  fundamental_quality?: "STRONG" | "WEAK" | "NEUTRAL" | null;
+  cas_active?: boolean;
+  cas_iep?: number | null;
+  cas_reference_price?: number | null;
+  cas_iep_vs_ref_pct?: number | null;
+  cas_buy_sell_ratio?: number | null;
+  cas_imbalance_qty?: number | null;
+  btst_signal?: "BULLISH_BTST" | "BEARISH_CLOSE" | null;
+  predicted_next_open?: number | null;
+  predicted_price_range?: [number, number] | null;
+  prediction_basis?: string | null;
+}
+
+export interface DhanIntelligenceSummary {
+  enabled: boolean;
+  enriched_count: number;
+  movers_matched?: number;
+  news_catalysts?: number;
+  tech_24_evaluated?: number;
+  company_fundamentals_evaluated?: number;
+  cas_live_matched?: number;
+  cas_window_active?: boolean;
+}
 
 export interface RecommendationItem {
   ticker: string;
@@ -76,6 +118,7 @@ export interface RecommendationItem {
   data_source?: string;
   cache_hit?: boolean;
   is_stale_bar?: boolean;
+  dhan_intel?: DhanIntelItem;
 }
 
 export interface DataFreshnessSummary {
@@ -117,6 +160,7 @@ export interface RecommendationsPayload {
   concentration_summary: unknown;
   active_regime: string | null;
   regime_weight_overrides_active: number;
+  dhan_intelligence?: DhanIntelligenceSummary;
   data_freshness?: DataFreshnessSummary;
   strong_buys: RecommendationItem[];
   buys: RecommendationItem[];

@@ -207,8 +207,8 @@ export default function StrategiesPage() {
         breakdown={payload?.universe_breakdown}
       />
 
-      {/* 6 Strategy Family Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+      {/* 8 Strategy Family Cards (including Dhan Catalyst & Movers + CAS Auction & BTST) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         {CANONICAL_STRATEGY_ORDER.map((key) => {
           const meta = CANONICAL_STRATEGIES[key];
           const Icon = meta.icon;

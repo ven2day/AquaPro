@@ -660,6 +660,18 @@ export default function DhanHubPage() {
     }
   }
 
+  async function handleStartCasUniverse() {
+    try {
+      const res = (await startCasFeed([], "nifty100_plus_csv")) as CasStatus;
+      setCasState(res);
+      toast.success(
+        `CAS Live Feed subscribed to ${res.subscribed_symbols?.length ?? res.subscriptions?.length ?? 0} NIFTY 100 + My CSV symbols`,
+      );
+    } catch (err: unknown) {
+      toast.error(errorMessage(err, "Failed to subscribe NIFTY 100 + My CSV to CAS Feed"));
+    }
+  }
+
   async function handleStopCas() {
     try {
       const res = (await stopCasFeed()) as CasStatus;
@@ -1440,6 +1452,15 @@ export default function DhanHubPage() {
                 <Button size="sm" className="h-8 text-xs" onClick={() => void handleStartCas()}>
                   Start CAS WebSocket
                 </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className="h-8 text-xs"
+                  onClick={() => void handleStartCasUniverse()}
+                  title="Stream Closing Auction order-book imbalance for your NIFTY 100 + My CSV list directly into Live Signals & BTST predictions"
+                >
+                  Subscribe NIFTY 100 + My CSV
+                </Button>
                 <Button size="sm" variant="destructive" className="h-8 text-xs" onClick={() => void handleStopCas()}>
                   Stop CAS Feed
                 </Button>
@@ -1490,22 +1511,70 @@ export default function DhanHubPage() {
                   {snapshotList.map((snap, idx) => {
                     const symLabel = snap.symbol || snap.index_name || snap.security_id || `SYM-${idx + 1}`;
                     const imb = Number(snap.imbalance_quantity ?? 0);
+                    const buyQ = Number(snap.total_buy_quantity ?? 0);
+                    const sellQ = Number(snap.total_sell_quantity ?? 0);
+                    const bsRatio = buyQ > 0 ? Number((buyQ / Math.max(sellQ, 1)).toFixed(2)) : 0;
+                    const iepNum = Number(snap.iep ?? snap.indicative_value ?? snap.ltp ?? 0);
+                    const refNum = Number(snap.reference_price ?? 0);
+                    const iepGapPct = iepNum > 0 && refNum > 0 ? ((iepNum - refNum) / refNum) * 100 : 0;
+                    const isBullBtst = (bsRatio >= 1.35 && buyQ >= 500) || (imb > 0 && iepGapPct >= 0.3);
+                    const isBearClose = (bsRatio > 0 && bsRatio <= 0.74 && sellQ >= 500) || (imb < 0 && iepGapPct <= -0.3);
+                    const estNextOpen =
+                      iepNum > 0
+                        ? Number(
+                            (
+                              iepNum *
+                              (1 +
+                                (isBullBtst
+                                  ? Math.min(0.008, Math.max(0.0025, (bsRatio - 1) * 0.004))
+                                  : isBearClose
+                                    ? -Math.min(0.008, Math.max(0.0025, (1 - Math.min(bsRatio, 0.95)) * 0.006))
+                                    : 0))
+                            ).toFixed(2),
+                          )
+                        : null;
                     return (
                       <div key={`${symLabel}-${idx}`} className="rounded-xl border border-border p-3.5 space-y-2">
-                        <div className="flex items-center justify-between">
+                        <div className="flex items-center justify-between gap-1.5 flex-wrap">
                           <span className="font-semibold text-sm">{symLabel}</span>
-                          {snap.exchange_segment && (
-                            <Badge variant="outline" className="text-[10px]">
-                              {snap.exchange_segment}
-                            </Badge>
-                          )}
+                          <div className="flex items-center gap-1">
+                            {isBullBtst ? (
+                              <Badge
+                                variant="outline"
+                                className="text-[10px] border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                              >
+                                BTST Bullish ({bsRatio}x)
+                              </Badge>
+                            ) : isBearClose ? (
+                              <Badge
+                                variant="outline"
+                                className="text-[10px] border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300"
+                              >
+                                Bearish Close ({bsRatio}x)
+                              </Badge>
+                            ) : buyQ > 0 || sellQ > 0 ? (
+                              <Badge variant="outline" className="text-[10px]">
+                                B/S {bsRatio}x
+                              </Badge>
+                            ) : null}
+                            {snap.exchange_segment && (
+                              <Badge variant="outline" className="text-[10px]">
+                                {snap.exchange_segment}
+                              </Badge>
+                            )}
+                          </div>
                         </div>
                         <div className="grid grid-cols-2 gap-2 text-xs">
                           <div>
-                            <span className="text-muted-foreground block text-[11px]">IEP / Indicative</span>
+                            <span className="text-muted-foreground block text-[11px]">IEP / Est. Next Open</span>
                             <span className="font-mono font-semibold text-sm">
-                              ₹{Number(snap.iep ?? snap.indicative_value ?? snap.ltp ?? 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}
+                              ₹{iepNum.toLocaleString("en-IN", { maximumFractionDigits: 2 })}
                             </span>
+                            {estNextOpen !== null && estNextOpen !== iepNum && (
+                              <span className="block text-[10px] font-mono text-primary">
+                                Est Open ₹{estNextOpen.toLocaleString("en-IN", { maximumFractionDigits: 2 })}
+                              </span>
+                            )}
                           </div>
                           <div className="text-right">
                             <span className="text-muted-foreground block text-[11px]">Imbalance Qty</span>

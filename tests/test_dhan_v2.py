@@ -206,3 +206,133 @@ def test_dhan_sync_positions_and_api_routes(dhan_env, monkeypatch):
             mv = client.post("/api/dhan/market-movers", json={"category": "PRICE_GAINERS"}, headers=headers)
             assert mv.status_code == 200
             assert mv.json()["data"][0]["symbol"] == "TCS"
+
+
+def test_dhan_multi_stream_intelligence_and_cas_btst_in_recommender(dhan_env):
+    import numpy as np
+    import pandas as pd
+
+    from backend.dhan_intelligence import clear_dhan_intelligence_cache
+    from backend.recommender import recommend
+
+    clear_dhan_intelligence_cache()
+
+    dates = pd.date_range("2026-01-01", periods=120, freq="B")
+    closes = np.linspace(2800.0, 2940.0, 120)
+    closes[-1] = 2960.0  # Bullish day +0.7%
+    df = pd.DataFrame(
+        {
+            "Open": closes - 5.0,
+            "High": closes + 12.0,
+            "Low": closes - 10.0,
+            "Close": closes,
+            "Volume": np.full(120, 1_000_000.0),
+        },
+        index=dates,
+    )
+
+    fake_client = MagicMock()
+
+    def fake_movers(**kwargs):
+        cat = kwargs.get("category")
+        if cat == "PRICE_GAINERS":
+            return {"data": [{"symbol": "RELIANCE", "changePct": 2.4}]}
+        if cat == "VOLUME_SHOCKERS":
+            return {"data": [{"symbol": "RELIANCE", "changePct": 2.4}]}
+        if cat == "OI_GAINERS":
+            return {"data": [{"symbol": "RELIANCE", "oiChangePct": 8.5}]}
+        if cat == "PRICE_LOSERS":
+            return {"data": [{"symbol": "NHPC", "changePct": -3.1}]}
+        return {"data": []}
+
+    fake_client.get_market_movers.side_effect = fake_movers
+    fake_client.get_news_headlines.return_value = {
+        "data": [
+            {"symbol": "RELIANCE", "headline": "Reliance wins major green energy order", "sentiment": "POSITIVE"},
+            {"symbol": "NHPC", "headline": "NHPC project faces regulatory penalty probe", "sentiment": "NEGATIVE"},
+        ]
+    }
+    fake_client.get_technical_indicators.side_effect = lambda sym, timeframe="D": (
+        {
+            "SMA_5": 2920.0,
+            "SMA_10": 2910.0,
+            "SMA_20": 2900.0,
+            "SMA_50": 2880.0,
+            "EMA_5": 2925.0,
+            "EMA_10": 2915.0,
+            "EMA_20": 2905.0,
+            "EMA_50": 2885.0,
+            "RSI_14": 61.5,
+            "MACD_HIST": 4.2,
+            "ROC": 2.1,
+            "UO": 59.0,
+            "ADX_14": 31.0,
+            "PIVOT_CLASSIC": {"P": 2945.0, "R1": 2998.0, "R2": 3040.0, "S1": 2912.0},
+        }
+        if sym == "RELIANCE"
+        else {}
+    )
+    fake_client.get_company_info.side_effect = lambda sym, metrics=None: (
+        {
+            "CO": {"sector": "Energy"},
+            "RATIOS": {"roe": 16.8, "pe": 24.5, "debtToEquity": 0.42},
+            "SHP": {"promoters": 50.3, "fii": 22.1, "dii": 16.4},
+        }
+        if sym == "RELIANCE"
+        else {"CO": {"sector": "Utilities"}, "RATIOS": {"roe": -4.2, "debtToEquity": 3.1}}
+    )
+
+    fake_cas_status = {
+        "running": True,
+        "connected": True,
+        "snapshots": [
+            {
+                "symbol": "RELIANCE",
+                "iep": 2972.0,
+                "reference_price": 2955.0,
+                "total_buy_quantity": 24000,
+                "total_sell_quantity": 11000,
+                "imbalance_quantity": 13000,
+            }
+        ],
+    }
+
+    with (
+        patch("backend.recommender.UNIVERSES", {"nifty100": ["RELIANCE", "NHPC"]}),
+        patch("backend.recommender.get_history", return_value=df),
+        patch("backend.brokers.dhan.dhan_ready", return_value=True),
+        patch("backend.brokers.dhan.get_dhan_client", return_value=fake_client),
+        patch("backend.brokers.dhan_feeds.CASFeedManager.status", return_value=fake_cas_status),
+    ):
+        rec = recommend(
+            universe="nifty100",
+            min_signals=2,
+            apply_market_bias=False,
+            apply_event_filter=False,
+            apply_concentration_check=False,
+            apply_dhan_intel=True,
+        )
+
+    assert rec["dhan_intelligence"]["enabled"] is True
+    assert rec["dhan_intelligence"]["movers_matched"] >= 1
+    assert rec["dhan_intelligence"]["news_catalysts"] >= 1
+    assert rec["dhan_intelligence"]["cas_live_matched"] == 1
+
+    strong_buys = {r["ticker"]: r for r in rec["strong_buys"] + rec["buys"]}
+    assert "RELIANCE" in strong_buys
+    rel = strong_buys["RELIANCE"]
+    sig_types = [s["type"] for s in rel["signals"]]
+    assert any("Dhan Mover" in t for t in sig_types)
+    assert "Dhan F&O Long Buildup" in sig_types
+    assert "Dhan News Catalyst (Bullish)" in sig_types
+    assert "Dhan 24-Tech Consensus (Bullish)" in sig_types
+    assert "Dhan Fundamental Quality" in sig_types
+    assert "CAS Auction Imbalance (BTST Bullish)" in sig_types
+    assert "dhan_catalyst" in rel["strategy_tags"]
+    assert "cas_auction" in rel["strategy_tags"]
+
+    intel = rel["dhan_intel"]
+    assert intel["btst_signal"] == "BULLISH_BTST"
+    assert intel["predicted_next_open"] > 2972.0
+    assert intel["pivot_r1"] == 2998.0
+    assert intel["institutional_holding_pct"] == pytest.approx(88.8, abs=0.2)

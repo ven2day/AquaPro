@@ -43,6 +43,19 @@ DEFAULT_WEIGHTS = {
     "uptrend_strong": 1.0,     # Price above 50 SMA and 200 SMA
     "golden_stack": 1.5,       # Positional trend: 20 > 50 > 200 SMA with positive 60d momentum
     "downtrend_strong": -1.0,  # Price below 50 SMA and 200 SMA
+    # DhanHQ v2 Live Multi-Stream Intelligence & CAS Closing Auction weights
+    "dhan_news_bullish": 1.5,         # Positive Dhan sentiment news catalyst
+    "dhan_news_bearish": -1.75,       # Negative Dhan sentiment news risk veto
+    "dhan_mover_bullish": 1.25,       # NSE Top Gainer / Volume Shocker confirmation
+    "dhan_mover_bearish": -1.0,       # NSE Top Loser pressure
+    "dhan_oi_long_buildup": 1.25,     # F&O Open Interest Gainer + rising price
+    "dhan_oi_short_buildup": -1.25,   # F&O Open Interest Gainer + falling price
+    "dhan_tech_bullish": 1.25,        # Dhan 24-Indicator bullish consensus
+    "dhan_tech_bearish": -1.25,       # Dhan 24-Indicator bearish consensus
+    "dhan_fundamental_bullish": 1.0,  # Strong ROE + Debt/Equity + Institutional shareholding
+    "dhan_fundamental_bearish": -1.0, # Negative ROE or excessive leverage warning
+    "dhan_cas_bullish": 1.75,         # 3:15-3:30 PM CAS buy order-book imbalance (BTST)
+    "dhan_cas_bearish": -1.75,        # 3:15-3:30 PM CAS sell order-book pressure
 }
 
 
@@ -140,6 +153,8 @@ CANONICAL_STRATEGY_LABELS: dict[str, str] = {
     "sr_bounce": "Support / Reversal",
     "trend": "Trend Alignment",
     "seasonal": "Seasonality & Macro",
+    "dhan_catalyst": "Dhan Catalyst & Movers",
+    "cas_auction": "CAS Auction & BTST",
 }
 
 
@@ -148,7 +163,15 @@ def extract_strategy_tags(signals: list[dict]) -> list[str]:
     found: set[str] = set()
     for s in signals or []:
         t = str(s.get("type") or "")
-        if "Breakout" in t or "Breakdown" in t:
+        if t.startswith("CAS Auction"):
+            found.add("cas_auction")
+        elif t.startswith("Dhan "):
+            found.add("dhan_catalyst")
+            if "Volume Shocker" in t:
+                found.add("volume")
+            elif "24-Tech" in t:
+                found.add("trend")
+        elif "Breakout" in t or "Breakdown" in t:
             found.add("breakout")
             if "Volume Confirmed" in t:
                 found.add("volume")
@@ -164,7 +187,16 @@ def extract_strategy_tags(signals: list[dict]) -> list[str]:
             found.add("trend")
         elif "Cyclical" in t or "FII/DII" in t:
             found.add("seasonal")
-    order = ("breakout", "volume", "sr_bounce", "gap", "trend", "seasonal")
+    order = (
+        "breakout",
+        "volume",
+        "sr_bounce",
+        "gap",
+        "trend",
+        "seasonal",
+        "dhan_catalyst",
+        "cas_auction",
+    )
     return [k for k in order if k in found]
 
 
@@ -702,6 +734,7 @@ def recommend(
     force_refresh: bool = False,
     interval: str = "1d",
     include_forming: bool = True,
+    apply_dhan_intel: bool | None = None,
 ) -> dict:
     """Run recommendation engine across a stock universe.
 
@@ -731,6 +764,7 @@ def recommend(
         and apply_event_filter
         and apply_concentration_check
         and total_capital == 500000
+        and apply_dhan_intel is not False
     )
     if use_fast and not force_refresh:
         cached_payload = fast_get(fast_key)
@@ -809,45 +843,65 @@ def recommend(
             result["csv_lists"] = csv_membership
             analyzed_results.append(result)
             final_by_ticker[t_upper] = result
-            if result["bullish_signal_count"] >= min_signals or result["bearish_signal_count"] >= min_signals:
-                # Apply market bias (scaled for intraday 2h/4h since cyclical monthly boost is daily-only)
-                if market_bias:
-                    if is_intraday and market_bias.get("score_adjustment", 0) != 0:
-                        effective_bias = {
-                            **market_bias,
-                            "score_adjustment": round(float(market_bias["score_adjustment"]) * 0.4, 2),
-                        }
-                        result = _apply_market_bias(result, effective_bias)
-                    else:
-                        result = _apply_market_bias(result, market_bias)
-                # Apply event filter (per-ticker check)
-                if apply_event_filter:
-                    try:
-                        from backend.calendar_data import get_event_filter_for_ticker
-                        event_filter = get_event_filter_for_ticker(result["ticker"], days_ahead=2)
-                        if event_filter.get("has_event"):
-                            result = _apply_event_filter(result, event_filter)
-                    except Exception:
-                        pass
-                # Apply concentration check (per-ticker, only on bullish signals)
-                if apply_concentration_check and result.get("direction") in ("STRONG BUY", "BUY"):
-                    try:
-                        from backend.concentration import check_new_trade_concentration
-                        conc_check = check_new_trade_concentration(
-                            result["ticker"],
-                            proposed_position_value=total_capital * 0.1,  # 10% per position assumed
-                            total_capital=total_capital,
-                        )
-                        result = _apply_concentration_filter(result, conc_check)
-                    except Exception:
-                        pass
-                result["strategy_tags"] = extract_strategy_tags(result.get("signals") or [])
-                result["plain_summary"] = build_plain_summary(
-                    result.get("direction", "NEUTRAL"),
-                    result.get("signals") or [],
-                )
-                final_by_ticker[t_upper] = result
-                all_results.append(result)
+
+    # Enrich with DhanHQ v2 Multi-Stream Intelligence (Market Movers, Sentiment News,
+    # 24-Technicals Consensus + Pivot R1/S1 Targets, Company Info Quality, and Live CAS BTST)
+    use_dhan_intel = real_mc if apply_dhan_intel is None else bool(apply_dhan_intel)
+    dhan_intelligence_summary: dict = {"enabled": False, "enriched_count": 0}
+    if use_dhan_intel and final_by_ticker:
+        try:
+            from backend.dhan_intelligence import enrich_universe_with_dhan_intelligence
+            active_w = DEFAULT_WEIGHTS if is_intraday else _ACTIVE_WEIGHTS
+            dhan_intelligence_summary = enrich_universe_with_dhan_intelligence(
+                final_by_ticker,
+                weights=active_w,
+                interval=iv,
+                force_refresh=force_refresh,
+            )
+        except Exception as e:
+            print(f"[Recommender] Dhan intelligence enrichment failed: {e}", flush=True)
+
+    for t_upper, result in list(final_by_ticker.items()):
+        if result["bullish_signal_count"] >= min_signals or result["bearish_signal_count"] >= min_signals:
+            # Apply market bias (scaled for intraday 2h/4h since cyclical monthly boost is daily-only)
+            if market_bias:
+                if is_intraday and market_bias.get("score_adjustment", 0) != 0:
+                    effective_bias = {
+                        **market_bias,
+                        "score_adjustment": round(float(market_bias["score_adjustment"]) * 0.4, 2),
+                    }
+                    result = _apply_market_bias(result, effective_bias)
+                else:
+                    result = _apply_market_bias(result, market_bias)
+            # Apply event filter (per-ticker check)
+            if apply_event_filter:
+                try:
+                    from backend.calendar_data import get_event_filter_for_ticker
+                    event_filter = get_event_filter_for_ticker(result["ticker"], days_ahead=2)
+                    if event_filter.get("has_event"):
+                        result = _apply_event_filter(result, event_filter)
+                except Exception:
+                    pass
+            # Apply concentration check (per-ticker, only on bullish signals)
+            if apply_concentration_check and result.get("direction") in ("STRONG BUY", "BUY"):
+                try:
+                    from backend.concentration import check_new_trade_concentration
+                    conc_check = check_new_trade_concentration(
+                        result["ticker"],
+                        proposed_position_value=total_capital * 0.1,  # 10% per position assumed
+                        total_capital=total_capital,
+                    )
+                    result = _apply_concentration_filter(result, conc_check)
+                except Exception:
+                    pass
+            all_results.append(result)
+
+        result["strategy_tags"] = extract_strategy_tags(result.get("signals") or [])
+        result["plain_summary"] = build_plain_summary(
+            result.get("direction", "NEUTRAL"),
+            result.get("signals") or [],
+        )
+        final_by_ticker[t_upper] = result
 
     # Separate by direction and sort
     strong_buys = sorted([r for r in all_results if r["direction"] == "STRONG BUY"], key=lambda x: -x["score"])
@@ -943,6 +997,7 @@ def recommend(
         "concentration_summary": concentration_summary,
         "active_regime": _ACTIVE_REGIME,
         "regime_weight_overrides_active": regime_weight_count,
+        "dhan_intelligence": dhan_intelligence_summary,
         "data_freshness": data_freshness,
         "strong_buys": strong_buys[:75],
         "buys": buys[:75],

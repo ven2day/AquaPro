@@ -709,8 +709,11 @@ export const getDhanNews = (data: {
 export const syncDhanPositions = () => fetchAPI(`/api/dhan/positions/sync`, { method: "POST", body: JSON.stringify({}) });
 
 export const getCasStatus = () => fetchAPI(`/api/dhan/cas/status`);
-export const startCasFeed = (symbols: string[]) =>
-  fetchAPI(`/api/dhan/cas/start`, { method: "POST", body: JSON.stringify({ symbols }) });
+export const startCasFeed = (symbols: string[], universe?: string) =>
+  fetchAPI(`/api/dhan/cas/start`, {
+    method: "POST",
+    body: JSON.stringify(universe ? { symbols, universe } : { symbols }),
+  });
 export const stopCasFeed = () => fetchAPI(`/api/dhan/cas/stop`, { method: "POST", body: JSON.stringify({}) });
 
 // Zero-AI Auto-Scanner Loop & Next-Day Paper Order Queue

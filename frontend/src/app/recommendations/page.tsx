@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import { getRecommendations, getWatchlist } from "@/lib/api";
 import {
   useRecommendationWorkflowStore,
@@ -38,6 +39,7 @@ import {
   Search,
   TrendingDown,
   TrendingUp,
+  Zap,
 } from "lucide-react";
 
 type SourceFilter = "all" | "nifty100" | "csv_all";
@@ -243,6 +245,42 @@ export default function LiveSignalsPage() {
       />
 
       <DataFreshnessBanner compact universeOverride={universe} showUniversePicker={false} />
+
+      {payload?.dhan_intelligence?.enabled && (
+        <div className="rounded-xl border border-orange-500/30 bg-orange-500/5 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-semibold inline-flex items-center gap-1 text-orange-700 dark:text-orange-300">
+              <Zap className="h-3.5 w-3.5" />
+              DhanHQ v2 Multi-Stream Signal &amp; Price Engine Active
+            </span>
+            <Badge variant="outline" className="text-[10px]">
+              Movers: {payload.dhan_intelligence.movers_matched ?? 0}
+            </Badge>
+            <Badge variant="outline" className="text-[10px]">
+              News Catalysts: {payload.dhan_intelligence.news_catalysts ?? 0}
+            </Badge>
+            <Badge variant="outline" className="text-[10px]">
+              24-Tech + Pivots: {payload.dhan_intelligence.tech_24_evaluated ?? 0}
+            </Badge>
+            <Badge variant="outline" className="text-[10px]">
+              Company ROE/SHP: {payload.dhan_intelligence.company_fundamentals_evaluated ?? 0}
+            </Badge>
+            <Badge
+              variant="outline"
+              className={`text-[10px] ${
+                (payload.dhan_intelligence.cas_live_matched ?? 0) > 0
+                  ? "border-fuchsia-500/40 bg-fuchsia-500/10 text-fuchsia-700 dark:text-fuchsia-300"
+                  : ""
+              }`}
+            >
+              CAS / BTST: {payload.dhan_intelligence.cas_live_matched ?? 0}
+            </Badge>
+          </div>
+          <Link href="/dhan" className="text-[11px] font-medium text-primary hover:underline">
+            Open DhanHQ &amp; CAS Hub →
+          </Link>
+        </div>
+      )}
 
       {/* 4 Plain-English KPI Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">

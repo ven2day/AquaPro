@@ -68,7 +68,8 @@ class DhanNewsRequest(BaseModel):
 
 
 class CASStartRequest(BaseModel):
-    symbols: list[str]
+    symbols: list[str] = []
+    universe: Optional[str] = None
 
 
 def _handle_dhan_error(exc: Exception) -> HTTPException:
@@ -195,7 +196,18 @@ def cas_status():
 @router.post("/cas/start")
 def cas_start(req: CASStartRequest):
     try:
-        return get_cas_manager().start(req.symbols)
+        symbols = [s.strip() for s in (req.symbols or []) if s and s.strip()]
+        if not symbols and req.universe:
+            from backend.scanner import UNIVERSES
+            from backend.universe_store import get_symbol_provenance, resolve_universe_tickers
+
+            prov = get_symbol_provenance(base_universes=UNIVERSES)
+            all_syms = resolve_universe_tickers(req.universe, base_universes=UNIVERSES, default_key="nifty100_plus_csv")
+            # Put user's custom CSV symbols first so they are never truncated by live_max_subscriptions
+            csv_first = [s for s in all_syms if s.upper() in prov["custom_symbol_to_lists"]]
+            rest = [s for s in all_syms if s.upper() not in prov["custom_symbol_to_lists"]]
+            symbols = csv_first + rest
+        return get_cas_manager().start(symbols)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 

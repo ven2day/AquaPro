@@ -41,12 +41,15 @@ import {
   FileSpreadsheet,
   FlaskConical,
   Layers,
+  Newspaper,
+  Radio,
   Search,
   Star,
   Target,
   TrendingDown,
   TrendingUp,
   Volume2,
+  Zap,
   type LucideIcon,
 } from "lucide-react";
 
@@ -127,6 +130,28 @@ export const CANONICAL_STRATEGIES: Record<CanonicalStrategyKey, CanonicalStrateg
     pillClass:
       "border-teal-500/35 bg-teal-500/10 text-teal-700 dark:text-teal-300",
   },
+  dhan_catalyst: {
+    key: "dhan_catalyst",
+    label: "Dhan Catalyst & Movers",
+    shortLabel: "Dhan Intel",
+    description: "DhanHQ v2 Sentiment News, NSE Movers, F&O OI Buildup, 24-Tech & ROE Quality.",
+    howItWorks:
+      "Combines live Dhan sentiment-tagged news headlines (+1.5 boost / -1.75 risk veto), NSE Top Gainers & Volume Shockers, F&O OI buildup, 24-indicator consensus (with Pivot R1/S1 price calibration), and Company ROE + institutional shareholding quality.",
+    icon: Zap,
+    pillClass:
+      "border-orange-500/40 bg-orange-500/10 text-orange-700 dark:text-orange-300",
+  },
+  cas_auction: {
+    key: "cas_auction",
+    label: "CAS Auction & BTST",
+    shortLabel: "CAS / BTST",
+    description: "3:15–3:30 PM IST Closing Auction Order-Book Imbalance & Next-Open Prediction.",
+    howItWorks:
+      "Streams NSE Closing Auction Session 5-level bid/ask depth and Indicative Equilibrium Price (IEP). Heavy buy/sell order-book imbalance (>=1.35x) generates BTST next-morning gap-up or distribution alerts.",
+    icon: Radio,
+    pillClass:
+      "border-fuchsia-500/40 bg-fuchsia-500/10 text-fuchsia-700 dark:text-fuchsia-300",
+  },
 };
 
 export const CANONICAL_STRATEGY_ORDER: CanonicalStrategyKey[] = [
@@ -136,6 +161,8 @@ export const CANONICAL_STRATEGY_ORDER: CanonicalStrategyKey[] = [
   "gap",
   "trend",
   "seasonal",
+  "dhan_catalyst",
+  "cas_auction",
 ];
 
 export function inferStrategyTags(
@@ -149,7 +176,13 @@ export function inferStrategyTags(
   for (const raw of signals || []) {
     const t = typeof raw === "string" ? raw : String(raw?.type || "");
     const lower = t.toLowerCase();
-    if (lower.includes("breakout") || lower.includes("breakdown")) {
+    if (lower.startsWith("cas auction") || lower.includes("btst")) {
+      found.add("cas_auction");
+    } else if (lower.startsWith("dhan ")) {
+      found.add("dhan_catalyst");
+      if (lower.includes("volume shocker")) found.add("volume");
+      if (lower.includes("24-tech")) found.add("trend");
+    } else if (lower.includes("breakout") || lower.includes("breakdown")) {
       found.add("breakout");
       if (lower.includes("volume confirmed")) found.add("volume");
     } else if (lower.includes("volume")) {
@@ -620,6 +653,44 @@ export function UnifiedSignalTable({
                                 LIVE BAR
                               </Badge>
                             )}
+                            {rec.dhan_intel?.btst_signal === "BULLISH_BTST" && (
+                              <Badge
+                                variant="outline"
+                                className="h-4 px-1.5 text-[9px] font-semibold border-fuchsia-500/50 bg-fuchsia-500/10 text-fuchsia-700 dark:text-fuchsia-300"
+                                title={`CAS Closing Auction Buy/Sell ${rec.dhan_intel.cas_buy_sell_ratio ?? "—"}x${rec.dhan_intel.cas_iep ? ` · IEP ₹${rec.dhan_intel.cas_iep}` : ""}`}
+                              >
+                                BTST+
+                              </Badge>
+                            )}
+                            {rec.dhan_intel?.btst_signal === "BEARISH_CLOSE" && (
+                              <Badge
+                                variant="outline"
+                                className="h-4 px-1.5 text-[9px] font-semibold border-rose-500/50 bg-rose-500/10 text-rose-700 dark:text-rose-300"
+                                title={`CAS Closing Auction Sell Pressure (${rec.dhan_intel.cas_buy_sell_ratio ?? "—"}x)`}
+                              >
+                                CAS SELL
+                              </Badge>
+                            )}
+                            {rec.dhan_intel?.news_sentiment === "POSITIVE" && (
+                              <Badge
+                                variant="outline"
+                                className="h-4 px-1 text-[9px] border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                                title={rec.dhan_intel.latest_headline || "Positive Dhan news catalyst"}
+                              >
+                                <Newspaper className="h-2.5 w-2.5 mr-0.5" />
+                                News+
+                              </Badge>
+                            )}
+                            {rec.dhan_intel?.news_sentiment === "NEGATIVE" && (
+                              <Badge
+                                variant="outline"
+                                className="h-4 px-1 text-[9px] border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300"
+                                title={rec.dhan_intel.latest_headline || "Negative Dhan news risk"}
+                              >
+                                <Newspaper className="h-2.5 w-2.5 mr-0.5" />
+                                News-
+                              </Badge>
+                            )}
                           </div>
                           {rec.sector && (
                             <p className="text-[11px] text-muted-foreground">{rec.sector}</p>
@@ -684,6 +755,14 @@ export function UnifiedSignalTable({
                                   T1 ₹{tp.target_1}
                                 </span>
                               </div>
+                              {rec.dhan_intel?.predicted_next_open != null && (
+                                <div
+                                  className="text-[10px] text-primary font-medium"
+                                  title={rec.dhan_intel.prediction_basis || "Projected next session opening price"}
+                                >
+                                  Est Open: ₹{rec.dhan_intel.predicted_next_open}
+                                </div>
+                              )}
                             </div>
                           ) : (
                             <span className="text-xs text-muted-foreground">—</span>
@@ -798,6 +877,74 @@ export function UnifiedSignalTable({
                                 <p className="text-muted-foreground">
                                   No individual strategy threshold is firing on the latest {ivLabel} candle.
                                 </p>
+                              )}
+                              {rec.dhan_intel && (
+                                <div className="rounded-lg border border-orange-500/25 bg-orange-500/5 p-2.5 space-y-1.5">
+                                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                                    <span className="font-semibold text-[11px] flex items-center gap-1 text-orange-700 dark:text-orange-300">
+                                      <Zap className="h-3 w-3" />
+                                      DhanHQ v2 Multi-Stream Intelligence &amp; Price Projection
+                                    </span>
+                                    {rec.dhan_intel.predicted_next_open != null && (
+                                      <span className="font-mono text-[11px] font-semibold text-foreground">
+                                        Est. Next Open: ₹{rec.dhan_intel.predicted_next_open}
+                                        {rec.dhan_intel.predicted_price_range
+                                          ? ` · Range ₹${rec.dhan_intel.predicted_price_range[0]}–₹${rec.dhan_intel.predicted_price_range[1]}`
+                                          : ""}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="flex flex-wrap gap-1.5 text-[11px]">
+                                    {rec.dhan_intel.mover_tags && rec.dhan_intel.mover_tags.length > 0 && (
+                                      <Badge variant="outline" className="text-[10px] h-5">
+                                        Movers: {rec.dhan_intel.mover_tags.join(", ")}
+                                      </Badge>
+                                    )}
+                                    {rec.dhan_intel.tech_total_votes != null && rec.dhan_intel.tech_total_votes > 0 && (
+                                      <Badge variant="outline" className="text-[10px] h-5">
+                                        24-Tech: {rec.dhan_intel.tech_bullish_count}B / {rec.dhan_intel.tech_bearish_count}S
+                                        {rec.dhan_intel.adx_14 != null ? ` · ADX ${rec.dhan_intel.adx_14}` : ""}
+                                      </Badge>
+                                    )}
+                                    {(rec.dhan_intel.pivot_r1 != null || rec.dhan_intel.pivot_s1 != null) && (
+                                      <Badge variant="outline" className="text-[10px] h-5 font-mono">
+                                        Pivots: {rec.dhan_intel.pivot_s1 != null ? `S1 ₹${rec.dhan_intel.pivot_s1}` : ""}
+                                        {rec.dhan_intel.pivot_s1 != null && rec.dhan_intel.pivot_r1 != null ? " · " : ""}
+                                        {rec.dhan_intel.pivot_r1 != null ? `R1 ₹${rec.dhan_intel.pivot_r1}` : ""}
+                                      </Badge>
+                                    )}
+                                    {(rec.dhan_intel.roe != null || rec.dhan_intel.pe_ratio != null) && (
+                                      <Badge variant="outline" className="text-[10px] h-5">
+                                        {rec.dhan_intel.roe != null ? `ROE ${rec.dhan_intel.roe}%` : ""}
+                                        {rec.dhan_intel.roe != null && rec.dhan_intel.pe_ratio != null ? " · " : ""}
+                                        {rec.dhan_intel.pe_ratio != null ? `P/E ${rec.dhan_intel.pe_ratio}` : ""}
+                                        {rec.dhan_intel.institutional_holding_pct != null
+                                          ? ` · Backing ${rec.dhan_intel.institutional_holding_pct}%`
+                                          : ""}
+                                      </Badge>
+                                    )}
+                                    {rec.dhan_intel.cas_active && (
+                                      <Badge
+                                        variant="outline"
+                                        className="text-[10px] h-5 border-fuchsia-500/40 text-fuchsia-700 dark:text-fuchsia-300 font-mono"
+                                      >
+                                        CAS {rec.dhan_intel.cas_iep != null ? `IEP ₹${rec.dhan_intel.cas_iep}` : ""} · B/S{" "}
+                                        {rec.dhan_intel.cas_buy_sell_ratio ?? "—"}x
+                                      </Badge>
+                                    )}
+                                  </div>
+                                  {rec.dhan_intel.latest_headline && (
+                                    <p className="text-[11px] text-muted-foreground truncate">
+                                      <span className="font-medium text-foreground">News ({rec.dhan_intel.news_sentiment}):</span>{" "}
+                                      {rec.dhan_intel.latest_headline}
+                                    </p>
+                                  )}
+                                  {rec.dhan_intel.prediction_basis && (
+                                    <p className="text-[10px] text-muted-foreground">
+                                      Projection basis: {rec.dhan_intel.prediction_basis}
+                                    </p>
+                                  )}
+                                </div>
                               )}
                             </div>
 

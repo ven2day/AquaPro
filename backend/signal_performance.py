@@ -46,7 +46,22 @@ SIGNAL_TYPE_TO_KEY = {
     "Cyclical (Bullish Month)": "cyclical_bullish",
     "Cyclical (Bearish Month)": "cyclical_bearish",
     "Strong Uptrend": "uptrend_strong",
+    "Positional Golden Stack": "golden_stack",
     "Strong Downtrend": "downtrend_strong",
+    "Dhan News Catalyst (Bullish)": "dhan_news_bullish",
+    "Dhan News Risk (Bearish)": "dhan_news_bearish",
+    "Dhan Mover (Top Gainer + Volume Shocker)": "dhan_mover_bullish",
+    "Dhan Mover (Volume Shocker)": "dhan_mover_bullish",
+    "Dhan Mover (NSE Top Gainer)": "dhan_mover_bullish",
+    "Dhan Mover (NSE Top Loser)": "dhan_mover_bearish",
+    "Dhan F&O Long Buildup": "dhan_oi_long_buildup",
+    "Dhan F&O Short Buildup": "dhan_oi_short_buildup",
+    "Dhan 24-Tech Consensus (Bullish)": "dhan_tech_bullish",
+    "Dhan 24-Tech Consensus (Bearish)": "dhan_tech_bearish",
+    "Dhan Fundamental Quality": "dhan_fundamental_bullish",
+    "Dhan Fundamental Caution": "dhan_fundamental_bearish",
+    "CAS Auction Imbalance (BTST Bullish)": "dhan_cas_bullish",
+    "CAS Auction Pressure (Bearish)": "dhan_cas_bearish",
 }
 
 # Minimum trades required before we'll suggest a weight change.
