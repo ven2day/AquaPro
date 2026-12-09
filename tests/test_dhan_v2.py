@@ -163,6 +163,13 @@ def test_cas_binary_packet_parser():
     assert parsed[0]["imbalance_quantity"] == 2500
     assert len(parsed[0]["depth"]) == 5
 
+    from backend.brokers.dhan_feeds import CASFeedManager
+
+    mgr = CASFeedManager()
+    st0 = mgr.status()
+    assert st0["subscribed_symbols"] == []
+    assert st0["packets_received"] == 0
+
 
 def test_dhan_sync_positions_and_api_routes(dhan_env, monkeypatch):
     from backend.positions import save_manual_position, sync_positions_from_dhan

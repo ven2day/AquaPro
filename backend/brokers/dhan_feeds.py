@@ -156,6 +156,8 @@ class CASFeedManager:
         self._subscriptions: list[dict[str, str]] = []
         self._symbol_lookup: dict[str, str] = {}
         self._snapshots: dict[str, dict[str, Any]] = {}
+        self._packets_received: int = 0
+        self._updated_at: str = ""
         self._last_error: str = ""
         self._reconnects: int = 0
 
@@ -165,10 +167,13 @@ class CASFeedManager:
                 "running": self._running,
                 "connected": self._connected,
                 "subscriptions": list(self._subscriptions),
+                "subscribed_symbols": list(dict.fromkeys(self._symbol_lookup.values())),
                 "snapshots_count": len(self._snapshots),
+                "packets_received": self._packets_received,
                 "snapshots": list(self._snapshots.values()),
                 "last_error": self._last_error,
                 "reconnects": self._reconnects,
+                "updated_at": self._updated_at,
             }
 
     def start(self, symbols: Iterable[str]) -> dict[str, Any]:
@@ -193,6 +198,9 @@ class CASFeedManager:
         with self._lock:
             self._subscriptions = subs
             self._symbol_lookup = lookup
+            self._snapshots.clear()
+            self._packets_received = 0
+            self._updated_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
             self._running = True
             self._connected = False
             self._last_error = ""
@@ -263,6 +271,8 @@ class CASFeedManager:
                                 pkt["symbol"] = self._symbol_lookup.get(key, sid or pkt.get("index_name", ""))
                                 with self._lock:
                                     self._snapshots[key] = pkt
+                                    self._packets_received += 1
+                                    self._updated_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
             except asyncio.TimeoutError:
                 continue
             except Exception as exc:
