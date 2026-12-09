@@ -7,6 +7,7 @@ Provides sub-millisecond reads for hot trading endpoints (`recommend`, `daily_ve
 
 from __future__ import annotations
 
+from collections import OrderedDict
 import hashlib
 import json
 import os
@@ -15,8 +16,22 @@ import time
 from typing import Any, Optional
 
 _L1_LOCK = threading.Lock()
-_L1_STORE: dict[tuple[str, str], tuple[float, Any]] = {}
+_L1_STORE: OrderedDict[tuple[str, str], tuple[float, Any]] = OrderedDict()
 _MAX_L1 = 256
+
+
+def _l1_set_locked(cache_key: tuple[str, str], exp: float, val: Any, now_wall: float) -> None:
+    if cache_key in _L1_STORE:
+        _L1_STORE[cache_key] = (exp, val)
+        _L1_STORE.move_to_end(cache_key)
+        return
+    if len(_L1_STORE) >= _MAX_L1:
+        expired = [k for k, v in _L1_STORE.items() if v[0] <= now_wall]
+        for k in expired:
+            _L1_STORE.pop(k, None)
+        while len(_L1_STORE) >= _MAX_L1:
+            _L1_STORE.popitem(last=False)
+    _L1_STORE[cache_key] = (exp, val)
 
 _REDIS_CHECKED = False
 _REDIS_CLIENT: Any = None
@@ -80,6 +95,7 @@ def fast_get(key: str) -> Optional[Any]:
     with _L1_LOCK:
         hit = _L1_STORE.get((scope, key))
         if hit and hit[0] > now_wall:
+            _L1_STORE.move_to_end((scope, key))
             return hit[1]
         elif hit:
             _L1_STORE.pop((scope, key), None)
@@ -91,7 +107,7 @@ def fast_get(key: str) -> Optional[Any]:
             if raw:
                 val = json.loads(raw)
                 with _L1_LOCK:
-                    _L1_STORE[(scope, key)] = (now_wall + 60.0, val)
+                    _l1_set_locked((scope, key), now_wall + 60.0, val, now_wall)
                 return val
         except Exception:
             pass
@@ -108,7 +124,7 @@ def fast_get(key: str) -> Optional[Any]:
         if row and float(row["expires_at"]) > now_wall:
             val = json.loads(row["value_json"])
             with _L1_LOCK:
-                _L1_STORE[(scope, key)] = (float(row["expires_at"]), val)
+                _l1_set_locked((scope, key), float(row["expires_at"]), val, now_wall)
             return val
     except Exception:
         pass
@@ -118,17 +134,15 @@ def fast_get(key: str) -> Optional[Any]:
 def fast_set(key: str, value: Any, ttl_seconds: int = 300) -> None:
     """Write JSON-safe computed payload to L1 RAM, optional Redis, and SQLite L3."""
     ttl = max(5, int(ttl_seconds))
-    exp = time.time() + ttl
+    now_wall = time.time()
+    exp = now_wall + ttl
     scope = _db_scope()
 
     payload_json = json.dumps(value, allow_nan=False, default=str)
     clean_val = json.loads(payload_json)
 
     with _L1_LOCK:
-        if len(_L1_STORE) >= _MAX_L1:
-            oldest = min(_L1_STORE.items(), key=lambda kv: kv[1][0])[0]
-            _L1_STORE.pop(oldest, None)
-        _L1_STORE[(scope, key)] = (exp, clean_val)
+        _l1_set_locked((scope, key), exp, clean_val, now_wall)
 
     r = _get_redis()
     if r is not None:
