@@ -21,7 +21,7 @@ AquaPro combines a 10-agent LangGraph research pipeline, deterministic multi-tim
   - Market Regime Classifier (`BULL`, `BEAR`, `SIDEWAYS`, `HIGH_VOL`), FII/DII flows, economic/earnings calendar, Daily Trading Verdict (`GREEN` / `YELLOW` / `RED`) + calibration.
   - Individual and regime-conditional signal weight auto-tuning (live paper + historical backtest priors), Brier-score confidence calibration, shadow trade tracking, learning insights, and BM25 memory pruning.
 - **Shared Market Cache (`backend/market_cache.py`)**: Thread-safe TTL OHLCV cache, historical universe cache, and batched downloader shared across Scanner, Recommender, Backtester, Daily Verdict, and Technicals.
-- **CLI & MCP Server (`cli/`, `aquapro/mcp_server.py`)**: Typer CLI (`aquapro`) and `FastMCP` stdio server (`aquapro-mcp` / `aquapro mcp`) alongside workspace `.mcp.json` / `.vscode/mcp.json` configuration.
+- **CLI & MCP Server (`cli/`, `aquapro/mcp_server.py`)**: Typer CLI (`aquapro`) and on-demand `FastMCP` stdio server (`aquapro-mcp` / `aquapro mcp`), plus optional Charlotte browser MCP wrapper (`aquapro charlotte`).
 
 ---
 
@@ -125,7 +125,16 @@ aquapro mcp                              # Start AquaPro FastMCP stdio server
 aquapro charlotte --profile browse       # Start Charlotte browser MCP
 ```
 
-Workspace MCP definitions are provided in [`.mcp.json`](.mcp.json) and [`.vscode/mcp.json`](.vscode/mcp.json).
+Both `aquapro mcp` and `aquapro charlotte` run **on demand over stdio** when invoked by an MCP host/AI client (`.mcp.json` is gitignored so local paths stay private):
+
+```json
+{
+  "mcpServers": {
+    "aquapro": { "command": "aquapro-mcp", "args": [] },
+    "charlotte": { "command": "npx", "args": ["-y", "@ticktockbent/charlotte", "--profile", "browse"] }
+  }
+}
+```
 
 ---
 
