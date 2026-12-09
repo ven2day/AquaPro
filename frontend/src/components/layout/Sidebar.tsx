@@ -54,7 +54,6 @@ type NavMenuGroup = {
 const PRIMARY_NAV_LINKS: NavItem[] = [
   { href: "/", label: "Today", icon: Home, hint: "Daily verdict & desk overview" },
   { href: "/recommendations", label: "Live Signals", icon: Radio, hint: "NIFTY 100 + My CSV live screener" },
-  { href: "/orderblocks", label: "Order Blocks", icon: Layers, hint: "Volume-at-Price ladders, OB zones & Flow Confluence" },
   { href: "/strategies", label: "Strategies", icon: Target, hint: "6 unified strategy families & win rates" },
   { href: "/simulation", label: "Simulation", icon: FlaskConical, hint: "Paper trades, auto-paper & 1Y backtest" },
 ];
@@ -63,6 +62,7 @@ const RESEARCH_TOOLS_SECTIONS: NavSection[] = [
   {
     heading: "Analyze & Portfolio",
     items: [
+      { href: "/orderblocks", label: "Order Blocks", icon: Layers, hint: "Volume-at-Price ladders, OB zones & Flow Confluence" },
       { href: "/analysis", label: "Deep AI Analysis", icon: Search, hint: "10-agent AI debate & P&L journal" },
       { href: "/technicals", label: "Technicals & Guard", icon: ShieldCheck, hint: "20+ indicators & 8-layer shield" },
       { href: "/equity-portfolio-analysis", label: "Equity Portfolio", icon: PieChart, hint: "Holdings & sector review" },
