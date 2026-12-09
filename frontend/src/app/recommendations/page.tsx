@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import dynamic from "next/dynamic";
 import { getRecommendations, openPaperTrade, stagePaperOrder } from "@/lib/api";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -13,7 +14,11 @@ import { toast } from "sonner";
 import { NextStep } from "@/components/NextStep";
 import { DataFreshnessBanner } from "@/components/dashboard/DataFreshnessBanner";
 import { UniversePicker } from "@/components/UniversePicker";
-import { StockChartDialog } from "@/components/charts/StockChartDialog";
+
+const StockChartDialog = dynamic(
+  () => import("@/components/charts/StockChartDialog").then((m) => m.StockChartDialog),
+  { ssr: false, loading: () => <div className="h-[400px] animate-pulse rounded-md bg-muted" /> },
+);
 import { statusColors, splitStatusColor, confidenceBadge, directionBg } from "@/lib/status-colors";
 import { errorMessage } from "@/lib/utils";
 import {

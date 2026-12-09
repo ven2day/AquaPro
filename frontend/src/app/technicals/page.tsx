@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import dynamic from "next/dynamic";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -14,7 +15,11 @@ import {
 } from "@/lib/api";
 import { toast } from "sonner";
 import { ShieldCheck, Cpu, PiggyBank, Activity } from "lucide-react";
-import { InteractiveStockChart } from "@/components/charts/InteractiveStockChart";
+
+const InteractiveStockChart = dynamic(
+  () => import("@/components/charts/InteractiveStockChart").then((m) => m.InteractiveStockChart),
+  { ssr: false, loading: () => <div className="h-[400px] animate-pulse rounded-md bg-muted" /> },
+);
 
 type TechnicalPayload = {
   symbol: string;

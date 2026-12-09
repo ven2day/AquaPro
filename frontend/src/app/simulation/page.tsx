@@ -1,6 +1,7 @@
 "use client";
 
 import { Suspense, useCallback, useEffect, useState } from "react";
+import dynamic from "next/dynamic";
 import { useSearchParams } from "next/navigation";
 import {
   openPaperTrade,
@@ -32,7 +33,11 @@ import {
   SimulationAdvisorDeck,
   type SimulationDecisionSummary,
 } from "@/components/simulation/SimulationAdvisorDeck";
-import { StockChartDialog } from "@/components/charts/StockChartDialog";
+
+const StockChartDialog = dynamic(
+  () => import("@/components/charts/StockChartDialog").then((m) => m.StockChartDialog),
+  { ssr: false, loading: () => <div className="h-[400px] animate-pulse rounded-md bg-muted" /> },
+);
 import {
   FlaskConical,
   Loader2,

@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { MarketOverview } from "@/components/dashboard/MarketOverview";
 import { Watchlist } from "@/components/dashboard/Watchlist";
@@ -16,9 +17,13 @@ import { DailyVerdict } from "@/components/dashboard/DailyVerdict";
 import { RegimeBadge } from "@/components/dashboard/RegimeBadge";
 import { TickerSearch } from "@/components/TickerSearch";
 import { PositionSizeCalculator } from "@/components/PositionSizeCalculator";
-import { InteractiveStockChart } from "@/components/charts/InteractiveStockChart";
 import { NextDayDeskPanel } from "@/components/dashboard/NextDayDeskPanel";
 import { DataFreshnessBanner } from "@/components/dashboard/DataFreshnessBanner";
+
+const InteractiveStockChart = dynamic(
+  () => import("@/components/charts/InteractiveStockChart").then((m) => m.InteractiveStockChart),
+  { ssr: false, loading: () => <div className="h-[400px] animate-pulse rounded-md bg-muted" /> },
+);
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
 import { useRecommendationWorkflowStore } from "@/lib/store";
