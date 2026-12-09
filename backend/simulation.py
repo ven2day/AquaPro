@@ -612,43 +612,68 @@ def _evaluate_stock_at_index(
                     returns[f"return_{days}d"] = round(ret, 2)
         max_walk = min(future_len, max(BACKTEST_HORIZONS))
 
-    # Bar-by-bar SL / Target 1 / Target 2 walk (conservative stop-first tie-breaker per bar)
+    # Bar-by-bar SL / Target 1 / Target 2 walk + full unstopped swing journey
     best_fav = 0.0
     worst_adv = 0.0
     t1_bar: int | None = None
     t2_bar: int | None = None
     sl_bar: int | None = None
+    outcome_resolved = False
+
+    full_peak_pct = 0.0
+    full_peak_bar: int | None = None
+    full_trough_pct = 0.0
+    full_trough_bar: int | None = None
+    dipped_negative = False
+    recovery_bar: int | None = None
+
     for step in range(1, max_walk + 1):
         bh = float(highs[target_idx_pos + step])
         bl = float(lows[target_idx_pos + step])
+        bc = float(closes[target_idx_pos + step])
         if not (math.isfinite(bh) and math.isfinite(bl)):
             continue
         if direction == 1:
             fav = (bh - current_close) / current_close * 100
             adv = (bl - current_close) / current_close * 100
+            close_ret = (bc - current_close) / current_close * 100 if math.isfinite(bc) else fav
             hit_sl = bl <= stop_loss
             hit_t1 = bh >= target_1
             hit_t2 = bh >= target_2
         else:
             fav = (current_close - bl) / current_close * 100
             adv = (current_close - bh) / current_close * 100
+            close_ret = (current_close - bc) / current_close * 100 if math.isfinite(bc) else fav
             hit_sl = bh >= stop_loss
             hit_t1 = bl <= target_1
             hit_t2 = bl <= target_2
 
-        if fav > best_fav:
-            best_fav = fav
-        if adv < worst_adv:
-            worst_adv = adv
+        if fav > full_peak_pct:
+            full_peak_pct = fav
+            full_peak_bar = step
+        if adv < full_trough_pct:
+            full_trough_pct = adv
+            full_trough_bar = step
+        if adv < -0.25 or close_ret < 0:
+            dipped_negative = True
+        if dipped_negative and recovery_bar is None and close_ret >= 0.25 and (full_trough_bar is None or step > full_trough_bar):
+            recovery_bar = step
 
-        if hit_sl:
-            sl_bar = step
-            break
-        if hit_t1 and t1_bar is None:
-            t1_bar = step
-        if hit_t2:
-            t2_bar = step
-            break
+        if not outcome_resolved:
+            if fav > best_fav:
+                best_fav = fav
+            if adv < worst_adv:
+                worst_adv = adv
+
+            if hit_sl:
+                sl_bar = step
+                outcome_resolved = True
+            else:
+                if hit_t1 and t1_bar is None:
+                    t1_bar = step
+                if hit_t2:
+                    t2_bar = step
+                    outcome_resolved = True
 
     if t2_bar is not None:
         trade_outcome = "T2_HIT"
@@ -677,6 +702,11 @@ def _evaluate_stock_at_index(
         "bars_to_outcome": bars_to_outcome,
         "max_favorable_pct": round(best_fav, 2),
         "max_adverse_pct": round(worst_adv, 2),
+        "peak_pct": round(full_peak_pct, 2),
+        "peak_bar": full_peak_bar,
+        "trough_pct": round(full_trough_pct, 2),
+        "trough_bar": full_trough_bar,
+        "recovery_bar": recovery_bar,
         **returns,
         "outcome_1d": ("win" if returns["return_1d"] > 0 else "loss") if "return_1d" in returns else None,
         "outcome_5d": ("win" if returns["return_5d"] > 0 else "loss") if "return_5d" in returns else None,
@@ -730,8 +760,67 @@ def _analyze_stock_at_date(ticker: str, target_date: date, hist=None) -> dict | 
         return None
 
 
+def _classify_strategy_family(sig_type: str) -> str:
+    """Map individual recommender signal labels to canonical strategy families."""
+    s = (sig_type or "").lower()
+    if not s:
+        return "Other"
+    if "breakout" in s or "breakdown" in s:
+        return "Breakout"
+    if "volume" in s:
+        return "Volume Surge"
+    if "support" in s or "resistance" in s or "rsi" in s:
+        return "Support / RSI"
+    if "gap" in s:
+        return "Opening Gap"
+    if "uptrend" in s or "downtrend" in s or "sma" in s or "trend" in s or "golden" in s or "death" in s:
+        return "Trend / Golden Stack"
+    if "seasonal" in s or "cyclical" in s or "fii" in s or "flow" in s:
+        return "Seasonal & Flow"
+    if "cas" in s or "btst" in s:
+        return "CAS / BTST"
+    if "dhan" in s:
+        return "Dhan Catalyst"
+    return sig_type
+
+
+def _row_dip_pct(r: dict) -> float:
+    if r.get("trough_pct") is not None:
+        return float(r["trough_pct"])
+    candidates = [0.0]
+    if r.get("max_adverse_pct") is not None:
+        candidates.append(float(r["max_adverse_pct"]))
+    for d in BACKTEST_HORIZONS:
+        v = r.get(f"return_{d}d")
+        if v is not None:
+            candidates.append(float(v))
+    return min(candidates)
+
+
+def _row_peak_pct(r: dict) -> float:
+    if r.get("peak_pct") is not None:
+        return float(r["peak_pct"])
+    candidates = [0.0]
+    if r.get("max_favorable_pct") is not None:
+        candidates.append(float(r["max_favorable_pct"]))
+    for d in BACKTEST_HORIZONS:
+        v = r.get(f"return_{d}d")
+        if v is not None:
+            candidates.append(float(v))
+    return max(candidates)
+
+
+def _row_recovered_after_stop(r: dict) -> bool:
+    if r.get("trade_outcome") != "STOP_HIT":
+        return False
+    return any(
+        r.get(f"return_{d}d") is not None and float(r[f"return_{d}d"]) > 0
+        for d in (10, 15, 30)
+    )
+
+
 def summarize_recommender_backtest_rows(rows: list[dict]) -> dict:
-    """Aggregate multi-horizon, target-hit, per-signal, and per-date metrics from backtest rows."""
+    """Aggregate multi-horizon, target-hit, stop-recovery, per-ticker, per-strategy, and per-date metrics."""
     import numpy as np
 
     iv = "1d"
@@ -793,6 +882,96 @@ def summarize_recommender_backtest_rows(rows: list[dict]) -> dict:
         "avg_bars_to_outcome": round(sum(bars_vals) / len(bars_vals), 1) if bars_vals else None,
     }
 
+    # --- False-Stop Recovery & Full Swing Calibration ---
+    stopped_rows = [r for r in plan_rows if r.get("trade_outcome") == "STOP_HIT"]
+    stopped_total = len(stopped_rows)
+
+    def _recovery_for(days: int) -> tuple[int, int, float]:
+        key = f"return_{days}d"
+        matured = [r for r in stopped_rows if r.get(key) is not None]
+        rec = [r for r in matured if float(r[key]) > 0]
+        return len(rec), len(matured), (round(len(rec) / len(matured) * 100, 1) if matured else 0.0)
+
+    rec10, rec10_m, rec10_pct = _recovery_for(10)
+    rec15, rec15_m, rec15_pct = _recovery_for(15)
+    rec30, rec30_m, rec30_pct = _recovery_for(30)
+    recovered_any = sum(1 for r in stopped_rows if _row_recovered_after_stop(r))
+    strong_recovered_30d = sum(
+        1 for r in stopped_rows if r.get("return_30d") is not None and float(r["return_30d"]) >= 5.0
+    )
+    stopped_15d_vals = [float(r["return_15d"]) for r in stopped_rows if r.get("return_15d") is not None]
+    stopped_30d_vals = [float(r["return_30d"]) for r in stopped_rows if r.get("return_30d") is not None]
+
+    sl_dist_source = stopped_rows or plan_rows
+    sl_dists = []
+    for r in sl_dist_source:
+        ep = float(r.get("entry_price") or 0)
+        sl = float(r.get("stop_loss") or 0)
+        if ep > 0 and sl > 0:
+            sl_dists.append(abs(ep - sl) / ep * 100.0)
+    avg_tight_sl_pct = round(sum(sl_dists) / len(sl_dists), 2) if sl_dists else None
+
+    recovered_rows = [r for r in stopped_rows if _row_recovered_after_stop(r)]
+    rec_dips = [abs(_row_dip_pct(r)) for r in recovered_rows if _row_dip_pct(r) < 0]
+    if not rec_dips:
+        all_winner_rows = [
+            r for r in rows
+            if any(r.get(f"return_{d}d") is not None and float(r[f"return_{d}d"]) > 0 for d in (10, 15, 30))
+        ]
+        rec_dips = [abs(_row_dip_pct(r)) for r in all_winner_rows if _row_dip_pct(r) < 0]
+    if rec_dips:
+        recommended_sl_pct = round(min(12.0, max(2.0, float(np.percentile(rec_dips, 75)) * 1.15)), 1)
+    elif avg_tight_sl_pct is not None:
+        recommended_sl_pct = round(min(12.0, max(2.5, avg_tight_sl_pct * 1.6)), 1)
+    else:
+        recommended_sl_pct = None
+
+    false_stop_examples: list[dict] = []
+    for r in stopped_rows:
+        best_late = max(
+            [float(r[f"return_{d}d"]) for d in (10, 15, 30) if r.get(f"return_{d}d") is not None],
+            default=-999.0,
+        )
+        if best_late > 0:
+            false_stop_examples.append({
+                "ticker": r.get("ticker"),
+                "trade_date": r.get("trade_date"),
+                "signal": r.get("signal"),
+                "bars_to_stop": r.get("bars_to_outcome"),
+                "trough_pct": round(_row_dip_pct(r), 2),
+                "trough_bar": r.get("trough_bar"),
+                "recovery_bar": r.get("recovery_bar"),
+                "peak_pct": round(_row_peak_pct(r), 2),
+                "peak_bar": r.get("peak_bar"),
+                "return_10d": r.get("return_10d"),
+                "return_15d": r.get("return_15d"),
+                "return_30d": r.get("return_30d"),
+                "_sort_ret": best_late,
+            })
+    false_stop_examples.sort(key=lambda x: x["_sort_ret"], reverse=True)
+    for ex in false_stop_examples:
+        ex.pop("_sort_ret", None)
+
+    stop_recovery = {
+        "stopped_total": stopped_total,
+        "recovered_any": recovered_any,
+        "recovered_10d": rec10,
+        "recovered_10d_matured": rec10_m,
+        "recovered_10d_pct": rec10_pct,
+        "recovered_15d": rec15,
+        "recovered_15d_matured": rec15_m,
+        "recovered_15d_pct": rec15_pct,
+        "recovered_30d": rec30,
+        "recovered_30d_matured": rec30_m,
+        "recovered_30d_pct": rec30_pct,
+        "strong_recovered_30d": strong_recovered_30d,
+        "avg_stopped_15d": round(sum(stopped_15d_vals) / len(stopped_15d_vals), 2) if stopped_15d_vals else None,
+        "avg_stopped_30d": round(sum(stopped_30d_vals) / len(stopped_30d_vals), 2) if stopped_30d_vals else None,
+        "avg_tight_sl_pct": avg_tight_sl_pct,
+        "recommended_sl_pct": recommended_sl_pct,
+        "false_stop_examples": false_stop_examples[:6],
+    }
+
     by_signal: dict[str, dict] = {}
     for sig in ["STRONG BUY", "BUY", "SELL", "STRONG SELL"]:
         sig_rows = [r for r in rows if r.get("signal") == sig]
@@ -816,6 +995,137 @@ def summarize_recommender_backtest_rows(rows: list[dict]) -> dict:
             "avg_return": h5["avg_return"],
             "horizons": sig_horizons,
         }
+
+    # --- Per-Ticker Optimal Hold & Swing Path ---
+    by_ticker_map: dict[str, list[dict]] = {}
+    for r in rows:
+        tk = r.get("ticker")
+        if tk:
+            by_ticker_map.setdefault(tk, []).append(r)
+
+    by_ticker: list[dict] = []
+    for tk, t_rows in by_ticker_map.items():
+        t_entry: dict = {
+            "ticker": tk,
+            "signals": len(t_rows),
+            "bullish": sum(1 for r in t_rows if r.get("signal") in ("STRONG BUY", "BUY")),
+            "bearish": sum(1 for r in t_rows if r.get("signal") in ("STRONG SELL", "SELL")),
+            "stop_hits": sum(1 for r in t_rows if r.get("trade_outcome") == "STOP_HIT"),
+            "recovered_after_stop": sum(1 for r in t_rows if _row_recovered_after_stop(r)),
+        }
+        best_h_score = -9999.0
+        best_horizon: str | None = None
+        best_win_rate: float | None = None
+        best_avg_return: float | None = None
+
+        for days in BACKTEST_HORIZONS:
+            vals = [float(r[f"return_{days}d"]) for r in t_rows if r.get(f"return_{days}d") is not None]
+            if vals:
+                wr = round(sum(1 for v in vals if v > 0) / len(vals) * 100, 1)
+                ar = round(sum(vals) / len(vals), 2)
+                t_entry[f"avg_{days}d"] = ar
+                t_entry[f"wr_{days}d"] = wr
+                if days >= 5 or best_horizon is None:
+                    sc = wr + ar * 4.0 + (2.0 if days in (10, 15, 30) else 0.0)
+                    if days >= 5 and best_horizon in ("+1d", "+3d"):
+                        best_h_score = -9999.0
+                    if sc > best_h_score:
+                        best_h_score = sc
+                        best_horizon = f"+{days}d"
+                        best_win_rate = wr
+                        best_avg_return = ar
+            else:
+                t_entry[f"avg_{days}d"] = None
+                t_entry[f"wr_{days}d"] = None
+
+        dip_vals = [_row_dip_pct(r) for r in t_rows]
+        peak_vals = [_row_peak_pct(r) for r in t_rows]
+        dip_bars = [int(r["trough_bar"]) for r in t_rows if r.get("trough_bar") is not None]
+        peak_bars = [int(r["peak_bar"]) for r in t_rows if r.get("peak_bar") is not None]
+        rec_bars = [int(r["recovery_bar"]) for r in t_rows if r.get("recovery_bar") is not None]
+
+        reason_counts: dict[str, int] = {}
+        for r in t_rows:
+            for sig_item in (r.get("triggered_signals") or []):
+                if isinstance(sig_item, dict) and sig_item.get("type"):
+                    lbl = str(sig_item["type"])
+                    reason_counts[lbl] = reason_counts.get(lbl, 0) + 1
+        top_reasons = [
+            k for k, _ in sorted(reason_counts.items(), key=lambda kv: kv[1], reverse=True)[:3]
+        ]
+
+        abs_dips = [abs(x) for x in dip_vals if x < 0]
+        t_sl_pct = round(min(12.0, max(2.0, float(np.percentile(abs_dips, 75)) * 1.15)), 1) if abs_dips else 2.5
+
+        t_entry.update({
+            "best_horizon": best_horizon,
+            "best_win_rate": best_win_rate,
+            "best_avg_return": best_avg_return,
+            "avg_dip_pct": round(sum(dip_vals) / len(dip_vals), 2) if dip_vals else None,
+            "avg_dip_bar": round(sum(dip_bars) / len(dip_bars), 1) if dip_bars else None,
+            "avg_peak_pct": round(sum(peak_vals) / len(peak_vals), 2) if peak_vals else None,
+            "avg_peak_bar": round(sum(peak_bars) / len(peak_bars), 1) if peak_bars else None,
+            "avg_recovery_bar": round(sum(rec_bars) / len(rec_bars), 1) if rec_bars else None,
+            "suggested_sl_pct": t_sl_pct,
+            "top_reasons": top_reasons,
+        })
+        by_ticker.append(t_entry)
+
+    by_ticker.sort(
+        key=lambda x: (
+            (x["best_win_rate"] or 0.0) + (x["best_avg_return"] or 0.0) * 3.0,
+            x["signals"],
+        ),
+        reverse=True,
+    )
+
+    # --- Per-Strategy Family Attribution ("Why It Behaved") ---
+    by_strategy_map: dict[str, list[dict]] = {}
+    for r in rows:
+        families_in_row: set[str] = set()
+        for sig_item in (r.get("triggered_signals") or []):
+            if isinstance(sig_item, dict) and sig_item.get("type"):
+                families_in_row.add(_classify_strategy_family(str(sig_item["type"])))
+        for fam in families_in_row:
+            by_strategy_map.setdefault(fam, []).append(r)
+
+    by_strategy: list[dict] = []
+    for fam, f_rows in by_strategy_map.items():
+        f_stops = sum(1 for r in f_rows if r.get("trade_outcome") == "STOP_HIT")
+        f_rec = sum(1 for r in f_rows if _row_recovered_after_stop(r))
+        f_plan = sum(1 for r in f_rows if r.get("trade_outcome"))
+        s_entry: dict = {
+            "strategy": fam,
+            "signals": len(f_rows),
+            "bullish": sum(1 for r in f_rows if r.get("signal") in ("STRONG BUY", "BUY")),
+            "bearish": sum(1 for r in f_rows if r.get("signal") in ("STRONG SELL", "SELL")),
+            "stop_hits": f_stops,
+            "stop_hit_rate": round(f_stops / f_plan * 100, 1) if f_plan else 0.0,
+            "recovered_after_stop": f_rec,
+            "stop_recovery_rate": round(f_rec / f_stops * 100, 1) if f_stops else 0.0,
+            "avg_dip_pct": round(sum(_row_dip_pct(r) for r in f_rows) / len(f_rows), 2) if f_rows else None,
+            "avg_peak_pct": round(sum(_row_peak_pct(r) for r in f_rows) / len(f_rows), 2) if f_rows else None,
+        }
+        for days in (5, 10, 15, 30):
+            vals = [float(r[f"return_{days}d"]) for r in f_rows if r.get(f"return_{days}d") is not None]
+            if vals:
+                s_entry[f"count_{days}d"] = len(vals)
+                s_entry[f"win_rate_{days}d"] = round(sum(1 for v in vals if v > 0) / len(vals) * 100, 1)
+                s_entry[f"avg_return_{days}d"] = round(sum(vals) / len(vals), 2)
+            else:
+                s_entry[f"count_{days}d"] = 0
+                s_entry[f"win_rate_{days}d"] = None
+                s_entry[f"avg_return_{days}d"] = None
+        by_strategy.append(s_entry)
+
+    by_strategy.sort(
+        key=lambda x: (
+            x.get("win_rate_15d") if x.get("win_rate_15d") is not None else (x.get("win_rate_5d") or 0.0),
+            x.get("avg_return_15d") if x.get("avg_return_15d") is not None else (x.get("avg_return_5d") or 0.0),
+            x["signals"],
+        ),
+        reverse=True,
+    )
 
     # Group by signal date/bar so user can drill into any historical bar
     by_date_map: dict[str, list[dict]] = {}
@@ -867,8 +1177,11 @@ def summarize_recommender_backtest_rows(rows: list[dict]) -> dict:
         "win_rate_30d": h30["win_rate"],
         "avg_return_30d": h30["avg_return"],
         "target_stats": target_stats,
+        "stop_recovery": stop_recovery,
         "horizons": horizons,
         "by_signal": by_signal,
+        "by_ticker": by_ticker,
+        "by_strategy": by_strategy,
         "by_date": by_date,
     }
 
@@ -1251,7 +1564,7 @@ def backfill_backtest_metadata(run_id: str | None = None) -> dict:
 # ============================================================
 
 def _extract_compact_picks(rec_payload: dict | None, limit: int = 8) -> list[dict]:
-    """Pull compact top BUY/SELL candidates from a recommend() result."""
+    """Pull compact top BUY/SELL candidates (with Dhan intel if enriched) from recommend()."""
     if not isinstance(rec_payload, dict):
         return []
     combined: list[dict] = []
@@ -1268,7 +1581,7 @@ def _extract_compact_picks(rec_payload: dict | None, limit: int = 8) -> list[dic
             continue
         seen.add(ticker)
         price = item.get("last_price") or item.get("entry_price") or item.get("close") or 0
-        out.append({
+        pick: dict = {
             "ticker": ticker,
             "signal": item.get("signal") or item.get("recommendation") or "BUY",
             "score": round(float(item.get("score") or 0), 2),
@@ -1278,7 +1591,26 @@ def _extract_compact_picks(rec_payload: dict | None, limit: int = 8) -> list[dic
             "signals": [
                 s.get("type") for s in (item.get("signals") or []) if isinstance(s, dict) and s.get("type")
             ][:4],
-        })
+        }
+        di = item.get("dhan_intel")
+        if isinstance(di, dict):
+            compact_di = {
+                k: di.get(k)
+                for k in (
+                    "news_sentiment",
+                    "latest_headline",
+                    "mover_tags",
+                    "tech_consensus",
+                    "fundamental_quality",
+                    "btst_signal",
+                    "pivot_s1",
+                    "pivot_r1",
+                )
+                if di.get(k) not in (None, [], "")
+            }
+            if compact_di:
+                pick["dhan_intel"] = compact_di
+        out.append(pick)
         if len(out) >= limit:
             break
     return out
@@ -1397,6 +1729,10 @@ def build_simulation_decision_summary(
     else:
         launch_status = "CALIBRATING"
 
+    stop_recovery = bt_summary.get("stop_recovery") if bt_summary else None
+    top_tickers_by_hold = (bt_summary.get("by_ticker") or [])[:10] if bt_summary else []
+    by_strategy = (bt_summary.get("by_strategy") or []) if bt_summary else []
+
     # Build deterministic rule checklist
     rules: list[str] = []
     if best_horizon:
@@ -1406,6 +1742,30 @@ def build_simulation_decision_summary(
         )
     else:
         rules.append("Run a 1Y Historical Backtest (+15d/+30d) to establish statistical signal win rates.")
+
+    if stop_recovery and int(stop_recovery.get("stopped_total") or 0) >= 2:
+        rec_pct = max(
+            float(stop_recovery.get("recovered_30d_pct") or 0),
+            float(stop_recovery.get("recovered_15d_pct") or 0),
+            float(stop_recovery.get("recovered_10d_pct") or 0),
+        )
+        tight_sl = stop_recovery.get("avg_tight_sl_pct")
+        rec_sl = stop_recovery.get("recommended_sl_pct")
+        if rec_pct >= 45.0 and rec_sl is not None:
+            rules.append(
+                f"Tight stops ({f'~{tight_sl}%' if tight_sl else 'intraday'}) triggered {stop_recovery['stopped_total']} shakeouts, "
+                f"yet {rec_pct:.1f}% recovered into profit by +10d/+30d — widen SL buffer toward ~{rec_sl}%."
+            )
+
+    if by_strategy:
+        top_strat = by_strategy[0]
+        swr = top_strat.get("win_rate_15d") if top_strat.get("win_rate_15d") is not None else top_strat.get("win_rate_5d")
+        sar = top_strat.get("avg_return_15d") if top_strat.get("avg_return_15d") is not None else top_strat.get("avg_return_5d")
+        if swr is not None and top_strat.get("signals", 0) >= 2:
+            rules.append(
+                f"Strongest driver family: {top_strat['strategy']} ({swr}% win, "
+                f"{sar:+.2f}% avg across {top_strat['signals']} signals)."
+            )
 
     if best_signals:
         rules.append(f"Prioritize high-edge setups: {', '.join(best_signals[:3])}.")
@@ -1457,8 +1817,11 @@ def build_simulation_decision_summary(
             "dates_tested": len(bt_dates),
             "total_signals": bt_summary.get("total_signals", 0) if bt_summary else 0,
             "target_stats": bt_summary.get("target_stats") if bt_summary else None,
+            "stop_recovery": stop_recovery,
             "horizons": bt_summary.get("horizons") if bt_summary else None,
             "by_signal": bt_summary.get("by_signal") if bt_summary else None,
+            "top_tickers_by_hold": top_tickers_by_hold,
+            "by_strategy": by_strategy,
             "available_runs": len(runs),
         },
         "forward": {
@@ -1481,30 +1844,70 @@ def _fallback_advisor_payload(summary: dict, reason: str | None = None) -> dict:
     picks = summary.get("live_picks") or []
     preferred_set = set(best_sigs)
 
+    bt = summary.get("backtest") or {}
+    sr = bt.get("stop_recovery") or {}
+    top_tickers = bt.get("top_tickers_by_hold") or []
+    ticker_hold_map = {str(t.get("ticker") or "").upper(): t for t in top_tickers if t.get("ticker")}
+    default_sl_pct = sr.get("recommended_sl_pct")
+
     ranked_picks = sorted(
         picks,
         key=lambda p: (1 if p.get("signal") in preferred_set else 0, abs(float(p.get("score") or 0))),
         reverse=True,
     )[:5]
 
-    recommended_trades = [
-        {
+    recommended_trades = []
+    for p in ranked_picks:
+        t_hist = ticker_hold_map.get(p["ticker"], {})
+        horizon = t_hist.get("best_horizon") or f"+{bh.get('horizon', '15d')}"
+        sl_buf = t_hist.get("suggested_sl_pct") or default_sl_pct
+        di = p.get("dhan_intel") or {}
+        catalyst_note = di.get("latest_headline") or (
+            f"Dhan {di.get('tech_consensus')}" if di.get("tech_consensus") else None
+        )
+        recommended_trades.append({
             "ticker": p["ticker"],
             "action": "SHORT" if "SELL" in str(p.get("signal", "")).upper() else "BUY",
             "signal": p.get("signal") or "BUY",
-            "horizon": f"+{bh.get('horizon', '15d')}",
+            "horizon": horizon,
             "score": p.get("score") or 0,
             "entry_price": p.get("entry_price") or 0,
+            "suggested_sl_pct": sl_buf,
+            "catalyst_note": catalyst_note,
             "rationale": (
                 f"Matches winning historical signal {p.get('signal')} ({', '.join(p.get('signals') or []) or 'multi-factor'})"
                 if p.get("signal") in preferred_set
                 else f"Score {p.get('score')} ({', '.join(p.get('signals') or []) or 'confluence'}) — validate in paper mode first"
             ),
-        }
-        for p in ranked_picks
-    ]
+        })
 
-    bt = summary.get("backtest") or {}
+    if sr.get("stopped_total"):
+        stop_loss_guidance = (
+            f"{sr['stopped_total']} trades hit initial tight SL (~{sr.get('avg_tight_sl_pct') or '1.8'}%), "
+            f"but {sr.get('recovered_30d_pct') or sr.get('recovered_15d_pct') or 0}% turned positive by +15d/+30d. "
+            f"Use ~{default_sl_pct or 4.5}% swing SL buffer (or daily close stop) instead of tight intraday wicks."
+        )
+    else:
+        stop_loss_guidance = "Run a historical backtest with SL/T1/T2 tracking to calibrate false-stop buffer %."
+
+    by_strat = bt.get("by_strategy") or []
+    if top_tickers or by_strat:
+        top_t = top_tickers[0] if top_tickers else None
+        top_s = by_strat[0] if by_strat else None
+        parts = []
+        if top_t:
+            parts.append(
+                f"Top swing ticker {top_t['ticker']} averages dip {top_t.get('avg_dip_pct')}% (~{top_t.get('avg_dip_bar') or '?'}b) "
+                f"before peaking +{top_t.get('avg_peak_pct')}% (~{top_t.get('avg_peak_bar') or '?'}b), optimal hold {top_t.get('best_horizon') or bh_label}."
+            )
+        if top_s:
+            parts.append(
+                f"Strongest driver family is {top_s['strategy']} ({top_s.get('win_rate_15d') or top_s.get('win_rate_5d') or 0}% win)."
+            )
+        swing_behavior_analysis = " ".join(parts)
+    else:
+        swing_behavior_analysis = "Run a backtest to measure per-ticker dip bar → recovery bar → peak bar behavior."
+
     fwd_overall = (summary.get("forward") or {}).get("overall") or {}
     return {
         "ok": True,
@@ -1514,6 +1917,8 @@ def _fallback_advisor_payload(summary: dict, reason: str | None = None) -> dict:
         "cost_usd": 0.0,
         "cost_inr": 0.0,
         "latency_ms": 0.0,
+        "web_grounding_used": False,
+        "web_citations": [],
         "analysis": {
             "launch_status": summary.get("launch_status", "SELECTIVE"),
             "confidence_score": 68 if summary.get("launch_status") == "GO" else (55 if summary.get("launch_status") == "SELECTIVE" else 40),
@@ -1523,6 +1928,8 @@ def _fallback_advisor_payload(summary: dict, reason: str | None = None) -> dict:
             "best_horizon": bh_label,
             "best_signals": best_sigs,
             "avoid_signals": avoid_sigs,
+            "stop_loss_guidance": stop_loss_guidance,
+            "swing_behavior_analysis": swing_behavior_analysis,
             "executive_summary": (
                 f"Backtest ({bt.get('total_signals', 0)} signals) and Forward Auto-Paper "
                 f"({fwd_overall.get('closed_trades', 0)} closed, {fwd_overall.get('win_rate', 0)}% win, "
@@ -1540,14 +1947,89 @@ def _fallback_advisor_payload(summary: dict, reason: str | None = None) -> dict:
     }
 
 
+def _fetch_web_catalysts_with_gemini(
+    client,
+    model_name: str,
+    tickers: list[str],
+    regime: str | None = None,
+) -> tuple[str, list[dict], float, float, int, int]:
+    """Optional Step-1 Google Search Grounding pass for real-world NSE news/earnings catalysts."""
+    import time
+    from google.genai import types
+    from backend.ai_ops import record_llm_call
+
+    clean_tickers = [t for t in tickers if t][:5]
+    if not clean_tickers:
+        return "", [], 0.0, 0.0, 0, 0
+
+    prompt = (
+        f"Search current Indian stock market (NSE) news, quarterly earnings, corporate actions, RBI/macro drivers, "
+        f"and sector momentum for these NSE stocks: {', '.join(clean_tickers)} "
+        f"(market regime: {regime or 'unknown'}). "
+        f"Provide 1 crisp bullet per stock summarizing the latest price catalyst or risk."
+    )
+    t0 = time.perf_counter()
+    try:
+        resp = client.models.generate_content(
+            model=model_name,
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                tools=[types.Tool(google_search=types.GoogleSearch())],
+                temperature=0.2,
+                max_output_tokens=700,
+            ),
+        )
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        um = getattr(resp, "usage_metadata", None)
+        tin = int(getattr(um, "prompt_token_count", 0) or 0)
+        tout = int(getattr(um, "candidates_token_count", 0) or 0)
+        rec = record_llm_call(
+            model=model_name,
+            tokens_in=tin,
+            tokens_out=tout,
+            operation="simulation_advisor_search",
+            latency_ms=elapsed_ms,
+        )
+        text = (getattr(resp, "text", None) or "").strip()
+
+        citations: list[dict] = []
+        seen_urls: set[str] = set()
+        candidates = getattr(resp, "candidates", None) or []
+        if candidates:
+            gm = getattr(candidates[0], "grounding_metadata", None)
+            chunks = getattr(gm, "grounding_chunks", None) or []
+            for ch in chunks:
+                web = getattr(ch, "web", None)
+                url = getattr(web, "uri", None) if web else None
+                title = getattr(web, "title", None) if web else None
+                if url and url not in seen_urls:
+                    seen_urls.add(url)
+                    citations.append({"title": title or url, "url": url})
+                    if len(citations) >= 8:
+                        break
+
+        return (
+            text[:2000],
+            citations,
+            float(rec.get("cost_usd", 0.0) or 0.0),
+            float(rec.get("cost_inr", 0.0) or 0.0),
+            tin,
+            tout,
+        )
+    except Exception as exc:
+        print(f"[Simulation AI Advisor Search] web grounding skipped: {exc!r}", flush=True)
+        return "", [], 0.0, 0.0, 0, 0
+
+
 def analyze_simulation_with_ai(
     universe: str = "nifty50",
     backtest_run_id: str | None = None,
     question: str | None = None,
     include_live_picks: bool = True,
     depth: str = "quick",
+    web_grounding: bool = False,
 ) -> dict:
-    """Use configured Google Gemini model to synthesize simulation performance & trade picks."""
+    """Use configured Google Gemini model (+ optional Google Search grounding) to synthesize swing & trade picks."""
     import json
     import os
     import time
@@ -1573,48 +2055,99 @@ def analyze_simulation_with_ai(
     except BudgetExceededError as exc:
         return _fallback_advisor_payload(summary, reason=str(exc))
 
-    # Build compact structured prompt so token cost stays tiny (<₹0.25)
-    prompt_payload = {
-        "universe": summary["universe"],
-        "active_regime": summary.get("active_regime"),
-        "paper_trading": summary["paper"],
-        "historical_backtest": summary["backtest"],
-        "forward_auto_paper": {
-            "enabled": summary["forward"]["enabled"],
-            "overall": summary["forward"]["overall"],
-            "scorecard": summary["forward"]["scorecard"],
-        },
-        "live_candidate_picks": summary["live_picks"],
-        "user_question": question or "Summarize what is working best, which holding period & signal rules to follow, what to avoid, and which current trades look highest probability.",
-    }
-
-    system_instruction = (
-        "You are an institutional NSE/BSE quantitative trading strategist inside AquaPro's Simulation Command Deck. "
-        "Analyze ONLY the telemetry JSON provided — never invent tickers, returns, or stats not present in the payload. "
-        "Be decisive, concise, and practical so the trader knows exactly what trades to select, what holding horizon works best, and what to avoid.\n"
-        "Return valid JSON matching this exact schema:\n"
-        "{\n"
-        '  "launch_status": "GO" | "SELECTIVE" | "STAND_DOWN",\n'
-        '  "confidence_score": integer 0-100,\n'
-        '  "headline": "concise 1-sentence tactical call",\n'
-        '  "best_horizon": "e.g. +15d Swing or +5d Momentum",\n'
-        '  "best_signals": ["up to 4 winning signal/strategy names"],\n'
-        '  "avoid_signals": ["up to 4 losing/weak signal/strategy names"],\n'
-        '  "executive_summary": "2-3 crisp sentences citing win rates, avg returns, profit factor, drawdown, and regime",\n'
-        '  "trade_selection_rules": ["3-5 concrete entry/horizon/filter rules"],\n'
-        '  "risk_warnings": ["2-3 real risks observed in the metrics"],\n'
-        '  "recommended_trades": [\n'
-        '    {"ticker": "SYMBOL", "action": "BUY" | "SHORT", "signal": "SIGNAL", "horizon": "+15d", "score": number, "entry_price": number, "rationale": "1-sentence rule match"}\n'
-        "  ]\n"
-        "}"
-    )
-
     t0 = time.perf_counter()
     try:
         from google import genai
         from google.genai import types
 
         client = genai.Client(api_key=api_key)
+
+        web_citations: list[dict] = []
+        web_catalysts_text = ""
+        search_cost_usd = 0.0
+        search_cost_inr = 0.0
+        search_tin = 0
+        search_tout = 0
+
+        if web_grounding:
+            focus_tickers: list[str] = []
+            for p in (summary.get("live_picks") or []):
+                if p.get("ticker") and p["ticker"] not in focus_tickers:
+                    focus_tickers.append(p["ticker"])
+            for t in ((summary.get("backtest") or {}).get("top_tickers_by_hold") or []):
+                if t.get("ticker") and t["ticker"] not in focus_tickers:
+                    focus_tickers.append(t["ticker"])
+            (
+                web_catalysts_text,
+                web_citations,
+                search_cost_usd,
+                search_cost_inr,
+                search_tin,
+                search_tout,
+            ) = _fetch_web_catalysts_with_gemini(
+                client=client,
+                model_name=llm_cfg["quick_think_llm"],
+                tickers=focus_tickers[:5],
+                regime=summary.get("active_regime"),
+            )
+
+        bt_ctx = summary["backtest"]
+        # Build compact structured prompt so token cost stays tiny (<₹0.35)
+        prompt_payload: dict = {
+            "universe": summary["universe"],
+            "active_regime": summary.get("active_regime"),
+            "paper_trading": summary["paper"],
+            "historical_backtest": {
+                "run_id": bt_ctx.get("run_id"),
+                "interval": bt_ctx.get("interval"),
+                "start_date": bt_ctx.get("start_date"),
+                "end_date": bt_ctx.get("end_date"),
+                "total_signals": bt_ctx.get("total_signals"),
+                "target_stats": bt_ctx.get("target_stats"),
+                "stop_recovery": bt_ctx.get("stop_recovery"),
+                "horizons": bt_ctx.get("horizons"),
+                "by_signal": bt_ctx.get("by_signal"),
+                "top_tickers_by_hold": (bt_ctx.get("top_tickers_by_hold") or [])[:8],
+                "by_strategy": bt_ctx.get("by_strategy"),
+            },
+            "forward_auto_paper": {
+                "enabled": summary["forward"]["enabled"],
+                "overall": summary["forward"]["overall"],
+                "scorecard": summary["forward"]["scorecard"],
+            },
+            "live_candidate_picks": summary["live_picks"],
+            "user_question": question or (
+                "Explain why trades hit early tight stops before rallying over +10d/+15d/+30d, "
+                "which holding windows & SL buffers maximize profit per stock/strategy, and which current trades look highest probability."
+            ),
+        }
+        if web_catalysts_text:
+            prompt_payload["live_web_catalysts"] = web_catalysts_text
+
+        system_instruction = (
+            "You are an institutional NSE/BSE quantitative trading strategist inside AquaPro's Simulation Command Deck. "
+            "Analyze ONLY the telemetry and live catalyst context provided — never invent tickers, returns, or stats not present in the payload. "
+            "Pay close attention to `stop_recovery` (false-stop shakeouts turning profitable over +10d/+15d/+30d), "
+            "`top_tickers_by_hold` (dip bar -> recovery bar -> peak bar & optimal hold), `by_strategy`, and `dhan_intel`/`live_web_catalysts`.\n"
+            "Return valid JSON matching this exact schema:\n"
+            "{\n"
+            '  "launch_status": "GO" | "SELECTIVE" | "STAND_DOWN",\n'
+            '  "confidence_score": integer 0-100,\n'
+            '  "headline": "concise 1-sentence tactical call",\n'
+            '  "best_horizon": "e.g. +15d Swing or +30d Positional",\n'
+            '  "best_signals": ["up to 4 winning signal/strategy names"],\n'
+            '  "avoid_signals": ["up to 4 losing/weak signal/strategy names"],\n'
+            '  "stop_loss_guidance": "1-2 crisp sentences on why tight SLs got stopped out early vs exact % SL buffer to hold through swings",\n'
+            '  "swing_behavior_analysis": "2-3 crisp sentences explaining dip-to-peak timing (+10d/+15d/+30d) and which strategy drivers work best",\n'
+            '  "executive_summary": "2-3 crisp sentences citing win rates, avg returns, stop recovery, profit factor, and regime",\n'
+            '  "trade_selection_rules": ["3-5 concrete entry/horizon/SL rules"],\n'
+            '  "risk_warnings": ["2-3 real risks observed in the metrics"],\n'
+            '  "recommended_trades": [\n'
+            '    {"ticker": "SYMBOL", "action": "BUY" | "SHORT", "signal": "SIGNAL", "horizon": "+15d", "score": number, "entry_price": number, "suggested_sl_pct": number, "catalyst_note": "1 short phrase from dhan_intel/web or signal driver", "rationale": "1-sentence rule & swing match"}\n'
+            "  ]\n"
+            "}"
+        )
+
         resp = client.models.generate_content(
             model=model_name,
             contents=json.dumps(prompt_payload, default=str),
@@ -1622,7 +2155,7 @@ def analyze_simulation_with_ai(
                 system_instruction=system_instruction,
                 response_mime_type="application/json",
                 temperature=0.2,
-                max_output_tokens=1400,
+                max_output_tokens=1600,
             ),
         )
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
@@ -1647,14 +2180,19 @@ def analyze_simulation_with_ai(
         if not isinstance(parsed, dict):
             raise ValueError("Non-object JSON from Gemini")
 
+        total_cost_usd = round(float(call_rec.get("cost_usd", 0.0) or 0.0) + search_cost_usd, 6)
+        total_cost_inr = round(float(call_rec.get("cost_inr", 0.0) or 0.0) + search_cost_inr, 4)
+
         return {
             "ok": True,
             "mode": "ai",
             "model": model_name,
-            "cost_usd": call_rec.get("cost_usd", 0.0),
-            "cost_inr": call_rec.get("cost_inr", 0.0),
-            "tokens": {"in": tin, "out": tout, "total": tin + tout},
+            "cost_usd": total_cost_usd,
+            "cost_inr": total_cost_inr,
+            "tokens": {"in": tin + search_tin, "out": tout + search_tout, "total": tin + tout + search_tin + search_tout},
             "latency_ms": round(elapsed_ms, 1),
+            "web_grounding_used": bool(web_catalysts_text or web_citations),
+            "web_citations": web_citations,
             "analysis": parsed,
             "context_snapshot": summary,
         }

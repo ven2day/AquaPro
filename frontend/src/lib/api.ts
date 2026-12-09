@@ -413,6 +413,7 @@ export const runSimulationAIAdvisor = (data: {
   question?: string | null;
   include_live_picks?: boolean;
   depth?: "quick" | "deep";
+  web_grounding?: boolean;
 }) =>
   fetchAPI(`/api/simulation/ai-advisor`, {
     method: "POST",

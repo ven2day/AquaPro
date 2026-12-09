@@ -45,6 +45,7 @@ class SimulationAdvisorRequest(BaseModel):
     question: str | None = None
     include_live_picks: bool = True
     depth: str = "quick"
+    web_grounding: bool = False
 
 
 @router.post("/paper-trade")
@@ -170,4 +171,5 @@ def run_ai_advisor(req: SimulationAdvisorRequest):
         question=req.question,
         include_live_picks=req.include_live_picks,
         depth=req.depth if req.depth in ("quick", "deep") else "quick",
+        web_grounding=bool(req.web_grounding),
     )

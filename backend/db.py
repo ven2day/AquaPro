@@ -1114,6 +1114,11 @@ def _migrate_recommender_backtests_columns():
                 ("bars_to_outcome", "INTEGER"),
                 ("max_favorable_pct", "REAL"),
                 ("max_adverse_pct", "REAL"),
+                ("peak_pct", "REAL"),
+                ("peak_bar", "INTEGER"),
+                ("trough_pct", "REAL"),
+                ("trough_bar", "INTEGER"),
+                ("recovery_bar", "INTEGER"),
             ]:
                 if col not in existing:
                     try:
@@ -1169,6 +1174,11 @@ def save_recommender_backtest_rows(rows: list[dict]):
             d.get("bars_to_outcome"),
             d.get("max_favorable_pct"),
             d.get("max_adverse_pct"),
+            d.get("peak_pct"),
+            d.get("peak_bar"),
+            d.get("trough_pct"),
+            d.get("trough_bar"),
+            d.get("recovery_bar"),
         )
         for d in rows
     ]
@@ -1179,8 +1189,8 @@ def save_recommender_backtest_rows(rows: list[dict]):
              entry_price, return_1d, return_3d, return_5d, return_10d, return_15d, return_30d,
              outcome_1d, outcome_5d, outcome_15d, outcome_30d, triggered_signals, regime_at_entry,
              interval, stop_loss, target_1, target_2, trade_outcome, bars_to_outcome,
-             max_favorable_pct, max_adverse_pct)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+             max_favorable_pct, max_adverse_pct, peak_pct, peak_bar, trough_pct, trough_bar, recovery_bar)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             params,
         )
 

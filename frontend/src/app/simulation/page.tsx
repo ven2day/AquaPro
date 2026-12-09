@@ -38,6 +38,7 @@ import {
 import {
   SimulationAdvisorDeck,
   type SimulationDecisionSummary,
+  type StopRecoveryStats,
 } from "@/components/simulation/SimulationAdvisorDeck";
 
 const StockChartDialog = dynamic(
@@ -64,6 +65,7 @@ import {
   Rocket,
   Activity,
   ShieldCheck,
+  ShieldAlert,
   PlusCircle,
   CandlestickChart,
   ArrowUp,
@@ -195,6 +197,12 @@ interface RecommenderBacktestRow {
   bars_to_outcome?: number | null;
   max_favorable_pct?: number | null;
   max_adverse_pct?: number | null;
+  peak_pct?: number | null;
+  peak_bar?: number | null;
+  trough_pct?: number | null;
+  trough_bar?: number | null;
+  recovery_bar?: number | null;
+  triggered_signals?: TriggeredSignal[] | null;
   return_1d: number | null;
   return_3d: number | null;
   return_5d: number | null;
@@ -246,6 +254,56 @@ interface SignalBreakdown {
   horizons?: Record<string, SignalHorizonBreakdown>;
 }
 
+interface BacktestTickerHoldRow {
+  ticker: string;
+  signals: number;
+  bullish: number;
+  bearish: number;
+  stop_hits: number;
+  recovered_after_stop: number;
+  best_horizon: string | null;
+  best_win_rate: number | null;
+  best_avg_return: number | null;
+  avg_1d?: number | null;
+  avg_3d?: number | null;
+  avg_5d?: number | null;
+  avg_10d?: number | null;
+  avg_15d?: number | null;
+  avg_30d?: number | null;
+  avg_dip_pct?: number | null;
+  avg_dip_bar?: number | null;
+  avg_peak_pct?: number | null;
+  avg_peak_bar?: number | null;
+  avg_recovery_bar?: number | null;
+  suggested_sl_pct?: number | null;
+  top_reasons?: string[];
+}
+
+interface BacktestStrategyRow {
+  strategy: string;
+  signals: number;
+  bullish: number;
+  bearish: number;
+  stop_hits: number;
+  stop_hit_rate: number;
+  recovered_after_stop: number;
+  stop_recovery_rate: number;
+  avg_dip_pct?: number | null;
+  avg_peak_pct?: number | null;
+  count_5d: number;
+  win_rate_5d: number | null;
+  avg_return_5d: number | null;
+  count_10d: number;
+  win_rate_10d: number | null;
+  avg_return_10d: number | null;
+  count_15d: number;
+  win_rate_15d: number | null;
+  avg_return_15d: number | null;
+  count_30d: number;
+  win_rate_30d: number | null;
+  avg_return_30d: number | null;
+}
+
 interface BacktestDateSummary {
   trade_date: string;
   signals: number;
@@ -292,8 +350,11 @@ interface RecommenderBacktestResult {
   win_rate_30d?: number;
   avg_return_30d?: number;
   target_stats?: BacktestTargetStats;
+  stop_recovery?: StopRecoveryStats;
   horizons?: Record<string, BacktestHorizonSummary>;
   by_signal: Record<string, SignalBreakdown>;
+  by_ticker?: BacktestTickerHoldRow[];
+  by_strategy?: BacktestStrategyRow[];
   by_date?: BacktestDateSummary[];
   rows?: RecommenderBacktestRow[];
 }
@@ -728,6 +789,8 @@ function SimulationPageInner() {
   const [paperSort, setPaperSort] = useState<SortState<string> | null>(null);
   const [strategyStatsSort, setStrategyStatsSort] = useState<SortState<string> | null>(null);
   const [btSignalTypeSort, setBtSignalTypeSort] = useState<SortState<string> | null>(null);
+  const [btTickerSort, setBtTickerSort] = useState<SortState<string> | null>(null);
+  const [btStrategySort, setBtStrategySort] = useState<SortState<string> | null>(null);
   const [btDateSort, setBtDateSort] = useState<SortState<string> | null>(null);
   const [btRowsSort, setBtRowsSort] = useState<SortState<string> | null>(null);
   const [btHistorySort, setBtHistorySort] = useState<SortState<string> | null>(null);
@@ -951,12 +1014,18 @@ function SimulationPageInner() {
       "bars_to_outcome",
       "max_favorable_pct",
       "max_adverse_pct",
+      "trough_pct",
+      "trough_bar",
+      "recovery_bar",
+      "peak_pct",
+      "peak_bar",
       "return_1d",
       "return_3d",
       "return_5d",
       "return_10d",
       "return_15d",
       "return_30d",
+      "triggered_signals",
     ];
     const lines = [
       headers.join(","),
@@ -976,12 +1045,18 @@ function SimulationPageInner() {
           r.bars_to_outcome ?? "",
           r.max_favorable_pct ?? "",
           r.max_adverse_pct ?? "",
+          r.trough_pct ?? "",
+          r.trough_bar ?? "",
+          r.recovery_bar ?? "",
+          r.peak_pct ?? "",
+          r.peak_bar ?? "",
           r.return_1d ?? "",
           r.return_3d ?? "",
           r.return_5d ?? "",
           r.return_10d ?? "",
           r.return_15d ?? "",
           r.return_30d ?? "",
+          `"${(r.triggered_signals || []).map((s) => s.type).join(" | ").replace(/"/g, '""')}"`,
         ].join(",")
       ),
     ];
@@ -1779,6 +1854,7 @@ function SimulationPageInner() {
                   return r.trade_outcome
                     ? (OUTCOME_RANK[r.trade_outcome] ?? 0) * 10000 - (r.bars_to_outcome ?? 0)
                     : null;
+                case "dip_peak": return r.peak_pct ?? r.max_favorable_pct;
                 case "return_1d": return r.return_1d;
                 case "return_3d": return r.return_3d;
                 case "return_5d": return r.return_5d;
@@ -1791,6 +1867,7 @@ function SimulationPageInner() {
             const visibleRows = bt_showAllRows ? sortedRows : sortedRows.slice(0, 200);
             const horizonKeys = ["1d", "3d", "5d", "10d", "15d", "30d"] as const;
             const tStats = bt_result.target_stats;
+            const sr = bt_result.stop_recovery;
 
             return (
               <>
@@ -1873,6 +1950,67 @@ function SimulationPageInner() {
                       </CardContent>
                     </Card>
                   </div>
+                )}
+
+                {/* False-Stop Recovery & Swing Insight */}
+                {sr && sr.stopped_total > 0 && (
+                  <Card className="border-amber-500/30 bg-amber-500/[0.04]">
+                    <CardContent className="p-3.5 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <ShieldAlert className="h-4 w-4 text-amber-500 shrink-0" />
+                          <span className="text-xs sm:text-sm font-semibold">
+                            Stop-Out Recovery &amp; Swing Shakeout Insight
+                          </span>
+                        </div>
+                        {sr.recommended_sl_pct != null && (
+                          <Badge variant="outline" className="text-[11px] font-mono border-amber-500/40 text-amber-400">
+                            Tight SL ~{sr.avg_tight_sl_pct ?? "—"}% → Recommended Buffer: {sr.recommended_sl_pct}%
+                          </Badge>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                        <div className="rounded-md border border-border/60 bg-background/70 p-2">
+                          <p className="text-[10px] uppercase text-muted-foreground">Recovered +10d</p>
+                          <p className="text-sm font-bold text-emerald-500 font-mono">
+                            {sr.recovered_10d_pct}%{" "}
+                            <span className="text-[10px] font-normal text-muted-foreground">
+                              ({sr.recovered_10d}/{sr.recovered_10d_matured ?? sr.stopped_total})
+                            </span>
+                          </p>
+                        </div>
+                        <div className="rounded-md border border-border/60 bg-background/70 p-2">
+                          <p className="text-[10px] uppercase text-muted-foreground">Recovered +15d</p>
+                          <p className="text-sm font-bold text-emerald-500 font-mono">
+                            {sr.recovered_15d_pct}%{" "}
+                            <span className="text-[10px] font-normal text-muted-foreground">
+                              ({sr.recovered_15d}/{sr.recovered_15d_matured ?? sr.stopped_total})
+                            </span>
+                          </p>
+                        </div>
+                        <div className="rounded-md border border-border/60 bg-background/70 p-2">
+                          <p className="text-[10px] uppercase text-muted-foreground">Recovered +30d</p>
+                          <p className="text-sm font-bold text-emerald-500 font-mono">
+                            {sr.recovered_30d_pct}%{" "}
+                            <span className="text-[10px] font-normal text-muted-foreground">
+                              ({sr.recovered_30d}/{sr.recovered_30d_matured ?? sr.stopped_total})
+                            </span>
+                          </p>
+                        </div>
+                        <div className="rounded-md border border-border/60 bg-background/70 p-2">
+                          <p className="text-[10px] uppercase text-muted-foreground">Stopped Avg +30d / ≥+5%</p>
+                          <p className="text-sm font-bold font-mono">
+                            <span className={(sr.avg_stopped_30d ?? 0) >= 0 ? "text-emerald-500" : "text-rose-500"}>
+                              {sr.avg_stopped_30d != null ? `${sr.avg_stopped_30d >= 0 ? "+" : ""}${sr.avg_stopped_30d}%` : "—"}
+                            </span>
+                            <span className="text-[10px] font-normal text-muted-foreground ml-1.5">
+                              · {sr.strong_recovered_30d} ≥+5%
+                            </span>
+                          </p>
+                        </div>
+                      </div>
+                    </CardContent>
+                  </Card>
                 )}
 
                 {/* Multi-horizon scorecard (+1d to +30d trading days) */}
@@ -2065,6 +2203,226 @@ function SimulationPageInner() {
                             ))}
                           </TableBody>
                         </Table>
+                      </CardContent>
+                    </Card>
+                  );
+                })()}
+
+                {/* By Strategy Family ("Why It Behaved") */}
+                {bt_result.by_strategy && bt_result.by_strategy.length > 0 && (() => {
+                  const sortedStrats = sortRows(bt_result.by_strategy, btStrategySort, (s, key) => {
+                    switch (key) {
+                      case "strategy": return s.strategy;
+                      case "signals": return s.signals;
+                      case "stop_rec": return s.stop_recovery_rate;
+                      case "wr_5d": return s.win_rate_5d ?? s.avg_return_5d;
+                      case "wr_10d": return s.win_rate_10d ?? s.avg_return_10d;
+                      case "wr_15d": return s.win_rate_15d ?? s.avg_return_15d;
+                      case "wr_30d": return s.win_rate_30d ?? s.avg_return_30d;
+                      default: return null;
+                    }
+                  });
+                  return (
+                    <Card>
+                      <CardHeader className="pb-2">
+                        <div className="flex items-center justify-between flex-wrap gap-2">
+                          <CardTitle className="text-sm flex items-center gap-2">
+                            <Sparkles className="h-4 w-4 text-primary" />
+                            By Strategy Driver — Why Trades Behaved (+5d / +10d / +15d / +30d)
+                          </CardTitle>
+                          {btStrategySort && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              className="h-6 px-2 text-[11px] font-mono text-muted-foreground"
+                              onClick={() => setBtStrategySort(null)}
+                            >
+                              Clear Sort
+                            </Button>
+                          )}
+                        </div>
+                      </CardHeader>
+                      <CardContent className="p-0">
+                        <div className="max-h-[300px] overflow-auto [&_[data-slot=table-container]]:overflow-visible">
+                          <Table>
+                            <TableHeader className="sticky top-0 z-10 bg-card shadow-[inset_0_-1px_0_hsl(var(--border))]">
+                              <TableRow>
+                                <SortableHead label="Strategy Driver" sortKey="strategy" sort={btStrategySort} onSort={(k, d) => setBtStrategySort((p) => toggleSort(p, k, d))} />
+                                <SortableHead label="Signals" sortKey="signals" sort={btStrategySort} onSort={(k, d) => setBtStrategySort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
+                                <SortableHead label="Stop → Rec %" sortKey="stop_rec" sort={btStrategySort} onSort={(k, d) => setBtStrategySort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
+                                <SortableHead label="+5d Win / Avg" sortKey="wr_5d" sort={btStrategySort} onSort={(k, d) => setBtStrategySort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
+                                <SortableHead label="+10d Win / Avg" sortKey="wr_10d" sort={btStrategySort} onSort={(k, d) => setBtStrategySort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
+                                <SortableHead label="+15d Win / Avg" sortKey="wr_15d" sort={btStrategySort} onSort={(k, d) => setBtStrategySort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
+                                <SortableHead label="+30d Win / Avg" sortKey="wr_30d" sort={btStrategySort} onSort={(k, d) => setBtStrategySort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
+                              </TableRow>
+                            </TableHeader>
+                            <TableBody>
+                              {sortedStrats.map((s) => (
+                                <TableRow key={s.strategy}>
+                                  <TableCell className="font-medium text-xs">
+                                    <div>{s.strategy}</div>
+                                    <div className="text-[10px] text-muted-foreground font-mono">
+                                      Dip {s.avg_dip_pct != null ? `${s.avg_dip_pct}%` : "—"} → Peak {s.avg_peak_pct != null ? `+${s.avg_peak_pct}%` : "—"}
+                                    </div>
+                                  </TableCell>
+                                  <TableCell className="text-right text-xs">{s.signals}</TableCell>
+                                  <TableCell className="text-right text-xs font-mono">
+                                    {s.stop_hits > 0 ? (
+                                      <span className={s.stop_recovery_rate >= 50 ? "text-emerald-500 font-semibold" : "text-amber-500"}>
+                                        {s.stop_recovery_rate}% ({s.recovered_after_stop}/{s.stop_hits})
+                                      </span>
+                                    ) : (
+                                      <span className="text-muted-foreground">—</span>
+                                    )}
+                                  </TableCell>
+                                  {(
+                                    [
+                                      [s.win_rate_5d, s.avg_return_5d],
+                                      [s.win_rate_10d, s.avg_return_10d],
+                                      [s.win_rate_15d, s.avg_return_15d],
+                                      [s.win_rate_30d, s.avg_return_30d],
+                                    ] as Array<[number | null, number | null]>
+                                  ).map(([wr, avg], idx) => (
+                                    <TableCell key={idx} className="text-right text-xs">
+                                      {wr == null || avg == null ? (
+                                        <span className="text-muted-foreground">—</span>
+                                      ) : (
+                                        <>
+                                          <span className={`font-semibold ${wr >= 55 ? "text-green-600" : wr < 45 ? "text-red-600" : ""}`}>
+                                            {wr}%
+                                          </span>
+                                          <span className={`ml-1.5 ${avg >= 0 ? "text-green-600" : "text-red-600"}`}>
+                                            ({avg >= 0 ? "+" : ""}{avg}%)
+                                          </span>
+                                        </>
+                                      )}
+                                    </TableCell>
+                                  ))}
+                                </TableRow>
+                              ))}
+                            </TableBody>
+                          </Table>
+                        </div>
+                      </CardContent>
+                    </Card>
+                  );
+                })()}
+
+                {/* By Stock: Optimal Hold Window & Swing Path */}
+                {bt_result.by_ticker && bt_result.by_ticker.length > 0 && (() => {
+                  const sortedTickers = sortRows(bt_result.by_ticker, btTickerSort, (t, key) => {
+                    switch (key) {
+                      case "ticker": return t.ticker;
+                      case "signals": return t.signals;
+                      case "best_horizon": return t.best_win_rate ?? 0;
+                      case "avg_10d": return t.avg_10d;
+                      case "avg_15d": return t.avg_15d;
+                      case "avg_30d": return t.avg_30d;
+                      case "avg_dip": return t.avg_dip_pct;
+                      case "avg_peak": return t.avg_peak_pct;
+                      case "sl_pct": return t.suggested_sl_pct;
+                      default: return null;
+                    }
+                  });
+                  return (
+                    <Card>
+                      <CardHeader className="pb-2">
+                        <div className="flex items-center justify-between flex-wrap gap-2">
+                          <CardTitle className="text-sm flex items-center gap-2 flex-wrap">
+                            <Target className="h-4 w-4 text-primary" />
+                            By Stock: Optimal Hold &amp; Swing Path ({bt_result.by_ticker.length} stocks)
+                            <span className="text-xs font-normal text-muted-foreground">
+                              Click any stock row to inspect all its trades below
+                            </span>
+                          </CardTitle>
+                          {btTickerSort && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              className="h-6 px-2 text-[11px] font-mono text-muted-foreground"
+                              onClick={() => setBtTickerSort(null)}
+                            >
+                              Clear Sort
+                            </Button>
+                          )}
+                        </div>
+                      </CardHeader>
+                      <CardContent className="p-0">
+                        <div className="max-h-[340px] overflow-auto [&_[data-slot=table-container]]:overflow-visible">
+                          <Table>
+                            <TableHeader className="sticky top-0 z-10 bg-card shadow-[inset_0_-1px_0_hsl(var(--border))]">
+                              <TableRow>
+                                <SortableHead label="Ticker" sortKey="ticker" sort={btTickerSort} onSort={(k, d) => setBtTickerSort((p) => toggleSort(p, k, d))} />
+                                <SortableHead label="Signals" sortKey="signals" sort={btTickerSort} onSort={(k, d) => setBtTickerSort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
+                                <SortableHead label="Best Hold" sortKey="best_horizon" sort={btTickerSort} onSort={(k, d) => setBtTickerSort((p) => toggleSort(p, k, d))} align="center" defaultDir="desc" />
+                                <SortableHead label="Avg Dip (Bar)" sortKey="avg_dip" sort={btTickerSort} onSort={(k, d) => setBtTickerSort((p) => toggleSort(p, k, d))} align="right" defaultDir="asc" />
+                                <SortableHead label="Avg Peak (Bar)" sortKey="avg_peak" sort={btTickerSort} onSort={(k, d) => setBtTickerSort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
+                                <SortableHead label="+10d" sortKey="avg_10d" sort={btTickerSort} onSort={(k, d) => setBtTickerSort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
+                                <SortableHead label="+15d" sortKey="avg_15d" sort={btTickerSort} onSort={(k, d) => setBtTickerSort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
+                                <SortableHead label="+30d" sortKey="avg_30d" sort={btTickerSort} onSort={(k, d) => setBtTickerSort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
+                                <SortableHead label="SL Buffer" sortKey="sl_pct" sort={btTickerSort} onSort={(k, d) => setBtTickerSort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
+                                <TableHead>Top Drivers</TableHead>
+                              </TableRow>
+                            </TableHeader>
+                            <TableBody>
+                              {sortedTickers.map((t) => {
+                                const isFiltered = bt_tickerSearch.trim().toUpperCase() === t.ticker.toUpperCase();
+                                return (
+                                  <TableRow
+                                    key={t.ticker}
+                                    className={`cursor-pointer hover:bg-muted/50 ${isFiltered ? "bg-primary/10" : ""}`}
+                                    onClick={() => {
+                                      if (isFiltered) {
+                                        setBtTickerSearch("");
+                                      } else {
+                                        setBtTickerSearch(t.ticker);
+                                        setShowAdvancedBtTables(true);
+                                      }
+                                    }}
+                                  >
+                                    <TableCell className="font-semibold text-xs">
+                                      <div>{t.ticker}</div>
+                                      {t.recovered_after_stop > 0 && (
+                                        <span className="text-[10px] font-mono text-amber-400">
+                                          {t.recovered_after_stop}/{t.stop_hits} stop→win
+                                        </span>
+                                      )}
+                                    </TableCell>
+                                    <TableCell className="text-right text-xs">{t.signals}</TableCell>
+                                    <TableCell className="text-center text-xs">
+                                      {t.best_horizon ? (
+                                        <Badge variant="outline" className="text-[10px] font-mono border-primary/40 text-primary">
+                                          {t.best_horizon} · {t.best_win_rate}%
+                                        </Badge>
+                                      ) : (
+                                        <span className="text-muted-foreground">—</span>
+                                      )}
+                                    </TableCell>
+                                    <TableCell className="text-right text-xs font-mono text-rose-500">
+                                      {t.avg_dip_pct != null ? `${t.avg_dip_pct}%` : "—"}
+                                      {t.avg_dip_bar != null ? ` (${t.avg_dip_bar}${barUnit})` : ""}
+                                    </TableCell>
+                                    <TableCell className="text-right text-xs font-mono text-emerald-500">
+                                      {t.avg_peak_pct != null ? `+${t.avg_peak_pct}%` : "—"}
+                                      {t.avg_peak_bar != null ? ` (${t.avg_peak_bar}${barUnit})` : ""}
+                                    </TableCell>
+                                    <TableCell className="text-right text-xs"><PnLCell value={t.avg_10d} /></TableCell>
+                                    <TableCell className="text-right text-xs"><PnLCell value={t.avg_15d} /></TableCell>
+                                    <TableCell className="text-right text-xs"><PnLCell value={t.avg_30d} /></TableCell>
+                                    <TableCell className="text-right text-xs font-mono text-amber-400">
+                                      {t.suggested_sl_pct != null ? `-${t.suggested_sl_pct}%` : "—"}
+                                    </TableCell>
+                                    <TableCell className="text-[11px] text-muted-foreground max-w-[200px] truncate" title={(t.top_reasons || []).join(", ")}>
+                                      {(t.top_reasons || []).slice(0, 2).join(" · ") || "—"}
+                                    </TableCell>
+                                  </TableRow>
+                                );
+                              })}
+                            </TableBody>
+                          </Table>
+                        </div>
                       </CardContent>
                     </Card>
                   );
@@ -2324,6 +2682,8 @@ function SimulationPageInner() {
                               <SortableHead label="T1" sortKey="target_1" sort={btRowsSort} onSort={(k, d) => setBtRowsSort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
                               <SortableHead label="T2" sortKey="target_2" sort={btRowsSort} onSort={(k, d) => setBtRowsSort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
                               <SortableHead label="Outcome" sortKey="outcome" sort={btRowsSort} onSort={(k, d) => setBtRowsSort((p) => toggleSort(p, k, d))} align="center" defaultDir="desc" />
+                              <SortableHead label="Dip → Peak" sortKey="dip_peak" sort={btRowsSort} onSort={(k, d) => setBtRowsSort((p) => toggleSort(p, k, d))} align="center" defaultDir="desc" />
+                              <TableHead>Why</TableHead>
                               <SortableHead label="+1d" sortKey="return_1d" sort={btRowsSort} onSort={(k, d) => setBtRowsSort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
                               <SortableHead label="+3d" sortKey="return_3d" sort={btRowsSort} onSort={(k, d) => setBtRowsSort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
                               <SortableHead label="+5d" sortKey="return_5d" sort={btRowsSort} onSort={(k, d) => setBtRowsSort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
@@ -2336,12 +2696,15 @@ function SimulationPageInner() {
                           <TableBody>
                             {visibleRows.length === 0 ? (
                               <TableRow>
-                                <TableCell colSpan={16} className="text-center py-6 text-xs text-muted-foreground">
+                                <TableCell colSpan={18} className="text-center py-6 text-xs text-muted-foreground">
                                   No signals match the selected filters.
                                 </TableCell>
                               </TableRow>
                             ) : visibleRows.map((r, i) => {
                               const outcome = r.trade_outcome;
+                              const recoveredAfterStop =
+                                outcome === "STOP_HIT" &&
+                                [r.return_10d, r.return_15d, r.return_30d].some((v) => v != null && v > 0);
                               const outcomeBadge =
                                 outcome === "T2_HIT"
                                   ? "bg-emerald-500/15 text-emerald-500 border-emerald-500/30"
@@ -2360,13 +2723,27 @@ function SimulationPageInner() {
                                   : outcome === "EXPIRED"
                                   ? "EXP"
                                   : null;
+                              const dipVal = r.trough_pct ?? r.max_adverse_pct;
+                              const peakVal = r.peak_pct ?? r.max_favorable_pct;
                               const outcomeTooltip = [
                                 r.bars_to_outcome != null ? `Resolved in ${r.bars_to_outcome}${barUnit}` : null,
-                                r.max_favorable_pct != null ? `MFE: +${r.max_favorable_pct}%` : null,
-                                r.max_adverse_pct != null ? `MAE: ${r.max_adverse_pct}%` : null,
+                                peakVal != null
+                                  ? `Peak: +${peakVal}%${r.peak_bar != null ? ` @${r.peak_bar}${barUnit}` : ""}`
+                                  : null,
+                                dipVal != null
+                                  ? `Dip: ${dipVal}%${r.trough_bar != null ? ` @${r.trough_bar}${barUnit}` : ""}`
+                                  : null,
+                                r.recovery_bar != null ? `Recovered @${r.recovery_bar}${barUnit}` : null,
                               ]
                                 .filter(Boolean)
                                 .join(" · ");
+                              const sigList = Array.isArray(r.triggered_signals) ? r.triggered_signals : [];
+                              const sortedSigs = [...sigList].sort(
+                                (a, b) => Math.abs(b.weight ?? 0) - Math.abs(a.weight ?? 0)
+                              );
+                              const whyTitle = sortedSigs
+                                .map((s) => `${s.type}${s.value ? `: ${s.value}` : ""}`)
+                                .join(" | ");
                               return (
                                 <TableRow key={`${r.trade_date}-${r.ticker}-${i}`}>
                                   <TableCell className="text-xs font-mono whitespace-nowrap">{r.trade_date}</TableCell>
@@ -2387,10 +2764,66 @@ function SimulationPageInner() {
                                   </TableCell>
                                   <TableCell className="text-center text-xs" title={outcomeTooltip || undefined}>
                                     {outcomeText ? (
-                                      <Badge variant="outline" className={`text-[10px] px-1.5 py-0 font-mono ${outcomeBadge}`}>
-                                        {outcomeText}
-                                        {r.bars_to_outcome != null ? ` ${r.bars_to_outcome}${barUnit}` : ""}
-                                      </Badge>
+                                      <div className="inline-flex flex-col items-center gap-0.5">
+                                        <Badge variant="outline" className={`text-[10px] px-1.5 py-0 font-mono ${outcomeBadge}`}>
+                                          {outcomeText}
+                                          {r.bars_to_outcome != null ? ` ${r.bars_to_outcome}${barUnit}` : ""}
+                                        </Badge>
+                                        {recoveredAfterStop && (
+                                          <Badge
+                                            variant="outline"
+                                            className="text-[9px] px-1 py-0 font-mono bg-emerald-500/15 text-emerald-500 border-emerald-500/30"
+                                          >
+                                            RECOVERED
+                                          </Badge>
+                                        )}
+                                      </div>
+                                    ) : (
+                                      <span className="text-muted-foreground">—</span>
+                                    )}
+                                  </TableCell>
+                                  <TableCell className="text-center text-[11px] font-mono whitespace-nowrap" title={outcomeTooltip || undefined}>
+                                    {dipVal != null || peakVal != null ? (
+                                      <div className="inline-flex flex-col items-center leading-tight">
+                                        <div>
+                                          <span className="text-rose-400">
+                                            {dipVal != null ? `${dipVal}%` : "—"}
+                                            {r.trough_bar != null ? `(${r.trough_bar}${barUnit})` : ""}
+                                          </span>
+                                          <span className="text-muted-foreground mx-1">→</span>
+                                          <span className="text-emerald-400">
+                                            {peakVal != null ? `+${peakVal}%` : "—"}
+                                            {r.peak_bar != null ? `(${r.peak_bar}${barUnit})` : ""}
+                                          </span>
+                                        </div>
+                                        {r.recovery_bar != null && (
+                                          <span className="text-[9px] text-amber-400">
+                                            Rec {r.recovery_bar}{barUnit}
+                                          </span>
+                                        )}
+                                      </div>
+                                    ) : (
+                                      <span className="text-muted-foreground">—</span>
+                                    )}
+                                  </TableCell>
+                                  <TableCell className="text-xs max-w-[160px]" title={whyTitle || undefined}>
+                                    {sortedSigs.length > 0 ? (
+                                      <div className="flex flex-wrap gap-1">
+                                        {sortedSigs.slice(0, 2).map((s, idx) => (
+                                          <Badge
+                                            key={idx}
+                                            variant="outline"
+                                            className="text-[9px] px-1 py-0 font-normal truncate max-w-[140px]"
+                                          >
+                                            {s.type}
+                                          </Badge>
+                                        ))}
+                                        {sortedSigs.length > 2 && (
+                                          <span className="text-[9px] text-muted-foreground font-mono">
+                                            +{sortedSigs.length - 2}
+                                          </span>
+                                        )}
+                                      </div>
                                     ) : (
                                       <span className="text-muted-foreground">—</span>
                                     )}

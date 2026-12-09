@@ -22,6 +22,9 @@ import {
   TrendingUp,
   TrendingDown,
   Target,
+  Globe,
+  ShieldAlert,
+  ExternalLink,
 } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/utils";
@@ -44,6 +47,25 @@ export interface SignalRankRow {
   count: number;
   win_rate: number;
   avg_return: number;
+}
+
+export interface StopRecoveryStats {
+  stopped_total: number;
+  recovered_any?: number;
+  recovered_10d: number;
+  recovered_10d_matured?: number;
+  recovered_10d_pct: number;
+  recovered_15d: number;
+  recovered_15d_matured?: number;
+  recovered_15d_pct: number;
+  recovered_30d: number;
+  recovered_30d_matured?: number;
+  recovered_30d_pct: number;
+  strong_recovered_30d: number;
+  avg_stopped_15d?: number | null;
+  avg_stopped_30d?: number | null;
+  avg_tight_sl_pct?: number | null;
+  recommended_sl_pct?: number | null;
 }
 
 export interface SimulationDecisionSummary {
@@ -71,6 +93,7 @@ export interface SimulationDecisionSummary {
     dates_tested: number;
     total_signals: number;
     available_runs: number;
+    stop_recovery?: StopRecoveryStats | null;
   };
   forward: {
     enabled: boolean;
@@ -99,7 +122,14 @@ interface RecommendedTrade {
   horizon: string;
   score: number;
   entry_price: number;
+  suggested_sl_pct?: number | null;
+  catalyst_note?: string | null;
   rationale: string;
+}
+
+interface WebCitation {
+  title: string;
+  url: string;
 }
 
 interface AdvisorAnalysis {
@@ -109,6 +139,8 @@ interface AdvisorAnalysis {
   best_horizon: string;
   best_signals: string[];
   avoid_signals: string[];
+  stop_loss_guidance?: string | null;
+  swing_behavior_analysis?: string | null;
   executive_summary: string;
   trade_selection_rules: string[];
   risk_warnings: string[];
@@ -123,6 +155,8 @@ interface AdvisorResponse {
   cost_usd: number;
   cost_inr: number;
   latency_ms: number;
+  web_grounding_used?: boolean;
+  web_citations?: WebCitation[];
   analysis: AdvisorAnalysis;
 }
 
@@ -156,6 +190,7 @@ export function SimulationAdvisorDeck({
 }: SimulationAdvisorDeckProps) {
   const [question, setQuestion] = useState("");
   const [depth, setDepth] = useState<"quick" | "deep">("quick");
+  const [webGrounding, setWebGrounding] = useState(false);
   const [running, setRunning] = useState(false);
   const [expanded, setExpanded] = useState(true);
   const [launchingTicker, setLaunchingTicker] = useState<string | null>(null);
@@ -171,10 +206,13 @@ export function SimulationAdvisorDeck({
         question: question.trim() || null,
         include_live_picks: true,
         depth,
+        web_grounding: webGrounding,
       })) as AdvisorResponse;
       setAdvisor(res);
       if (res.mode === "ai") {
-        toast.success(`AI Trade Desk brief ready (${res.model} · ₹${res.cost_inr.toFixed(2)})`);
+        toast.success(
+          `AI Trade Desk brief ready (${res.model}${res.web_grounding_used ? " + Web" : ""} · ₹${res.cost_inr.toFixed(2)})`
+        );
       } else {
         toast.info(res.fallback_reason || "Showing ₹0 Quant Decision Matrix");
       }
@@ -274,6 +312,19 @@ export function SimulationAdvisorDeck({
                 Deep (~₹0.40)
               </button>
             </div>
+            <button
+              type="button"
+              onClick={() => setWebGrounding((v) => !v)}
+              title="Enable live Google Search Grounding for NSE news, earnings & macro catalysts"
+              className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                webGrounding
+                  ? "border-sky-500/60 bg-sky-500/15 text-sky-400"
+                  : "border-border bg-background hover:bg-muted text-muted-foreground"
+              }`}
+            >
+              <Globe className="h-3.5 w-3.5" />
+              Web Catalysts {webGrounding ? "ON" : "OFF"}
+            </button>
             <Button
               type="button"
               size="sm"
@@ -308,7 +359,7 @@ export function SimulationAdvisorDeck({
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !running) void handleRunAI();
               }}
-              placeholder="Ask the AI desk anything (e.g., 'Should I focus on 15d STRONG BUY swings or 3d breakouts right now?')"
+              placeholder="Ask the AI desk anything (e.g., 'Why did stops hit early before +15d/+30d rallies? Which SL buffer & hold works best?')"
               className="h-9 text-xs bg-background/80"
               disabled={running}
             />
@@ -401,16 +452,59 @@ export function SimulationAdvisorDeck({
                   <p className="text-xs text-muted-foreground leading-relaxed">
                     {advisor.analysis.executive_summary}
                   </p>
+                  {(advisor.analysis.stop_loss_guidance || advisor.analysis.swing_behavior_analysis) && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 rounded-md border border-amber-500/25 bg-amber-500/[0.06] p-2.5 text-xs">
+                      {advisor.analysis.stop_loss_guidance && (
+                        <div className="space-y-0.5">
+                          <p className="text-[10px] font-semibold uppercase tracking-wider text-amber-400 flex items-center gap-1">
+                            <ShieldAlert className="h-3 w-3" /> Stop-Loss Calibration
+                          </p>
+                          <p className="text-muted-foreground leading-snug">{advisor.analysis.stop_loss_guidance}</p>
+                        </div>
+                      )}
+                      {advisor.analysis.swing_behavior_analysis && (
+                        <div className="space-y-0.5">
+                          <p className="text-[10px] font-semibold uppercase tracking-wider text-sky-400 flex items-center gap-1">
+                            <TrendingUp className="h-3 w-3" /> Swing Dip → Peak Behavior
+                          </p>
+                          <p className="text-muted-foreground leading-snug">{advisor.analysis.swing_behavior_analysis}</p>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </>
               ) : (
-                <div className="flex items-center justify-between">
-                  <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                    Live Quant Decision Rules (₹0 AI)
-                  </p>
-                  <span className="text-[11px] text-muted-foreground">
-                    Click &ldquo;Run AI Trade Brief&rdquo; for Gemini synthesis &amp; ranked stock setups
-                  </span>
-                </div>
+                <>
+                  <div className="flex items-center justify-between">
+                    <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                      Live Quant Decision Rules (₹0 AI)
+                    </p>
+                    <span className="text-[11px] text-muted-foreground">
+                      Click &ldquo;Run AI Trade Brief&rdquo; for Gemini synthesis &amp; ranked stock setups
+                    </span>
+                  </div>
+                  {summary?.backtest?.stop_recovery && summary.backtest.stop_recovery.stopped_total > 0 && (
+                    <div className="rounded-md border border-amber-500/25 bg-amber-500/[0.05] px-2.5 py-2 text-xs text-muted-foreground flex flex-wrap items-center justify-between gap-2">
+                      <span>
+                        <strong className="text-amber-400">False-Stop Alert:</strong>{" "}
+                        {summary.backtest.stop_recovery.stopped_total} trades hit initial SL (~{summary.backtest.stop_recovery.avg_tight_sl_pct ?? "—"}%), yet{" "}
+                        <strong className="text-emerald-400">
+                          {Math.max(
+                            summary.backtest.stop_recovery.recovered_30d_pct,
+                            summary.backtest.stop_recovery.recovered_15d_pct,
+                            summary.backtest.stop_recovery.recovered_10d_pct
+                          )}%
+                        </strong>{" "}
+                        rallied into profit later.
+                      </span>
+                      {summary.backtest.stop_recovery.recommended_sl_pct != null && (
+                        <Badge variant="outline" className="text-[10px] font-mono border-amber-500/40 text-amber-400">
+                          Suggested SL Buffer: {summary.backtest.stop_recovery.recommended_sl_pct}%
+                        </Badge>
+                      )}
+                    </div>
+                  )}
+                </>
               )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
@@ -449,6 +543,27 @@ export function SimulationAdvisorDeck({
                   </ul>
                 </div>
               </div>
+
+              {advisor?.web_citations && advisor.web_citations.length > 0 && (
+                <div className="pt-1.5 border-t border-border/50 flex flex-wrap items-center gap-1.5">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-sky-400 flex items-center gap-1">
+                    <Globe className="h-3 w-3" /> Web Sources:
+                  </span>
+                  {advisor.web_citations.map((cit, idx) => (
+                    <a
+                      key={`${cit.url}-${idx}`}
+                      href={cit.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 text-[10px] text-sky-300 hover:bg-sky-500/20 max-w-[200px] truncate"
+                      title={cit.title}
+                    >
+                      <span className="truncate">{cit.title}</span>
+                      <ExternalLink className="h-2.5 w-2.5 shrink-0" />
+                    </a>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
 
@@ -492,12 +607,24 @@ export function SimulationAdvisorDeck({
                           </span>
                         </div>
                         <p className="text-xs text-muted-foreground leading-snug">{tr.rationale}</p>
+                        {tr.catalyst_note && (
+                          <p className="text-[11px] text-sky-400/90 leading-snug truncate" title={tr.catalyst_note}>
+                            Catalyst: {tr.catalyst_note}
+                          </p>
+                        )}
                       </div>
 
                       <div className="flex items-center justify-between gap-1.5 pt-1 border-t border-border/50">
-                        <Badge variant="outline" className="text-[10px] font-mono">
-                          Hold {tr.horizon}
-                        </Badge>
+                        <div className="flex items-center gap-1">
+                          <Badge variant="outline" className="text-[10px] font-mono">
+                            Hold {tr.horizon}
+                          </Badge>
+                          {tr.suggested_sl_pct != null && (
+                            <Badge variant="outline" className="text-[10px] font-mono border-amber-500/40 text-amber-400">
+                              SL -{tr.suggested_sl_pct}%
+                            </Badge>
+                          )}
+                        </div>
                         <div className="flex items-center gap-1">
                           <Button
                             type="button"
