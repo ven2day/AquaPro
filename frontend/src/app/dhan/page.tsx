@@ -22,6 +22,7 @@ import {
   stopCasFeed,
   syncDhanPositions,
 } from "@/lib/api";
+import { useVisibleInterval } from "@/hooks/useVisibleInterval";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/utils";
 import { Zap, KeyRound, TrendingUp, Building2, Newspaper, Radio } from "lucide-react";
@@ -90,15 +91,11 @@ export default function DhanHubPage() {
     void refreshStatus();
   }, []);
 
-  useEffect(() => {
-    if (!casState?.running) return;
-    const id = setInterval(() => {
-      void getCasStatus()
-        .then((res) => setCasState(res as CasStatus))
-        .catch(() => {});
-    }, 2000);
-    return () => clearInterval(id);
-  }, [casState?.running]);
+  useVisibleInterval(() => {
+    void getCasStatus()
+      .then((res) => setCasState(res as CasStatus))
+      .catch(() => {});
+  }, casState?.running ? 2000 : null);
 
   async function handleSaveToken() {
     try {

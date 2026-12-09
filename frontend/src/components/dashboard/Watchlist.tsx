@@ -10,12 +10,14 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Plus, X, TrendingUp, TrendingDown } from "lucide-react";
 import { toast } from "sonner";
 import Link from "next/link";
+import { useVisibleInterval } from "@/hooks/useVisibleInterval";
 
 export function Watchlist() {
   const [items, setItems] = useState<WatchlistItem[]>([]);
   const [newTicker, setNewTicker] = useState("");
   const [loading, setLoading] = useState(true);
   const [isMarketOpen, setIsMarketOpen] = useState(false);
+  const [pollMs, setPollMs] = useState<number | null>(null);
   const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
   const marketOpenRef = useRef(false);
 
@@ -40,15 +42,6 @@ export function Watchlist() {
   useEffect(() => {
     fetchItems({ live: false });
     let cancelled = false;
-    let timerId: ReturnType<typeof setInterval> | null = null;
-
-    const schedulePoll = (openNow: boolean) => {
-      if (timerId) clearInterval(timerId);
-      const intervalMs = openNow ? 15_000 : 60_000;
-      timerId = setInterval(() => {
-        fetchItems({ live: marketOpenRef.current, quiet: true });
-      }, intervalMs);
-    };
 
     getMarketStatus()
       .then((ms) => {
@@ -56,17 +49,20 @@ export function Watchlist() {
         const openNow = Boolean((ms as { is_open?: boolean })?.is_open);
         marketOpenRef.current = openNow;
         setIsMarketOpen(openNow);
-        schedulePoll(openNow);
+        setPollMs(openNow ? 15_000 : 60_000);
       })
       .catch(() => {
-        if (!cancelled) schedulePoll(false);
+        if (!cancelled) setPollMs(60_000);
       });
 
     return () => {
       cancelled = true;
-      if (timerId) clearInterval(timerId);
     };
   }, []);
+
+  useVisibleInterval(() => {
+    fetchItems({ live: marketOpenRef.current, quiet: true });
+  }, pollMs);
 
   const handleAdd = async () => {
     if (!newTicker.trim()) return;

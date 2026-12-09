@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { ThemeToggle } from "@/components/theme/ThemeToggle";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { logout, getAIOpsSummary } from "@/lib/api";
+import { useVisibleInterval } from "@/hooks/useVisibleInterval";
 import { toast } from "sonner";
 import {
   Home,
@@ -129,27 +130,32 @@ export function Sidebar() {
   const [aiBudget, setAiBudget] = useState<BudgetPill | null>(cachedAiBudget);
   const navRef = useRef<HTMLDivElement>(null);
 
+  const mountedRef = useRef(true);
   useEffect(() => {
-    let cancelled = false;
-    const loadBudget = () => {
-      getAIOpsSummary(5)
-        .then((res) => {
-          if (cancelled) return;
-          const b = (res as { budget?: BudgetPill })?.budget;
-          if (b) {
-            cachedAiBudget = b;
-            setAiBudget(b);
-          }
-        })
-        .catch(() => {});
-    };
-    loadBudget();
-    const id = setInterval(loadBudget, 30_000);
+    mountedRef.current = true;
     return () => {
-      cancelled = true;
-      clearInterval(id);
+      mountedRef.current = false;
     };
-  }, [pathname]);
+  }, []);
+
+  const loadBudget = useCallback(() => {
+    getAIOpsSummary(5)
+      .then((res) => {
+        if (!mountedRef.current) return;
+        const b = (res as { budget?: BudgetPill })?.budget;
+        if (b) {
+          cachedAiBudget = b;
+          setAiBudget(b);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    loadBudget();
+  }, [pathname, loadBudget]);
+
+  useVisibleInterval(loadBudget, 30_000);
 
   useEffect(() => {
     const onMouseDown = (e: MouseEvent) => {

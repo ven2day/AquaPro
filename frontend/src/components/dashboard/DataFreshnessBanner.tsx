@@ -6,6 +6,7 @@ import { UniversePicker } from "@/components/UniversePicker";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { errorMessage } from "@/lib/utils";
+import { useVisibleInterval } from "@/hooks/useVisibleInterval";
 import { toast } from "sonner";
 import {
   AlertTriangle,
@@ -101,13 +102,9 @@ export function DataFreshnessBanner({
 
   // Live poll backend freshness status (15s during market hours, 30s closed)
   const isMarketOpen = Boolean(report?.market_open);
-  useEffect(() => {
-    const ms = isMarketOpen ? 15000 : 30000;
-    const timer = setInterval(() => {
-      void loadStatus(universe);
-    }, ms);
-    return () => clearInterval(timer);
-  }, [isMarketOpen, loadStatus, universe]);
+  useVisibleInterval(() => {
+    void loadStatus(universe);
+  }, isMarketOpen ? 15000 : 30000);
 
   const handlePullAll = async () => {
     setPulling(true);

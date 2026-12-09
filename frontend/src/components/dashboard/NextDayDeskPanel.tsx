@@ -20,6 +20,7 @@ import {
 } from "@/lib/api";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/utils";
+import { useVisibleInterval } from "@/hooks/useVisibleInterval";
 import {
   Clock,
   Play,
@@ -155,13 +156,9 @@ export function NextDayDeskPanel() {
   }, [loadAll]);
 
   const marketOpenFlag = Boolean(status?.market_open);
-  useEffect(() => {
-    const ms = marketOpenFlag ? 20000 : 60000;
-    const timer = setInterval(() => {
-      void loadAll();
-    }, ms);
-    return () => clearInterval(timer);
-  }, [loadAll, marketOpenFlag]);
+  useVisibleInterval(() => {
+    void loadAll();
+  }, marketOpenFlag ? 20000 : 60000);
 
   const handleScanNow = async () => {
     setScanning(true);

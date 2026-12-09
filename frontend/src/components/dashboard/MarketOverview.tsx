@@ -5,6 +5,7 @@ import { getMarketStatus } from "@/lib/api";
 import type { MarketStatus } from "@/lib/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { useVisibleInterval } from "@/hooks/useVisibleInterval";
 import { TrendingUp, TrendingDown, RefreshCw, Clock } from "lucide-react";
 
 export function MarketOverview() {
@@ -31,13 +32,9 @@ export function MarketOverview() {
 
   // Live poll index quotes automatically (15s while market open, 60s closed)
   const isLiveSession = data?.session === "open" || data?.session === "pre_market" || data?.session === "closing_hour";
-  useEffect(() => {
-    const ms = isLiveSession ? 15000 : 60000;
-    const timer = setInterval(() => {
-      void loadStatus(isLiveSession);
-    }, ms);
-    return () => clearInterval(timer);
-  }, [isLiveSession, loadStatus]);
+  useVisibleInterval(() => {
+    void loadStatus(isLiveSession);
+  }, isLiveSession ? 15000 : 60000);
 
   if (failed) {
     return (

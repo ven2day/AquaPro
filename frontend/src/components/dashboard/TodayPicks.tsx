@@ -11,6 +11,7 @@ import Link from "next/link";
 import { toast } from "sonner";
 import { statusColors, splitStatusColor } from "@/lib/status-colors";
 import { errorMessage } from "@/lib/utils";
+import { useVisibleInterval } from "@/hooks/useVisibleInterval";
 import type { WatchlistItem } from "@/lib/types";
 import {
   useRecommendationWorkflowStore,
@@ -124,11 +125,11 @@ export function TodayPicks({ universe: defaultUniverse = "nifty100" }: { univers
 
   useEffect(() => {
     fetchData();
-    const id = setInterval(() => {
-      fetchData({ silent: true });
-    }, 60_000);
-    return () => clearInterval(id);
   }, [fetchData]);
+
+  useVisibleInterval(() => {
+    fetchData({ silent: true });
+  }, 60_000);
 
   const topPicks = data
     ? [...(data.strong_buys || []), ...(data.buys || [])].slice(0, 5)

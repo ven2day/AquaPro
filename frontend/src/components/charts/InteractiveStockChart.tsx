@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { useTheme } from "next-themes";
 import { getChartData } from "@/lib/api";
+import { useVisibleInterval } from "@/hooks/useVisibleInterval";
 import { IndicatorPicker } from "./IndicatorPicker";
 import { IndicatorSettings } from "./IndicatorSettings";
 import { INDICATOR_BY_ID, mergeParams, type ParamValues } from "@/lib/indicator-registry";
@@ -192,18 +193,18 @@ export function InteractiveStockChart({
     }
   }, [activeIds, indicatorParams]);
 
-  // Fetch OHLCV bars whenever symbol, interval, or period changes, plus live background polling.
-  useEffect(() => {
-    const cleanSymbol = symbol.trim();
-    if (!cleanSymbol) return;
-    let cancelled = false;
-    const effectivePeriod = defaultPeriodForInterval(tf, dailyPeriod);
+  const reqSeqRef = useRef(0);
+  const cleanSymbol = symbol.trim();
+  const effectivePeriod = defaultPeriodForInterval(tf, dailyPeriod);
 
-    const loadBars = async (silent: boolean, forceRefresh: boolean) => {
+  const loadBars = useCallback(
+    async (silent: boolean, forceRefresh: boolean) => {
+      if (!cleanSymbol) return;
+      const reqId = ++reqSeqRef.current;
       if (!silent) setStatus("loading");
       try {
         const resp = (await getChartData(cleanSymbol, effectivePeriod, tf, forceRefresh)) as ChartApiResponse;
-        if (cancelled) return;
+        if (reqId !== reqSeqRef.current) return;
         setChartMeta({
           source: resp?.source,
           latestBar: resp?.latest_bar,
@@ -221,25 +222,25 @@ export function InteractiveStockChart({
         setCandles(parsed);
         setStatus("ready");
       } catch {
-        if (!cancelled && !silent) {
+        if (reqId === reqSeqRef.current && !silent) {
           setCandles([]);
           setStatus("error");
         }
       }
-    };
+    },
+    [cleanSymbol, effectivePeriod, tf],
+  );
 
+  // Fetch OHLCV bars whenever symbol, interval, or period changes, plus live background polling.
+  useEffect(() => {
+    if (!cleanSymbol) return;
     void loadBars(false, fetchNonce > 0);
+  }, [cleanSymbol, loadBars, fetchNonce]);
 
-    const pollMs = tf === "1m" || tf === "5m" || tf === "15m" ? 15_000 : 60_000;
-    const intervalId = setInterval(() => {
-      void loadBars(true, true);
-    }, pollMs);
-
-    return () => {
-      cancelled = true;
-      clearInterval(intervalId);
-    };
-  }, [symbol, tf, dailyPeriod, fetchNonce]);
+  const pollMs = tf === "1m" || tf === "5m" || tf === "15m" ? 15_000 : 60_000;
+  useVisibleInterval(() => {
+    void loadBars(true, true);
+  }, cleanSymbol ? pollMs : null);
 
   // Build Lightweight Charts v5 instance with overlays + separate sub-panes.
   useEffect(() => {
