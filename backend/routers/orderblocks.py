@@ -294,14 +294,65 @@ def _analyze_ob_symbol(
         flow_source = "ohlcv"
 
     # Estimate R:R targets around aligned OB / ATR
+    active_ob = aligned_ob or primary_ob
     sl_price = (
-        aligned_ob.get("ob_sl")
-        if aligned_ob and aligned_ob.get("ob_sl")
+        active_ob.get("ob_sl")
+        if active_ob and active_ob.get("ob_sl")
         else round(ltp - 1.5 * atr14 if aligned_side == "BULL" else ltp + 1.5 * atr14, 2)
     )
     risk = max(abs(ltp - float(sl_price)), atr14 * 0.5)
     t1_price = round(ltp + 1.8 * risk if aligned_side == "BULL" else ltp - 1.8 * risk, 2)
-    t2_price = round(ltp + 3.0 * risk if aligned_side == "BULL" else ltp - 3.0 * risk, 2)
+    t2_price = round(ltp + 2.8 * risk if aligned_side == "BULL" else ltp - 2.8 * risk, 2)
+    risk_pct = round((risk / ltp) * 100.0, 2) if ltp > 0 else 0.0
+    rr_ratio = round(abs(t2_price - ltp) / risk, 1) if risk > 0 else 2.8
+    abs_chg = round(ltp - prev_close, 2)
+
+    # Compact 28-bar OHLC bars for Hero Trade Ticket candlestick chart
+    tail_n = min(28, n_len)
+    tail_start = n_len - tail_n
+    spark_bars: list[dict[str, Any]] = []
+    idx_list = list(hist.index)
+    ob_date = str(active_ob.get("date_str") or "") if active_ob else ""
+    ob_bar_idx = max(2, tail_n - 8)
+    for j in range(tail_start, n_len):
+        ts_label = str(idx_list[j])[:16]
+        if ob_date and ob_date in ts_label:
+            ob_bar_idx = j - tail_start
+        spark_bars.append(
+            {
+                "t": ts_label,
+                "o": round(float(opens[j]), 2),
+                "h": round(float(highs[j]), 2),
+                "l": round(float(lows[j]), 2),
+                "c": round(float(closes[j]), 2),
+            }
+        )
+
+    # 16-point normalized cumulative % path for Left-Stage Plume Canvas (0.0 -> chg_pct)
+    plume_n = 16
+    p_len = min(24, n_len)
+    p_slice = closes[n_len - p_len :]
+    base_p = float(p_slice[0]) if len(p_slice) > 0 and p_slice[0] > 0 else ltp
+    raw_path = [((float(p) - base_p) / base_p) * 100.0 for p in p_slice]
+    if len(raw_path) >= 2:
+        # Re-anchor end smoothly to current chg_pct while preserving relative trajectory shape
+        raw_end = raw_path[-1]
+        samples: list[float] = []
+        for k in range(plume_n):
+            u = k / (plume_n - 1)
+            pos = u * (len(raw_path) - 1)
+            i0 = int(math.floor(pos))
+            i1 = min(len(raw_path) - 1, i0 + 1)
+            frac = pos - i0
+            interp = raw_path[i0] + (raw_path[i1] - raw_path[i0]) * frac
+            # Blend anchored path so start = 0 and end = chg_pct
+            val = (interp - raw_end * u) * 0.45 + chg_pct * (u ** 1.15)
+            samples.append(round(val, 3))
+        samples[0] = 0.0
+        samples[-1] = round(chg_pct, 2)
+        plume_series = samples
+    else:
+        plume_series = [round(chg_pct * (k / (plume_n - 1)), 2) for k in range(plume_n)]
 
     return {
         "ticker": clean,
@@ -310,6 +361,7 @@ def _analyze_ob_symbol(
         "sector": sector,
         "price": round(ltp, 2),
         "prev_close": round(prev_close, 2),
+        "abs_chg": abs_chg,
         "chg_pct": round(chg_pct, 2),
         "atr14": round(atr14, 2),
         "aligned_side": aligned_side,
@@ -318,17 +370,22 @@ def _analyze_ob_symbol(
         "doi": td.get("doi"),
         "rel_volume": td.get("rv"),
         "flow_confluence": flow,
-        "order_block": aligned_ob or primary_ob,
+        "order_block": active_ob,
         "best_bull_ob": best_bull,
         "best_bear_ob": best_bear,
         "ob_zones": ob_info.get("zones") or [],
         "ladder": ladder,
+        "spark_bars": spark_bars,
+        "ob_bar_idx": ob_bar_idx,
+        "plume_series": plume_series,
         "trade_plan": {
             "side": aligned_side,
             "entry": round(ltp, 2),
             "ob_sl": sl_price,
             "target_1": t1_price,
             "target_2": t2_price,
+            "risk_pct": risk_pct,
+            "rr_ratio": rr_ratio,
         },
         "setup_score": 0.0,  # populated right after P90 strength normalization
         "is_hero": False,
@@ -502,6 +559,7 @@ def get_orderblock_terminal(
         bears_out = bears_sorted[:top_n]
 
     hero_tickers = {h["ticker"] for h in hero_bulls + hero_bears}
+    selected_tickers = {it["ticker"] for it in bulls_out + bears_out}
     pulse_dots = [
         {
             "ticker": it["ticker"],
@@ -511,7 +569,9 @@ def get_orderblock_terminal(
             "setup_score": it["setup_score"],
             "agree": int((it.get("flow_confluence") or {}).get("agree") or 0),
             "is_hero": it["ticker"] in hero_tickers,
+            "is_selected": it["ticker"] in selected_tickers,
             "in_ob_zone": bool((it.get("order_block") or {}).get("status") == "IN_ZONE"),
+            "plume_series": it.get("plume_series") or [],
         }
         for it in sorted(raw_items, key=lambda x: float(x.get("chg_pct") or 0.0))
     ]

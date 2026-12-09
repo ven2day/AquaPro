@@ -506,6 +506,13 @@ def test_orderblocks_terminal_and_tredye_config_endpoints(isolated_env, monkeypa
             assert rel["flow_source"] == "tredye+ohlcv"
             assert len(rel["ladder"]["bins"]) == 18
             assert rel["setup_score"] > 0
+            assert len(rel["spark_bars"]) == 28
+            assert len(rel["plume_series"]) == 16
+            assert rel["plume_series"][0] == 0.0
+            assert rel["abs_chg"] is not None
+            assert rel["trade_plan"]["rr_ratio"] == pytest.approx(2.8, abs=0.2)
+            assert rel["trade_plan"]["risk_pct"] > 0
+            assert len(body["pulse"]["dots"][0]["plume_series"]) == 16
 
             # 2. Tredye config saves & masks credentials cleanly
             cfg_resp = client.post(
