@@ -26,7 +26,7 @@ from backend.db import (
     get_setting,
     set_setting,
 )
-from backend.market_cache import get_history
+from backend.market_cache import get_history, prefetch_histories
 from tradingagents.utils.market_calendar import is_market_open
 from tradingagents.utils.ticker import normalize_ticker
 
@@ -341,10 +341,14 @@ def process_queued_paper_orders(force_fill: bool = False) -> dict[str, Any]:
     filled: list[dict[str, Any]] = []
     pending = 0
 
+    real_mc = getattr(get_history, "__module__", "") == "backend.market_cache"
+    if real_mc and queued:
+        symbols = list(dict.fromkeys(normalize_ticker(order["ticker"]) for order in queued))
+        prefetch_histories(symbols, period="1y", interval="1d", max_workers=8, force_refresh=True)
+
     for order in queued:
         symbol = normalize_ticker(order["ticker"])
-        real_mc = getattr(get_history, "__module__", "") == "backend.market_cache"
-        hist = get_history(symbol, period="1y", force_refresh=True) if real_mc else get_history(symbol, period="5d")
+        hist = get_history(symbol, period="1y") if real_mc else get_history(symbol, period="5d")
         if hist.empty:
             pending += 1
             continue
