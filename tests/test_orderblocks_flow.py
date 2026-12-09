@@ -377,3 +377,151 @@ def test_chart_endpoint_returns_order_blocks(isolated_env, monkeypatch):
             assert isinstance(body["order_blocks"], list)
             assert len(body["order_blocks"]) >= 1
             assert body["primary_order_block"]["bot"] < body["primary_order_block"]["top"]
+
+
+def test_volume_profile_ladder_and_setup_score():
+    from backend.orderblocks import compute_setup_score, compute_volume_profile_ladder, locate_actionable_order_block
+
+    o, h, l, c, v = _make_bullish_ob_series(pullback_into_zone=True)
+    ob_info = locate_actionable_order_block(o, h, l, c, v, direction=1, is_intraday=True)
+    primary = ob_info["primary"]
+    assert primary is not None
+
+    ladder = compute_volume_profile_ladder(
+        o,
+        h,
+        l,
+        c,
+        v,
+        lookback_bars=28,
+        num_bins=16,
+        value_area_pct=0.70,
+        ob=primary,
+        ltp=float(c[-1]),
+        vwap=104.0,
+    )
+    bins = ladder["bins"]
+    assert len(bins) == 16
+    # Highest-to-lowest price ordering
+    assert bins[0]["price_mid"] > bins[-1]["price_mid"]
+    assert sum(1 for b in bins if b["is_poc"]) == 1
+    assert any(b["in_value_area"] for b in bins)
+    assert any(b["in_ob_zone"] for b in bins)
+    assert any(b["has_ltp"] for b in bins)
+    assert ladder["val"] <= ladder["poc"] <= ladder["vah"]
+
+    sc_in = compute_setup_score(80.0, 4.0, {"status": "IN_ZONE", "dist_pct": 0.0, "quality": 90, "invalidated": False})
+    sc_far = compute_setup_score(40.0, 1.0, {"status": "UNTESTED", "dist_pct": 3.0, "quality": 60, "invalidated": False})
+    assert 75.0 <= sc_in <= 100.0
+    assert sc_in > sc_far
+
+
+def test_orderblocks_terminal_and_tredye_config_endpoints(isolated_env, monkeypatch):
+    import os
+    from tests._support import configure_local_auth_environment, csrf_headers, fresh_test_client, login
+
+    pre_keys = {k: os.environ.get(k) for k in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY")}
+    import backend.app  # noqa: F401 - ensure load_dotenv runs before local auth override
+
+    for k, v in pre_keys.items():
+        if v is None:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = v
+    configure_local_auth_environment()
+    monkeypatch.setenv("TRADINGAGENTS_AUTH_MODE", "local")
+
+    df_bull, _ = _make_daily_shakeout_df()
+    # Bearish reversed frame
+    df_bear = df_bull.copy()
+    df_bear["Close"] = 250.0 - (df_bear["Close"] - 80.0)
+    df_bear["Open"] = 250.0 - (df_bear["Open"] - 80.0)
+    hi_b = 250.0 - (df_bull["Low"] - 80.0)
+    lo_b = 250.0 - (df_bull["High"] - 80.0)
+    df_bear["High"] = hi_b
+    df_bear["Low"] = lo_b
+
+    frames = {
+        "RELIANCE.NS": df_bull,
+        "TCS.NS": df_bull,
+        "HDFCBANK.NS": df_bull,
+        "ICICIBANK.NS": df_bull,
+        "INFY.NS": df_bear,
+        "SBIN.NS": df_bear,
+    }
+
+    def fake_get_history(symbol, period="1y", interval="1d", force_refresh=False):
+        return frames.get(symbol, pd.DataFrame())
+
+    fake_tredye = {
+        "RELIANCE": {
+            "symbol": "RELIANCE",
+            "ltp": float(df_bull["Close"].iloc[-1]),
+            "chg_pct": 3.8,
+            "vwap": float(df_bull["Close"].iloc[-1]) * 0.985,
+            "poc": float(df_bull["Close"].iloc[-1]) * 0.98,
+            "buy_pct": 68.0,
+            "cvd": 550_000.0,
+            "volume": 2_000_000.0,
+            "book_imbalance_pct": 24.0,
+            "buildup": "LONG BUILD-UP",
+            "sector": "Energy",
+        },
+        "INFY": {
+            "symbol": "INFY",
+            "ltp": float(df_bear["Close"].iloc[-1]),
+            "chg_pct": -3.2,
+            "vwap": float(df_bear["Close"].iloc[-1]) * 1.015,
+            "poc": float(df_bear["Close"].iloc[-1]) * 1.02,
+            "buy_pct": 34.0,
+            "cvd": -420_000.0,
+            "volume": 1_800_000.0,
+            "book_imbalance_pct": -21.0,
+            "buildup": "SHORT BUILD-UP",
+            "sector": "IT",
+        },
+    }
+
+    with (
+        patch("backend.routers.orderblocks.resolve_universe_tickers", return_value=["RELIANCE", "TCS", "HDFCBANK", "ICICIBANK", "INFY", "SBIN"]),
+        patch("backend.routers.orderblocks.get_history", side_effect=fake_get_history),
+        patch("backend.routers.orderblocks.fetch_orderflow_map", return_value=fake_tredye),
+        patch("backend.routers.orderblocks.get_dhan_status", return_value={"configured": False}),
+    ):
+        with fresh_test_client() as client:
+            login(client)
+            headers = csrf_headers(client)
+
+            # 1. Terminal endpoint with Tredye fusion + SETUP_SCORE
+            resp = client.get("/api/orderblocks/terminal?universe=nifty50&interval=1d&sort=SETUP_SCORE", headers=headers)
+            assert resp.status_code == 200
+            body = resp.json()
+            assert body["total_scanned"] == 6
+            assert body["feeds"]["tredye"]["matched_symbols"] == 2
+            assert body["pulse"]["total"] == 6
+            assert len(body["hero_bulls"]) >= 1
+            rel = next((x for x in body["bulls"] if x["ticker"] == "RELIANCE"), None)
+            assert rel is not None
+            assert rel["buildup"] == "LONG BUILD-UP"
+            assert rel["flow_source"] == "tredye+ohlcv"
+            assert len(rel["ladder"]["bins"]) == 18
+            assert rel["setup_score"] > 0
+
+            # 2. Tredye config saves & masks credentials cleanly
+            cfg_resp = client.post(
+                "/api/orderblocks/tredye-config",
+                json={"email": "trader@example.com", "password": "super-secret-password", "cookie": "sid=secret123", "enabled": True},
+                headers=headers,
+            )
+            assert cfg_resp.status_code == 200
+            st = cfg_resp.json()["tredye"]
+            assert st["configured"] is True
+            assert st["has_cookie"] is True
+            assert st["has_password"] is True
+            assert "super-secret-password" not in str(cfg_resp.text)
+            assert "secret123" not in str(cfg_resp.text)
+
+            del_resp = client.delete("/api/orderblocks/tredye-config", headers=headers)
+            assert del_resp.status_code == 200
+            assert del_resp.json()["tredye"]["configured"] is False
+

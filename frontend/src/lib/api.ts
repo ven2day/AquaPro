@@ -782,3 +782,48 @@ export const processStagedPaperOrders = (forceFill = false) =>
   fetchAPI(`/api/auto-scanner/orders/process?force_fill=${forceFill}`, { method: "POST" });
 export const cancelStagedPaperOrder = (orderId: number) =>
   fetchAPI(`/api/auto-scanner/orders/${orderId}`, { method: "DELETE" });
+
+// Order Blocks & Flow Confluence Terminal (Dhan + Optional Tredye)
+export interface OrderBlockTerminalParams {
+  universe?: string;
+  interval?: "15m" | "1h" | "4h" | "1d";
+  sort?: "SETUP_SCORE" | "MAX_GAINS" | "FLOW_SCORE";
+  side?: "ALL" | "BULL" | "BEAR";
+  sector?: string;
+  min_agree?: number;
+  min_quality?: number;
+  top_n?: number;
+  force_refresh?: boolean;
+  use_tredye?: boolean;
+}
+
+export const getOrderBlockTerminal = (params: OrderBlockTerminalParams = {}) => {
+  const qs = new URLSearchParams();
+  if (params.universe) qs.set("universe", params.universe);
+  if (params.interval) qs.set("interval", params.interval);
+  if (params.sort) qs.set("sort", params.sort);
+  if (params.side) qs.set("side", params.side);
+  if (params.sector && params.sector !== "ALL") qs.set("sector", params.sector);
+  if (params.min_agree != null && params.min_agree > 0) qs.set("min_agree", String(params.min_agree));
+  if (params.min_quality != null && params.min_quality > 0) qs.set("min_quality", String(params.min_quality));
+  if (params.top_n != null) qs.set("top_n", String(params.top_n));
+  if (params.force_refresh) qs.set("force_refresh", "true");
+  if (params.use_tredye === false) qs.set("use_tredye", "false");
+  const q = qs.toString();
+  return fetchAPI(`/api/orderblocks/terminal${q ? `?${q}` : ""}`, { timeoutMs: 30000 });
+};
+
+export const getTredyeStatus = () => fetchAPI(`/api/orderblocks/tredye-status`);
+
+export const saveTredyeConfig = (data: {
+  email?: string;
+  password?: string;
+  cookie?: string;
+  enabled?: boolean;
+}) => fetchAPI(`/api/orderblocks/tredye-config`, { method: "POST", body: JSON.stringify(data) });
+
+export const deleteTredyeConfig = () => fetchAPI(`/api/orderblocks/tredye-config`, { method: "DELETE" });
+
+export const testTredyeConnection = () =>
+  fetchAPI(`/api/orderblocks/tredye-test`, { method: "POST", body: JSON.stringify({}) });
+

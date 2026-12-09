@@ -651,3 +651,219 @@ def apply_p90_flow_strength(items: Iterable[dict[str, Any]]) -> None:
         imb_pts = _clamp01(((fc.get("book_imbalance_pct") or 0.0) * d) / p90_imb) * 10.0
         vwap_pts = _clamp01(((vd or 0.0) * d) / p90_vwap) * 10.0
         fc["strength_score"] = int(round(conf_pts + buy_pts + cvd_pts + imb_pts + vwap_pts))
+
+
+def compute_volume_profile_ladder(
+    opens: Sequence[float] | np.ndarray,
+    highs: Sequence[float] | np.ndarray,
+    lows: Sequence[float] | np.ndarray,
+    closes: Sequence[float] | np.ndarray,
+    volumes: Sequence[float] | np.ndarray,
+    lookback_bars: int = 30,
+    num_bins: int = 18,
+    value_area_pct: float = 0.70,
+    ob: Optional[dict[str, Any]] = None,
+    ltp: Optional[float] = None,
+    vwap: Optional[float] = None,
+    tick_buy_pct: Optional[float] = None,
+) -> dict[str, Any]:
+    """Build a uniform-density Volume-at-Price (VAP) ladder from trailing OHLCV bars.
+
+    Bins are returned ordered highest-price-first (index 0 = top of ladder) so UI tiles
+    render directly top-to-bottom with 70% Value Area (`val`..`vah`), `poc`, `vwap`, `ltp`,
+    and Order Block zone (`in_ob_zone`) markers on a shared 4x-average-bin scale.
+    """
+    n = len(closes)
+    if n == 0:
+        return {"bins": [], "poc": None, "vah": None, "val": None, "avg_bin_vol": 0.0, "total_vol": 0.0}
+
+    sl = slice(max(0, n - max(1, lookback_bars)), n)
+    o = np.asarray(opens[sl], dtype=float)
+    h = np.asarray(highs[sl], dtype=float)
+    l = np.asarray(lows[sl], dtype=float)
+    c = np.asarray(closes[sl], dtype=float)
+    v = np.asarray(volumes[sl], dtype=float)
+
+    valid = np.isfinite(c) & (c > 0) & np.isfinite(v) & (v >= 0)
+    if not np.any(valid):
+        return {"bins": [], "poc": None, "vah": None, "val": None, "avg_bin_vol": 0.0, "total_vol": 0.0}
+
+    o, h, l, c, v = o[valid], h[valid], l[valid], c[valid], v[valid]
+    cur_ltp = float(ltp) if (ltp is not None and math.isfinite(float(ltp)) and float(ltp) > 0) else float(c[-1])
+
+    lows_clean = np.where(np.isfinite(l), l, c)
+    highs_clean = np.where(np.isfinite(h), h, c)
+    lo_min = float(np.nanmin(lows_clean))
+    hi_max = float(np.nanmax(highs_clean))
+    if ob and ob.get("bot") is not None and ob.get("top") is not None:
+        # Ensure OB band fits smoothly when near price action (within 4% band)
+        ob_bot = float(ob["bot"])
+        ob_top = float(ob["top"])
+        if lo_min > 0 and abs(ob_bot - cur_ltp) / cur_ltp <= 0.04:
+            lo_min = min(lo_min, ob_bot)
+        if hi_max > 0 and abs(ob_top - cur_ltp) / cur_ltp <= 0.04:
+            hi_max = max(hi_max, ob_top)
+    lo_min = min(lo_min, cur_ltp)
+    hi_max = max(hi_max, cur_ltp)
+
+    if hi_max <= lo_min:
+        pad = max(0.05, cur_ltp * 0.005)
+        lo_min = cur_ltp - pad
+        hi_max = cur_ltp + pad
+
+    nb = max(8, min(int(num_bins), 30))
+    edges = np.linspace(lo_min, hi_max, nb + 1)
+    bin_total = np.zeros(nb, dtype=float)
+    bin_buy = np.zeros(nb, dtype=float)
+    bin_sell = np.zeros(nb, dtype=float)
+    span = hi_max - lo_min
+
+    for bo, bh, bl, bc, bv in zip(o, highs_clean, lows_clean, c, v):
+        if bv <= 0:
+            continue
+        rng = bh - bl
+        if math.isfinite(rng) and rng > 1e-6:
+            buy_frac = max(0.0, min(1.0, (bc - bl) / rng))
+        else:
+            buy_frac = 0.75 if bc > bo else (0.25 if bc < bo else 0.5)
+        if tick_buy_pct is not None and math.isfinite(float(tick_buy_pct)):
+            # Blend bar close-location estimate with live tick buy% when available
+            t_frac = max(0.0, min(1.0, float(tick_buy_pct) / 100.0))
+            buy_frac = 0.65 * buy_frac + 0.35 * t_frac
+
+        idx_start = max(0, min(nb - 1, int((bl - lo_min) / span * nb)))
+        idx_end = max(idx_start, min(nb - 1, int((bh - lo_min) / span * nb)))
+        count = idx_end - idx_start + 1
+        share = bv / count
+        bin_total[idx_start : idx_end + 1] += share
+        bin_buy[idx_start : idx_end + 1] += share * buy_frac
+        bin_sell[idx_start : idx_end + 1] += share * (1.0 - buy_frac)
+
+    total_vol = float(np.sum(bin_total))
+    if total_vol <= 0:
+        return {"bins": [], "poc": round(cur_ltp, 2), "vah": round(cur_ltp, 2), "val": round(cur_ltp, 2), "avg_bin_vol": 0.0, "total_vol": 0.0}
+
+    poc_idx = int(np.argmax(bin_total))
+    poc_price = round(float((edges[poc_idx] + edges[poc_idx + 1]) / 2.0), 2)
+
+    # Greedy outward expansion from POC for Value Area (default 70% of volume)
+    target_va = total_vol * max(0.1, min(0.95, float(value_area_pct)))
+    va_lo_idx = poc_idx
+    va_hi_idx = poc_idx
+    cum_va = float(bin_total[poc_idx])
+    while cum_va < target_va and (va_lo_idx > 0 or va_hi_idx < nb - 1):
+        up_v = float(bin_total[va_hi_idx + 1]) if va_hi_idx + 1 < nb else -1.0
+        dn_v = float(bin_total[va_lo_idx - 1]) if va_lo_idx - 1 >= 0 else -1.0
+        if up_v >= dn_v and va_hi_idx + 1 < nb:
+            va_hi_idx += 1
+            cum_va += up_v
+        elif va_lo_idx - 1 >= 0:
+            va_lo_idx -= 1
+            cum_va += dn_v
+        else:
+            break
+
+    val_price = round(float(edges[va_lo_idx]), 2)
+    vah_price = round(float(edges[va_hi_idx + 1]), 2)
+    avg_bin_vol = total_vol / nb
+
+    def _bin_for_price(px: Optional[float]) -> int:
+        if px is None or not math.isfinite(float(px)) or float(px) <= 0:
+            return -1
+        f = float(px)
+        if f < lo_min or f > hi_max:
+            return -1
+        return max(0, min(nb - 1, int((f - lo_min) / span * nb)))
+
+    ltp_idx = _bin_for_price(cur_ltp)
+    vwap_idx = _bin_for_price(vwap)
+    ob_bot_val = float(ob["bot"]) if (ob and ob.get("bot") is not None) else None
+    ob_top_val = float(ob["top"]) if (ob and ob.get("top") is not None) else None
+
+    bins_out: list[dict[str, Any]] = []
+    # Return highest price first (nb - 1 down to 0)
+    for i in range(nb - 1, -1, -1):
+        p_lo = round(float(edges[i]), 2)
+        p_hi = round(float(edges[i + 1]), 2)
+        p_mid = round((p_lo + p_hi) / 2.0, 2)
+        tv = float(bin_total[i])
+        bv = float(bin_buy[i])
+        sv = float(bin_sell[i])
+        density = (tv / avg_bin_vol) if avg_bin_vol > 0 else 0.0
+        norm_w = min(100.0, round(density / 4.0 * 100.0, 1))
+        buy_w = round(norm_w * (bv / tv), 1) if tv > 0 else 0.0
+        sell_w = round(max(0.0, norm_w - buy_w), 1) if tv > 0 else 0.0
+        in_ob = bool(
+            ob_bot_val is not None
+            and ob_top_val is not None
+            and p_lo <= ob_top_val
+            and p_hi >= ob_bot_val
+        )
+        bins_out.append(
+            {
+                "price_low": p_lo,
+                "price_high": p_hi,
+                "price_mid": p_mid,
+                "total_vol": round(tv, 0),
+                "buy_vol": round(bv, 0),
+                "sell_vol": round(sv, 0),
+                "density": round(density, 2),
+                "norm_width_pct": norm_w,
+                "buy_width_pct": buy_w,
+                "sell_width_pct": sell_w,
+                "capped": density > 4.0,
+                "is_poc": i == poc_idx,
+                "in_value_area": va_lo_idx <= i <= va_hi_idx,
+                "in_ob_zone": in_ob,
+                "has_ltp": i == ltp_idx,
+                "has_vwap": i == vwap_idx,
+            }
+        )
+
+    return {
+        "bins": bins_out,
+        "poc": poc_price,
+        "vah": vah_price,
+        "val": val_price,
+        "lo": round(lo_min, 2),
+        "hi": round(hi_max, 2),
+        "avg_bin_vol": round(avg_bin_vol, 0),
+        "total_vol": round(total_vol, 0),
+    }
+
+
+def compute_setup_score(
+    strength_score: float,
+    chg_pct: float,
+    ob: Optional[dict[str, Any]],
+) -> float:
+    """Compute Tredye-style 0-100 Setup Score: 60% Flow + 20% Momentum + 20% OB Proximity."""
+    flow_pts = max(0.0, min(100.0, float(strength_score or 0.0))) * 0.6
+    mom_pts = min(1.0, abs(float(chg_pct or 0.0)) / 5.0) * 20.0
+
+    ob_pts = 0.0
+    if ob and not ob.get("invalidated") and ob.get("status") != "MITIGATED":
+        status = ob.get("status")
+        dist = ob.get("dist_pct")
+        if status == "IN_ZONE" or dist == 0 or dist == 0.0:
+            ob_pts = 20.0
+        elif status == "RETESTED_HELD":
+            if dist is not None and float(dist) <= 0.5:
+                ob_pts = 17.0
+            elif dist is not None and float(dist) <= 1.5:
+                ob_pts = 9.0
+            else:
+                ob_pts = 4.0
+        elif dist is not None and float(dist) <= 0.5:
+            ob_pts = 15.0
+        elif dist is not None and float(dist) <= 1.5:
+            ob_pts = 10.0
+        else:
+            ob_pts = 5.0
+
+        quality = ob.get("quality")
+        if quality is not None and math.isfinite(float(quality)):
+            ob_pts *= max(0.0, min(100.0, float(quality))) / 100.0
+
+    return round(flow_pts + mom_pts + ob_pts, 1)
+
