@@ -120,6 +120,34 @@ export interface DhanIntelligenceSummary {
   cas_window_active?: boolean;
 }
 
+export interface SwingForecastCompact {
+  forecast_bias?: "STRONG UP" | "UP" | "NEUTRAL" | "DOWN" | "STRONG DOWN";
+  is_pre_move?: boolean;
+  advance_signal?: string;
+  early_drivers?: string[];
+  early_warnings?: string[];
+  prob_up_5d?: number;
+  prob_up_10d?: number;
+  prob_up_20d?: number;
+  expected_10d_median_pct?: number;
+  expected_10d_range?: [number, number];
+  wf_accuracy_10d_pct?: number | null;
+  hmm_state?: "ACCUMULATION" | "MARKUP" | "DISTRIBUTION" | "MARKDOWN" | string;
+  hmm_confidence_pct?: number;
+  deliv_pct?: number | null;
+  deliv_zscore?: number | null;
+  accumulation_tag?: string | null;
+  mansfield_rs_pct?: number | null;
+  rs_rating?: string | null;
+  squeeze_on?: boolean;
+  squeeze_fired?: boolean;
+  momentum_dir?: string;
+  vcp_score?: number;
+  divergence_bias?: string;
+  smc_bias?: string;
+  latest_bos_choch?: string | null;
+}
+
 export interface RecommendationItem {
   ticker: string;
   symbol: string;
@@ -173,6 +201,7 @@ export interface RecommendationItem {
   cache_hit?: boolean;
   is_stale_bar?: boolean;
   dhan_intel?: DhanIntelItem;
+  swing_forecast?: SwingForecastCompact | null;
 }
 
 export interface DataFreshnessSummary {

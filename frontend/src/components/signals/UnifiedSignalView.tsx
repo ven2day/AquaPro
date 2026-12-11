@@ -719,6 +719,21 @@ export function UnifiedSignalTable({
                             {ivLabel} · Score {rec.score >= 0 ? "+" : ""}
                             {rec.score}
                           </div>
+                          {rec.swing_forecast?.prob_up_10d != null && (
+                            <div
+                              className={`text-[10px] font-mono font-semibold ${
+                                rec.swing_forecast.prob_up_10d >= 56
+                                  ? "text-emerald-600 dark:text-emerald-400"
+                                  : rec.swing_forecast.prob_up_10d <= 44
+                                    ? "text-rose-600 dark:text-rose-400"
+                                    : "text-muted-foreground"
+                              }`}
+                              title={rec.swing_forecast.advance_signal || "Walk-forward 10D move probability"}
+                            >
+                              10D {rec.swing_forecast.prob_up_10d >= 50 ? `UP ${rec.swing_forecast.prob_up_10d}%` : `DN ${100 - rec.swing_forecast.prob_up_10d}%`}
+                              {rec.swing_forecast.hmm_state ? ` · ${rec.swing_forecast.hmm_state.slice(0, 5)}` : ""}
+                            </div>
+                          )}
                         </div>
                       </TableCell>
 
@@ -733,8 +748,23 @@ export function UnifiedSignalTable({
                       <TableCell>
                         <div className="space-y-1 max-w-md">
                           <StrategyTagPills tags={tags} />
-                          {(rec.order_block || (rec.flow_confluence && rec.flow_confluence.total_checks > 0)) && (
+                          {(rec.order_block ||
+                            (rec.flow_confluence && rec.flow_confluence.total_checks > 0) ||
+                            (rec.swing_forecast && rec.swing_forecast.early_drivers && rec.swing_forecast.early_drivers.length > 0)) && (
                             <div className="flex flex-wrap items-center gap-1">
+                              {rec.swing_forecast?.early_drivers?.slice(0, 3).map((drv) => (
+                                <Badge
+                                  key={drv}
+                                  variant="outline"
+                                  className={`h-4 px-1.5 text-[10px] font-mono ${
+                                    drv.includes("Bear") || drv.includes("Dist") || drv.includes("Laggard")
+                                      ? "border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300"
+                                      : "border-primary/40 bg-primary/10 text-primary"
+                                  }`}
+                                >
+                                  {drv}
+                                </Badge>
+                              ))}
                               {rec.order_block && (
                                 <Badge
                                   variant="outline"
@@ -1050,6 +1080,75 @@ export function UnifiedSignalTable({
                                   {rec.dhan_intel.prediction_basis && (
                                     <p className="text-[10px] text-muted-foreground">
                                       Projection basis: {rec.dhan_intel.prediction_basis}
+                                    </p>
+                                  )}
+                                </div>
+                              )}
+
+                              {rec.swing_forecast && (
+                                <div className="rounded-lg border border-primary/25 bg-primary/5 p-2.5 space-y-1.5">
+                                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                                    <span className="font-semibold text-[11px] text-primary">
+                                      Cash Equity Advance Predictor (5D / 10D / 20D)
+                                    </span>
+                                    <Link
+                                      href={`/technicals?symbol=${encodeURIComponent(rec.ticker)}`}
+                                      className="text-[10px] font-semibold text-primary hover:underline"
+                                      onClick={(e) => e.stopPropagation()}
+                                    >
+                                      Open Full Predictor →
+                                    </Link>
+                                  </div>
+                                  <div className="flex flex-wrap gap-1.5 text-[11px] font-mono">
+                                    {rec.swing_forecast.prob_up_5d != null && (
+                                      <Badge variant="outline" className="text-[10px] h-5">
+                                        5D Up: {rec.swing_forecast.prob_up_5d}%
+                                      </Badge>
+                                    )}
+                                    {rec.swing_forecast.prob_up_10d != null && (
+                                      <Badge variant="outline" className="text-[10px] h-5">
+                                        10D Up: {rec.swing_forecast.prob_up_10d}%
+                                        {rec.swing_forecast.expected_10d_median_pct != null
+                                          ? ` (Med ${rec.swing_forecast.expected_10d_median_pct >= 0 ? "+" : ""}${rec.swing_forecast.expected_10d_median_pct}%)`
+                                          : ""}
+                                      </Badge>
+                                    )}
+                                    {rec.swing_forecast.prob_up_20d != null && (
+                                      <Badge variant="outline" className="text-[10px] h-5">
+                                        20D Up: {rec.swing_forecast.prob_up_20d}%
+                                      </Badge>
+                                    )}
+                                    {rec.swing_forecast.hmm_state && (
+                                      <Badge variant="outline" className="text-[10px] h-5">
+                                        HMM: {rec.swing_forecast.hmm_state} ({rec.swing_forecast.hmm_confidence_pct ?? 50}%)
+                                      </Badge>
+                                    )}
+                                    {rec.swing_forecast.wf_accuracy_10d_pct != null && (
+                                      <Badge variant="outline" className="text-[10px] h-5">
+                                        WF Hit: {rec.swing_forecast.wf_accuracy_10d_pct}%
+                                      </Badge>
+                                    )}
+                                    {rec.swing_forecast.deliv_pct != null && (
+                                      <Badge variant="outline" className="text-[10px] h-5">
+                                        Deliv: {rec.swing_forecast.deliv_pct}% ({rec.swing_forecast.deliv_zscore ?? 0}σ)
+                                      </Badge>
+                                    )}
+                                    {rec.swing_forecast.mansfield_rs_pct != null && (
+                                      <Badge variant="outline" className="text-[10px] h-5">
+                                        RS: {rec.swing_forecast.mansfield_rs_pct >= 0 ? "+" : ""}
+                                        {rec.swing_forecast.mansfield_rs_pct}%
+                                      </Badge>
+                                    )}
+                                    {rec.swing_forecast.vcp_score != null && (
+                                      <Badge variant="outline" className="text-[10px] h-5">
+                                        VCP: {rec.swing_forecast.vcp_score}/100
+                                        {rec.swing_forecast.squeeze_on ? " · Squeeze ON" : ""}
+                                      </Badge>
+                                    )}
+                                  </div>
+                                  {rec.swing_forecast.advance_signal && (
+                                    <p className="text-[10px] text-muted-foreground">
+                                      {rec.swing_forecast.advance_signal}
                                     </p>
                                   )}
                                 </div>

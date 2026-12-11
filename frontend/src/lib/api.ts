@@ -663,6 +663,9 @@ export function connectAnalysisWS<T = unknown>(taskId: string, onEvent: (event: 
 export const getAquaProTechnicals = (symbol: string, period = "6mo") =>
   fetchAPI(`/api/aquapro/technicals/${encodeURIComponent(symbol)}?period=${encodeURIComponent(period)}`);
 
+export const getSwingPrediction = (symbol: string, forceRefresh = false) =>
+  fetchAPI(`/api/aquapro/predict/${encodeURIComponent(symbol)}${forceRefresh ? "?force_refresh=true" : ""}`);
+
 export const evaluateAquaProProtection = (data: {
   symbol: string;
   avg_buy?: number;

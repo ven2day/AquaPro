@@ -954,6 +954,14 @@ def recommend(
 
     apply_p90_flow_strength(final_by_ticker.values())
 
+    swing_predictor_summary: dict = {"enabled": False, "enriched_count": 0}
+    if not is_intraday and final_by_ticker:
+        try:
+            from backend.swing_predictor import enrich_universe_with_swing_predictions
+            swing_predictor_summary = enrich_universe_with_swing_predictions(final_by_ticker)
+        except Exception as e:
+            print(f"[Recommender] Swing predictor enrichment failed: {e}", flush=True)
+
     for t_upper, result in list(final_by_ticker.items()):
         if result["bullish_signal_count"] >= min_signals or result["bearish_signal_count"] >= min_signals:
             # Apply market bias (scaled for intraday 2h/4h since cyclical monthly boost is daily-only)
@@ -1105,6 +1113,7 @@ def recommend(
         "active_regime": _ACTIVE_REGIME,
         "regime_weight_overrides_active": regime_weight_count,
         "dhan_intelligence": dhan_intelligence_summary,
+        "swing_predictor": swing_predictor_summary,
         "data_freshness": data_freshness,
         "strong_buys": strong_buys[:75],
         "buys": buys[:75],

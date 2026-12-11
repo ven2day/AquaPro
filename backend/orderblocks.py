@@ -867,3 +867,202 @@ def compute_setup_score(
 
     return round(flow_pts + mom_pts + ob_pts, 1)
 
+
+def analyze_smc_structure(
+    opens: Sequence[float],
+    highs: Sequence[float],
+    lows: Sequence[float],
+    closes: Sequence[float],
+    timestamps: Optional[Sequence[Any]] = None,
+    lookback_bars: int = 90,
+) -> dict[str, Any]:
+    """Detect Smart Money Concepts: unfilled FVGs, BOS/CHoCH structure shifts, and Liquidity Sweeps."""
+    n = len(closes)
+    if n < 15:
+        return {
+            "smc_bias": "NEUTRAL",
+            "latest_bos_choch": None,
+            "structure_level": None,
+            "structure_age_bars": None,
+            "structure_date": None,
+            "liquidity_sweep": None,
+            "bull_fvg": None,
+            "bear_fvg": None,
+            "bull_fvg_count": 0,
+            "bear_fvg_count": 0,
+        }
+
+    start = max(0, n - max(30, int(lookback_bars)))
+    h = np.asarray(highs[start:], dtype=np.float64)
+    l = np.asarray(lows[start:], dtype=np.float64)
+    c = np.asarray(closes[start:], dtype=np.float64)
+    ts_slice = list(timestamps[start:]) if timestamps is not None and len(timestamps) >= n else None
+    m = len(c)
+    cur_price = float(c[-1])
+    if not math.isfinite(cur_price) or cur_price <= 0:
+        cur_price = 1.0
+
+    # 1) Unfilled Fair Value Gaps (FVG)
+    bull_fvgs: list[dict[str, Any]] = []
+    bear_fvgs: list[dict[str, Any]] = []
+    for i in range(2, m):
+        # Bullish FVG: bar i-2 high < bar i low
+        hi_prev2 = float(h[i - 2])
+        lo_cur = float(l[i])
+        if hi_prev2 > 0 and lo_cur > hi_prev2:
+            gap_pct = (lo_cur - hi_prev2) / hi_prev2 * 100.0
+            if gap_pct >= 0.15:
+                # Check subsequent bars for mitigation / fill
+                sub_lows = l[i + 1 :] if i + 1 < m else np.empty(0)
+                min_sub = float(np.min(sub_lows)) if len(sub_lows) > 0 else lo_cur
+                if min_sub > hi_prev2:  # not completely filled
+                    filled_pct = 0.0
+                    if min_sub < lo_cur:
+                        filled_pct = min(99.0, round((lo_cur - min_sub) / max(lo_cur - hi_prev2, 1e-6) * 100.0, 1))
+                    mid = (hi_prev2 + lo_cur) / 2.0
+                    dist_pct = abs(cur_price - mid) / cur_price * 100.0
+                    bull_fvgs.append({
+                        "side": "BULL",
+                        "bot": round(hi_prev2, 2),
+                        "top": round(lo_cur, 2),
+                        "mid": round(mid, 2),
+                        "gap_pct": round(gap_pct, 2),
+                        "filled_pct": filled_pct,
+                        "dist_pct": round(dist_pct, 2),
+                        "age_bars": int(m - 1 - i),
+                        "date_str": _fmt_ts(ts_slice[i]) if ts_slice else None,
+                    })
+
+        # Bearish FVG: bar i-2 low > bar i high
+        lo_prev2 = float(l[i - 2])
+        hi_cur = float(h[i])
+        if hi_cur > 0 and lo_prev2 > hi_cur:
+            gap_pct = (lo_prev2 - hi_cur) / hi_cur * 100.0
+            if gap_pct >= 0.15:
+                sub_highs = h[i + 1 :] if i + 1 < m else np.empty(0)
+                max_sub = float(np.max(sub_highs)) if len(sub_highs) > 0 else hi_cur
+                if max_sub < lo_prev2:  # not completely filled
+                    filled_pct = 0.0
+                    if max_sub > hi_cur:
+                        filled_pct = min(99.0, round((max_sub - hi_cur) / max(lo_prev2 - hi_cur, 1e-6) * 100.0, 1))
+                    mid = (hi_cur + lo_prev2) / 2.0
+                    dist_pct = abs(cur_price - mid) / cur_price * 100.0
+                    bear_fvgs.append({
+                        "side": "BEAR",
+                        "bot": round(hi_cur, 2),
+                        "top": round(lo_prev2, 2),
+                        "mid": round(mid, 2),
+                        "gap_pct": round(gap_pct, 2),
+                        "filled_pct": filled_pct,
+                        "dist_pct": round(dist_pct, 2),
+                        "age_bars": int(m - 1 - i),
+                        "date_str": _fmt_ts(ts_slice[i]) if ts_slice else None,
+                    })
+
+    # Prefer recent / nearby unfilled FVGs
+    bull_fvgs.sort(key=lambda z: (z["dist_pct"], z["age_bars"]))
+    bear_fvgs.sort(key=lambda z: (z["dist_pct"], z["age_bars"]))
+    nearest_bull_fvg = bull_fvgs[0] if bull_fvgs else None
+    nearest_bear_fvg = bear_fvgs[0] if bear_fvgs else None
+
+    # 2) Confirmed Swing Highs & Lows (left=3, right=2) for BOS / CHoCH & Sweeps
+    swing_highs: list[tuple[int, float]] = []
+    swing_lows: list[tuple[int, float]] = []
+    left, right = 3, 2
+    for i in range(left, m - right):
+        win_h = h[i - left : i + right + 1]
+        win_l = l[i - left : i + right + 1]
+        if float(h[i]) >= float(np.max(win_h)):
+            swing_highs.append((i, float(h[i])))
+        if float(l[i]) <= float(np.min(win_l)):
+            swing_lows.append((i, float(l[i])))
+
+    latest_event: Optional[str] = None
+    structure_level: Optional[float] = None
+    structure_idx: Optional[int] = None
+    regime_dir = 0  # +1 bull structure, -1 bear structure
+
+    last_sh_broken = -1
+    last_sl_broken = -1
+    for i in range(left + right + 1, m):
+        prev_shs = [sh for sh in swing_highs if sh[0] <= i - right]
+        prev_sls = [sl for sl in swing_lows if sl[0] <= i - right]
+        if prev_shs:
+            sh_idx, sh_val = prev_shs[-1]
+            if sh_idx > last_sh_broken and float(c[i]) > sh_val:
+                latest_event = "BULL_CHOCH" if regime_dir == -1 else "BULL_BOS"
+                regime_dir = 1
+                last_sh_broken = sh_idx
+                structure_level = round(sh_val, 2)
+                structure_idx = i
+        if prev_sls:
+            sl_idx, sl_val = prev_sls[-1]
+            if sl_idx > last_sl_broken and float(c[i]) < sl_val:
+                latest_event = "BEAR_CHOCH" if regime_dir == 1 else "BEAR_BOS"
+                regime_dir = -1
+                last_sl_broken = sl_idx
+                structure_level = round(sl_val, 2)
+                structure_idx = i
+
+    # 3) Liquidity Sweeps / Stop Hunts within last 10 bars
+    sweep_info: Optional[dict[str, Any]] = None
+    scan_start = max(left + right + 1, m - 10)
+    for i in range(m - 1, scan_start - 1, -1):
+        prior_sls = [sl for sl in swing_lows if sl[0] < i - 1]
+        prior_shs = [sh for sh in swing_highs if sh[0] < i - 1]
+        bull_swept = False
+        bear_swept = False
+        for _, sl_val in reversed(prior_sls[-3:]):
+            if float(l[i]) < sl_val * 0.999 and float(c[i]) > sl_val:
+                bull_swept = True
+                sweep_info = {
+                    "type": "BULL_SWEEP",
+                    "level": round(sl_val, 2),
+                    "age_bars": int(m - 1 - i),
+                    "date_str": _fmt_ts(ts_slice[i]) if ts_slice else None,
+                }
+                break
+        if bull_swept:
+            break
+        for _, sh_val in reversed(prior_shs[-3:]):
+            if float(h[i]) > sh_val * 1.001 and float(c[i]) < sh_val:
+                bear_swept = True
+                sweep_info = {
+                    "type": "BEAR_SWEEP",
+                    "level": round(sh_val, 2),
+                    "age_bars": int(m - 1 - i),
+                    "date_str": _fmt_ts(ts_slice[i]) if ts_slice else None,
+                }
+                break
+        if bear_swept:
+            break
+
+    # Composite SMC bias
+    smc_pts = 0
+    if latest_event in ("BULL_CHOCH", "BULL_BOS"):
+        smc_pts += 2 if latest_event == "BULL_CHOCH" else 1
+    elif latest_event in ("BEAR_CHOCH", "BEAR_BOS"):
+        smc_pts -= 2 if latest_event == "BEAR_CHOCH" else 1
+    if sweep_info:
+        smc_pts += 2 if sweep_info["type"] == "BULL_SWEEP" else -2
+    if nearest_bull_fvg and nearest_bull_fvg["dist_pct"] <= 3.5:
+        smc_pts += 1
+    if nearest_bear_fvg and nearest_bear_fvg["dist_pct"] <= 3.5:
+        smc_pts -= 1
+
+    smc_bias = "BULLISH" if smc_pts >= 2 else ("BEARISH" if smc_pts <= -2 else "NEUTRAL")
+
+    return {
+        "smc_bias": smc_bias,
+        "latest_bos_choch": latest_event,
+        "structure_level": structure_level,
+        "structure_age_bars": int(m - 1 - structure_idx) if structure_idx is not None else None,
+        "structure_date": _fmt_ts(ts_slice[structure_idx]) if (ts_slice and structure_idx is not None) else None,
+        "liquidity_sweep": sweep_info,
+        "bull_fvg": nearest_bull_fvg,
+        "bear_fvg": nearest_bear_fvg,
+        "bull_fvg_count": len(bull_fvgs),
+        "bear_fvg_count": len(bear_fvgs),
+    }
+
+

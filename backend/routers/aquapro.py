@@ -41,6 +41,15 @@ def get_technicals(symbol: str, period: str = "6mo"):
     return analyze_symbol_technicals(symbol, period=period)
 
 
+@router.get("/predict/{symbol}")
+def get_swing_prediction(symbol: str, force_refresh: bool = False):
+    from backend.swing_predictor import predict_symbol_move
+    payload = predict_symbol_move(symbol, force_refresh=force_refresh)
+    if payload.get("error"):
+        raise HTTPException(status_code=404, detail=payload["error"])
+    return payload
+
+
 @router.post("/protection/evaluate")
 def eval_protection(req: ProtectionEvalRequest):
     ind = analyze_symbol_technicals(req.symbol)

@@ -81,6 +81,36 @@ export interface SparkBar {
   c: number;
 }
 
+export interface SmcFvgZone {
+  side: "BULL" | "BEAR";
+  bot: number;
+  top: number;
+  mid: number;
+  gap_pct: number;
+  filled_pct: number;
+  dist_pct: number;
+  age_bars: number;
+  date_str?: string | null;
+}
+
+export interface SmcStructure {
+  smc_bias?: "BULLISH" | "BEARISH" | "NEUTRAL" | string;
+  latest_bos_choch?: string | null;
+  structure_level?: number | null;
+  structure_age_bars?: number | null;
+  structure_date?: string | null;
+  liquidity_sweep?: {
+    type: "BULL_SWEEP" | "BEAR_SWEEP" | string;
+    level: number;
+    age_bars: number;
+    date_str?: string | null;
+  } | null;
+  bull_fvg?: SmcFvgZone | null;
+  bear_fvg?: SmcFvgZone | null;
+  bull_fvg_count?: number;
+  bear_fvg_count?: number;
+}
+
 export interface OrderBlockItem {
   ticker: string;
   symbol: string;
@@ -101,6 +131,7 @@ export interface OrderBlockItem {
   best_bull_ob?: OrderBlockZone | null;
   best_bear_ob?: OrderBlockZone | null;
   ob_zones?: OrderBlockZone[];
+  smc_structure?: SmcStructure | null;
   ladder?: VolumeLadder;
   spark_bars?: SparkBar[];
   ob_bar_idx?: number;
@@ -463,19 +494,30 @@ export function MosaicTile({
         </span>
       )}
 
-      {/* Subtle OB status dot bottom-left on c1 */}
-      {isPick && ob && (
-        <span
-          className={`absolute bottom-[4px] left-[4px] z-10 rounded-[2px] px-1 py-[1px] font-mono font-bold text-[7.5px] leading-none ${
-            ob.status === "IN_ZONE"
-              ? isBull
-                ? "bg-emerald-500/25 text-emerald-700 dark:text-[#7CFFC4]"
-                : "bg-rose-500/25 text-rose-700 dark:text-[#FFB0BB]"
-              : "bg-slate-900/10 dark:bg-white/10 text-slate-700 dark:text-slate-300"
-          }`}
-        >
-          OB {ob.status === "IN_ZONE" ? "IN" : `Q${ob.quality}`}
-        </span>
+      {/* Subtle OB + SMC status dot bottom-left on c1 */}
+      {isPick && (ob || item.smc_structure?.latest_bos_choch || item.smc_structure?.liquidity_sweep) && (
+        <div className="absolute bottom-[4px] left-[4px] z-10 flex items-center gap-1">
+          {ob && (
+            <span
+              className={`rounded-[2px] px-1 py-[1px] font-mono font-bold text-[7.5px] leading-none ${
+                ob.status === "IN_ZONE"
+                  ? isBull
+                    ? "bg-emerald-500/25 text-emerald-700 dark:text-[#7CFFC4]"
+                    : "bg-rose-500/25 text-rose-700 dark:text-[#FFB0BB]"
+                  : "bg-slate-900/10 dark:bg-white/10 text-slate-700 dark:text-slate-300"
+              }`}
+            >
+              OB {ob.status === "IN_ZONE" ? "IN" : `Q${ob.quality}`}
+            </span>
+          )}
+          {(item.smc_structure?.liquidity_sweep || item.smc_structure?.latest_bos_choch) && (
+            <span className="rounded-[2px] px-1 py-[1px] font-mono font-bold text-[7px] leading-none bg-sky-500/20 text-sky-700 dark:text-sky-300">
+              {item.smc_structure?.liquidity_sweep
+                ? item.smc_structure.liquidity_sweep.type.replace("_SWEEP", " SWP")
+                : item.smc_structure?.latest_bos_choch?.replace("_", " ")}
+            </span>
+          )}
+        </div>
       )}
     </div>
   );

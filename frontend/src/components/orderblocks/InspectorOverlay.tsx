@@ -318,6 +318,43 @@ export function InspectorOverlay({
           </div>
         )}
 
+        {/* Smart Money Concepts: BOS/CHoCH, Liquidity Sweep, Unfilled FVG */}
+        {item.smc_structure &&
+          (item.smc_structure.latest_bos_choch ||
+            item.smc_structure.liquidity_sweep ||
+            item.smc_structure.bull_fvg ||
+            item.smc_structure.bear_fvg) && (
+            <div className="mt-1.5 flex flex-wrap gap-1">
+              {item.smc_structure.latest_bos_choch && (
+                <span
+                  className={`rounded px-1.5 py-0.5 text-[9px] font-mono font-semibold border ${
+                    item.smc_structure.latest_bos_choch.startsWith("BULL")
+                      ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-[#7CFFC4]"
+                      : "border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-[#FF9AA8]"
+                  }`}
+                >
+                  {item.smc_structure.latest_bos_choch}
+                  {item.smc_structure.structure_level ? ` ₹${formatInr(item.smc_structure.structure_level)}` : ""}
+                </span>
+              )}
+              {item.smc_structure.liquidity_sweep && (
+                <span className="rounded px-1.5 py-0.5 text-[9px] font-mono font-semibold border border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300">
+                  {item.smc_structure.liquidity_sweep.type} ₹{formatInr(item.smc_structure.liquidity_sweep.level)}
+                </span>
+              )}
+              {item.smc_structure.bull_fvg && (
+                <span className="rounded px-1.5 py-0.5 text-[9px] font-mono border border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300">
+                  Bull FVG ₹{formatInr(item.smc_structure.bull_fvg.bot)}–{formatInr(item.smc_structure.bull_fvg.top)}
+                </span>
+              )}
+              {item.smc_structure.bear_fvg && (
+                <span className="rounded px-1.5 py-0.5 text-[9px] font-mono border border-purple-500/40 bg-purple-500/10 text-purple-700 dark:text-purple-300">
+                  Bear FVG ₹{formatInr(item.smc_structure.bear_fvg.bot)}–{formatInr(item.smc_structure.bear_fvg.top)}
+                </span>
+              )}
+            </div>
+          )}
+
         {/* Action Buttons */}
         <div className="mt-3 flex items-center justify-end gap-2">
           <Button

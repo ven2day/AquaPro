@@ -79,6 +79,7 @@ export default function LiveSignalsPage() {
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
   const [directionFilter, setDirectionFilter] = useState<DirectionFilter>("all");
   const [strategyFilter, setStrategyFilter] = useState<"all" | CanonicalStrategyKey>("all");
+  const [preMoveOnly, setPreMoveOnly] = useState(false);
   const [tickerQuery, setTickerQuery] = useState("");
   const [showAutoQueue, setShowAutoQueue] = useState(false);
 
@@ -195,6 +196,11 @@ export default function LiveSignalsPage() {
     return counts;
   }, [baseList]);
 
+  const preMoveCount = useMemo(
+    () => baseList.filter((item) => Boolean(item.swing_forecast?.is_pre_move)).length,
+    [baseList],
+  );
+
   const filteredItems = useMemo<RecommendationItem[]>(() => {
     const q = tickerQuery.trim().toUpperCase();
     return baseList.filter((item) => {
@@ -204,6 +210,7 @@ export default function LiveSignalsPage() {
       if (directionFilter === "buys" && !item.direction.includes("BUY")) return false;
       if (directionFilter === "strong_buys" && item.direction !== "STRONG BUY") return false;
       if (directionFilter === "sells" && !item.direction.includes("SELL")) return false;
+      if (preMoveOnly && !item.swing_forecast?.is_pre_move) return false;
 
       if (strategyFilter !== "all") {
         const tags = inferStrategyTags(item.signals, item.strategy_tags);
@@ -211,7 +218,7 @@ export default function LiveSignalsPage() {
       }
       return true;
     });
-  }, [baseList, tickerQuery, directionFilter, strategyFilter]);
+  }, [baseList, tickerQuery, directionFilter, strategyFilter, preMoveOnly]);
 
   const buyCount = (payload?.strong_buys?.length || 0) + (payload?.buys?.length || 0);
   const sellCount = (payload?.strong_sells?.length || 0) + (payload?.sells?.length || 0);
@@ -473,6 +480,17 @@ export default function LiveSignalsPage() {
                 </Button>
               );
             })}
+            <Button
+              type="button"
+              size="sm"
+              variant={preMoveOnly ? "default" : "outline"}
+              className="h-6 px-2.5 text-[11px] gap-1 border-primary/45"
+              onClick={() => setPreMoveOnly((cur) => !cur)}
+              title="Show pre-move setups: Silent Delivery Accumulation, TTM Squeeze, VCP Coil, Divergences, or Liquidity Sweeps"
+            >
+              Pre-Move / Squeeze
+              <span className="opacity-70 font-mono">({preMoveCount})</span>
+            </Button>
           </div>
         </CardContent>
       </Card>

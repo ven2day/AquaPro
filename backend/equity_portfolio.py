@@ -82,18 +82,38 @@ def build_equity_portfolio_review(holdings: list[dict], enrich: bool = True, max
         )[:max_enriched]
     } if enrich else set()
 
+    swing_map: dict[str, dict] = {}
+    if enrich and enrich_symbols:
+        try:
+            from backend.swing_predictor import enrich_universe_with_swing_predictions
+            temp_by_sym = {str(sym).upper(): {} for sym in enrich_symbols if sym}
+            enrich_universe_with_swing_predictions(temp_by_sym)
+            for sym, val in temp_by_sym.items():
+                if val.get("swing_forecast"):
+                    swing_map[sym] = val["swing_forecast"]
+        except Exception:
+            pass
+
     by_sector = defaultdict(lambda: {"value": 0.0, "count": 0, "holdings": []})
     enriched = []
     for source in holdings:
         ticker = (source.get("tradingsymbol") or "").upper()
         current_value = float(source.get("current_value") or 0)
+        sf = swing_map.get(ticker)
+        early_warnings = list(sf.get("early_warnings") or []) if sf else []
         row = {
             **source, "tradingsymbol": ticker, "sector": _sector_for(ticker),
             "allocation_pct": round(_safe_pct(current_value, total_current), 2),
             "recommendation": _recommendation_for(ticker) if ticker in enrich_symbols and current_value > 0
             else {"available": False, "reason": "Enrichment skipped for fast review"},
+            "swing_forecast": sf,
+            "early_warnings": early_warnings,
         }
         row["action"], row["reasons"] = _choose_action(row, row["recommendation"])
+        if early_warnings and row["action"] == ACTION_HOLD:
+            # Escalate HOLD to WATCH when forward quant layer spots early distribution/bearish warning
+            row["action"] = ACTION_WATCH
+            row["reasons"] = [*row["reasons"], f"Early risk watch: {early_warnings[0]}"]
         enriched.append(row)
         by_sector[row["sector"]]["value"] += current_value
         by_sector[row["sector"]]["count"] += 1
@@ -105,6 +125,16 @@ def build_equity_portfolio_review(holdings: list[dict], enrich: bool = True, max
         "count": data["count"], "holdings": sorted(data["holdings"]),
     } for sector, data in by_sector.items()), key=lambda item: -item["allocation_pct"])
     high_risk = [row for row in enriched if row["action"] in {ACTION_REVIEW, ACTION_TRIM, ACTION_EXIT}]
+    early_warning_holdings = [
+        {
+            "tradingsymbol": row["tradingsymbol"],
+            "early_warnings": row["early_warnings"],
+            "prob_up_10d": (row.get("swing_forecast") or {}).get("prob_up_10d"),
+            "hmm_state": (row.get("swing_forecast") or {}).get("hmm_state"),
+        }
+        for row in enriched
+        if row.get("early_warnings")
+    ]
     warnings = [
         f"{row['tradingsymbol']} is {row['allocation_pct']:.1f}% of portfolio."
         for row in enriched if float(row.get("allocation_pct") or 0) >= 20
@@ -126,6 +156,7 @@ def build_equity_portfolio_review(holdings: list[dict], enrich: bool = True, max
             {key: row[key] for key in ("tradingsymbol", "action", "pnl_pct", "allocation_pct", "reasons")}
             for row in high_risk
         ],
+        "early_warning_holdings": early_warning_holdings,
         "concentration_warnings": warnings,
     }
     return {

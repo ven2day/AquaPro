@@ -412,6 +412,17 @@ def ensure_db():
                 updated_at TEXT DEFAULT (datetime('now'))
             );
 
+            -- NSE Bhavcopy daily institutional Delivery Qty & Delivery % cache (EQ series)
+            CREATE TABLE IF NOT EXISTS nse_delivery_cache (
+                symbol TEXT NOT NULL,
+                trade_date TEXT NOT NULL,
+                close_price REAL,
+                ttl_trd_qty REAL,
+                deliv_qty REAL,
+                deliv_pct REAL,
+                PRIMARY KEY (symbol, trade_date)
+            );
+
             -- Strategy Forward-Testing & Auto-Paper Trades Ledger (Paper-Only, ₹0 AI)
             CREATE TABLE IF NOT EXISTS forward_test_trades (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -486,6 +497,8 @@ def ensure_db():
                 ON staged_paper_orders(status, created_at DESC);
             CREATE INDEX IF NOT EXISTS idx_market_ohlcv_cache_period
                 ON market_ohlcv_cache(period, interval, symbol);
+            CREATE INDEX IF NOT EXISTS idx_nse_delivery_sym_dt
+                ON nse_delivery_cache(symbol, trade_date DESC);
             CREATE INDEX IF NOT EXISTS idx_ft_strategy_status
                 ON forward_test_trades(strategy, status, signal_date DESC);
             CREATE INDEX IF NOT EXISTS idx_ft_dedup

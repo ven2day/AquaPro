@@ -11,10 +11,11 @@ import {
   getAquaProCouncilWeights,
   getAquaProPortfolioProtection,
   getAquaProSavings,
+  getSwingPrediction,
   sweepAquaProSavings,
 } from "@/lib/api";
 import { toast } from "sonner";
-import { ShieldCheck, Cpu, PiggyBank, Activity } from "lucide-react";
+import { ShieldCheck, Cpu, PiggyBank, Activity, Radar, TrendingUp, TrendingDown } from "lucide-react";
 
 const InteractiveStockChart = dynamic(
   () => import("@/components/charts/InteractiveStockChart").then((m) => m.InteractiveStockChart),
@@ -91,6 +92,73 @@ type EvalResult = {
   decision: { layer?: string; action?: string; confidence?: number; reason?: string };
 };
 
+type HorizonPrediction = {
+  horizon_days: number;
+  prob_up: number;
+  prob_down: number;
+  expected_median_pct: number;
+  range_p25_pct: number;
+  range_p75_pct: number;
+};
+
+type SwingPredictionPayload = {
+  ticker: string;
+  as_of_date?: string;
+  price: number;
+  forecast_bias: string;
+  is_pre_move: boolean;
+  advance_signal: string;
+  early_drivers: string[];
+  early_warnings: string[];
+  horizons: {
+    d5: HorizonPrediction;
+    d10: HorizonPrediction;
+    d20: HorizonPrediction;
+  };
+  walk_forward: { accuracy_10d_pct?: number | null; sample_count?: number };
+  hmm_regime: { state: string; confidence_pct: number; description?: string };
+  delivery: {
+    available?: boolean;
+    as_of_date?: string;
+    latest_deliv_pct?: number;
+    avg_20d_deliv_pct?: number;
+    deliv_qty_zscore?: number;
+    deliv_ratio?: number;
+    accumulation_tag?: string;
+    history?: Array<{ date: string; deliv_pct: number; deliv_qty: number; close: number }>;
+  };
+  relative_strength: {
+    available?: boolean;
+    mansfield_rs_pct?: number | null;
+    rs_slope_10d?: number | null;
+    rs_rating?: string;
+  };
+  compression: {
+    squeeze_on?: boolean;
+    squeeze_fired?: boolean;
+    squeeze_bars?: number;
+    momentum_dir?: string;
+    vcp_score?: number;
+    tight_5d_range_pct?: number;
+    vol_dryup_ratio?: number;
+    pct_from_52w_high?: number;
+  };
+  divergences: {
+    bias?: string;
+    cmf_20?: number;
+    rsi_14?: number;
+    items?: Array<{ indicator: string; direction: string; detail: string }>;
+  };
+  smc_structure: {
+    smc_bias?: string;
+    latest_bos_choch?: string | null;
+    structure_level?: number | null;
+    liquidity_sweep?: { type: string; level: number; age_bars: number } | null;
+    bull_fvg?: { bot: number; top: number; dist_pct: number } | null;
+    bear_fvg?: { bot: number; top: number; dist_pct: number } | null;
+  };
+};
+
 export default function TechnicalsGuardPage() {
   const [symbol, setSymbol] = useState("RELIANCE");
   const [avgBuy, setAvgBuy] = useState("");
@@ -98,6 +166,7 @@ export default function TechnicalsGuardPage() {
   const [useCouncil, setUseCouncil] = useState(false);
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<EvalResult | null>(null);
+  const [swingPred, setSwingPred] = useState<SwingPredictionPayload | null>(null);
   const [portfolioEval, setPortfolioEval] = useState<{
     holdings_count?: number;
     evaluations?: PortfolioEvaluationItem[];
@@ -125,16 +194,27 @@ export default function TechnicalsGuardPage() {
 
   useEffect(() => {
     void loadSideData();
+    const params = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+    const initialSym = (params?.get("symbol") || params?.get("ticker") || "RELIANCE").trim().toUpperCase() || "RELIANCE";
+    setSymbol(initialSym);
     void (async () => {
       setLoading(true);
       try {
-        const data = await evaluateAquaProProtection({
-          symbol: "RELIANCE",
-          avg_buy: 0,
-          quantity: 0,
-          use_ai_council: false,
-        });
-        setResult(data as EvalResult);
+        const [evalRes, predRes] = await Promise.allSettled([
+          evaluateAquaProProtection({
+            symbol: initialSym,
+            avg_buy: 0,
+            quantity: 0,
+            use_ai_council: false,
+          }),
+          getSwingPrediction(initialSym),
+        ]);
+        if (evalRes.status === "fulfilled") {
+          setResult(evalRes.value as EvalResult);
+        }
+        if (predRes.status === "fulfilled") {
+          setSwingPred(predRes.value as SwingPredictionPayload);
+        }
       } catch {
         // initial load best effort
       } finally {
@@ -148,13 +228,25 @@ export default function TechnicalsGuardPage() {
     if (!target) return;
     setLoading(true);
     try {
-      const data = await evaluateAquaProProtection({
-        symbol: target,
-        avg_buy: avgBuy ? Number(avgBuy) : 0,
-        quantity: qty ? Number(qty) : 0,
-        use_ai_council: useCouncil,
-      });
-      setResult(data as EvalResult);
+      const [evalRes, predRes] = await Promise.allSettled([
+        evaluateAquaProProtection({
+          symbol: target,
+          avg_buy: avgBuy ? Number(avgBuy) : 0,
+          quantity: qty ? Number(qty) : 0,
+          use_ai_council: useCouncil,
+        }),
+        getSwingPrediction(target),
+      ]);
+      if (evalRes.status === "fulfilled") {
+        setResult(evalRes.value as EvalResult);
+      } else {
+        throw evalRes.reason;
+      }
+      if (predRes.status === "fulfilled") {
+        setSwingPred(predRes.value as SwingPredictionPayload);
+      } else {
+        setSwingPred(null);
+      }
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : "Failed to analyze symbol");
     } finally {
@@ -376,6 +468,224 @@ export default function TechnicalsGuardPage() {
           </div>
         </div>
         </>
+      )}
+
+      {/* 4-Module Cash Equity Move Predictor */}
+      {swingPred && (
+        <Card className="border-primary/25">
+          <CardHeader className="pb-3">
+            <CardTitle className="flex flex-wrap items-center justify-between gap-2 text-base">
+              <span className="flex items-center gap-2">
+                <Radar className="h-5 w-5 text-primary" />
+                Cash Swing Move Predictor (5D / 10D / 20D Advance Engine)
+              </span>
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <Badge
+                  variant="outline"
+                  className={
+                    swingPred.forecast_bias.includes("UP")
+                      ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                      : swingPred.forecast_bias.includes("DOWN")
+                        ? "border-rose-500/50 bg-rose-500/15 text-rose-700 dark:text-rose-300"
+                        : ""
+                  }
+                >
+                  {swingPred.forecast_bias.includes("UP") ? (
+                    <TrendingUp className="h-3 w-3 mr-1" />
+                  ) : swingPred.forecast_bias.includes("DOWN") ? (
+                    <TrendingDown className="h-3 w-3 mr-1" />
+                  ) : null}
+                  {swingPred.forecast_bias}
+                </Badge>
+                <Badge variant="outline" className="font-mono">
+                  HMM: {swingPred.hmm_regime.state} ({swingPred.hmm_regime.confidence_pct}%)
+                </Badge>
+                {swingPred.walk_forward?.accuracy_10d_pct != null && (
+                  <Badge variant="secondary" className="font-mono">
+                    Walk-Forward 10D Hit Rate: {swingPred.walk_forward.accuracy_10d_pct}% (n={swingPred.walk_forward.sample_count})
+                  </Badge>
+                )}
+              </div>
+            </CardTitle>
+            <p className="text-xs text-muted-foreground mt-1">{swingPred.advance_signal}</p>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {/* 5D / 10D / 20D Probability Horizons */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              {[
+                { label: "5-Day Move Forecast", data: swingPred.horizons.d5 },
+                { label: "10-Day Move Forecast", data: swingPred.horizons.d10 },
+                { label: "20-Day Move Forecast", data: swingPred.horizons.d20 },
+              ].map(({ label, data }) => (
+                <div key={label} className="rounded-lg border p-3 space-y-2 bg-muted/30">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold">{label}</span>
+                    <span className="font-mono text-muted-foreground">
+                      Med {data.expected_median_pct >= 0 ? "+" : ""}
+                      {data.expected_median_pct}%
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-xs font-mono">
+                    <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                      UP {data.prob_up}%
+                    </span>
+                    <span className="text-rose-600 dark:text-rose-400 font-semibold">
+                      DOWN {data.prob_down}%
+                    </span>
+                  </div>
+                  <div className="h-2 w-full rounded-full bg-rose-500/35 overflow-hidden flex">
+                    <div
+                      className="h-full bg-emerald-500"
+                      style={{ width: `${data.prob_up}%` }}
+                    />
+                  </div>
+                  <div className="text-[11px] font-mono text-muted-foreground flex justify-between">
+                    <span>Range (P25–P75):</span>
+                    <span>
+                      {data.range_p25_pct >= 0 ? "+" : ""}
+                      {data.range_p25_pct}% to {data.range_p75_pct >= 0 ? "+" : ""}
+                      {data.range_p75_pct}%
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* 4 Edge Module Breakdown */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+              {/* 1. NSE Cash Delivery */}
+              <div className="rounded-lg border p-3 space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold">1. NSE Delivery Flow</span>
+                  {swingPred.delivery?.available && (
+                    <Badge variant="outline" className="text-[10px] px-1.5 py-0">
+                      {swingPred.delivery.accumulation_tag}
+                    </Badge>
+                  )}
+                </div>
+                {swingPred.delivery?.available ? (
+                  <>
+                    <div className="font-mono text-sm font-bold">
+                      {swingPred.delivery.latest_deliv_pct}%{" "}
+                      <span className="text-xs font-normal text-muted-foreground">
+                        (20d avg {swingPred.delivery.avg_20d_deliv_pct}%)
+                      </span>
+                    </div>
+                    <div className="text-muted-foreground font-mono">
+                      Deliv Z-Score: <b>{swingPred.delivery.deliv_qty_zscore}σ</b> · {swingPred.delivery.deliv_ratio}x vol
+                    </div>
+                    {swingPred.delivery.history && swingPred.delivery.history.length > 0 && (
+                      <div className="flex flex-wrap gap-1 pt-1">
+                        {swingPred.delivery.history.slice(-5).map((pt) => (
+                          <span
+                            key={pt.date}
+                            className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-mono"
+                            title={`${pt.date}: Close ₹${pt.close}`}
+                          >
+                            {pt.date.slice(5)}:{Math.round(pt.deliv_pct)}%
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <p className="text-muted-foreground">Delivery cache warming from NSE Bhavcopy.</p>
+                )}
+              </div>
+
+              {/* 2. RS vs NIFTY 50 & Compression */}
+              <div className="rounded-lg border p-3 space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold">2. RS &amp; Squeeze / VCP</span>
+                  <Badge variant="outline" className="text-[10px] px-1.5 py-0">
+                    {swingPred.relative_strength.rs_rating || "N/A"}
+                  </Badge>
+                </div>
+                <div className="font-mono">
+                  Mansfield RS vs NIFTY:{" "}
+                  <b>
+                    {swingPred.relative_strength.mansfield_rs_pct != null
+                      ? `${swingPred.relative_strength.mansfield_rs_pct >= 0 ? "+" : ""}${swingPred.relative_strength.mansfield_rs_pct}%`
+                      : "N/A"}
+                  </b>
+                </div>
+                <div className="font-mono">
+                  TTM Squeeze:{" "}
+                  <b className={swingPred.compression.squeeze_on ? "text-amber-600 dark:text-amber-400" : ""}>
+                    {swingPred.compression.squeeze_on
+                      ? `ON (${swingPred.compression.squeeze_bars}d)`
+                      : swingPred.compression.squeeze_fired
+                        ? "FIRED"
+                        : "OFF"}
+                  </b>{" "}
+                  · Mom {swingPred.compression.momentum_dir}
+                </div>
+                <div className="font-mono text-muted-foreground">
+                  VCP Score: <b>{swingPred.compression.vcp_score}/100</b> · 5D Coil {swingPred.compression.tight_5d_range_pct}%
+                </div>
+              </div>
+
+              {/* 3. RSI/OBV/CMF Divergences */}
+              <div className="rounded-lg border p-3 space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold">3. Flow &amp; Divergences</span>
+                  <Badge variant="outline" className="text-[10px] px-1.5 py-0">
+                    {swingPred.divergences.bias || "NEUTRAL"}
+                  </Badge>
+                </div>
+                <div className="font-mono">
+                  CMF-20: <b>{swingPred.divergences.cmf_20}</b> · RSI-14: <b>{swingPred.divergences.rsi_14}</b>
+                </div>
+                {swingPred.divergences.items && swingPred.divergences.items.length > 0 ? (
+                  <div className="space-y-1 pt-0.5">
+                    {swingPred.divergences.items.slice(0, 2).map((d, idx) => (
+                      <div
+                        key={`${d.indicator}-${idx}`}
+                        className={
+                          d.direction === "BULLISH"
+                            ? "text-emerald-700 dark:text-emerald-300"
+                            : "text-rose-700 dark:text-rose-300"
+                        }
+                      >
+                        <b>{d.indicator}:</b> {d.detail}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-muted-foreground">No active RSI/OBV/CMF divergence.</p>
+                )}
+              </div>
+
+              {/* 4. Daily SMC Structure */}
+              <div className="rounded-lg border p-3 space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold">4. Daily SMC Structure</span>
+                  <Badge variant="outline" className="text-[10px] px-1.5 py-0">
+                    {swingPred.smc_structure.smc_bias || "NEUTRAL"}
+                  </Badge>
+                </div>
+                <div className="font-mono">
+                  Structure:{" "}
+                  <b>{swingPred.smc_structure.latest_bos_choch || "None"}</b>
+                  {swingPred.smc_structure.structure_level ? ` @ ₹${swingPred.smc_structure.structure_level}` : ""}
+                </div>
+                <div className="font-mono text-muted-foreground">
+                  Sweep:{" "}
+                  {swingPred.smc_structure.liquidity_sweep
+                    ? `${swingPred.smc_structure.liquidity_sweep.type} @ ₹${swingPred.smc_structure.liquidity_sweep.level}`
+                    : "None (last 10d)"}
+                </div>
+                <div className="font-mono text-muted-foreground">
+                  {swingPred.smc_structure.bull_fvg
+                    ? `Bull FVG ₹${swingPred.smc_structure.bull_fvg.bot}–${swingPred.smc_structure.bull_fvg.top}`
+                    : swingPred.smc_structure.bear_fvg
+                      ? `Bear FVG ₹${swingPred.smc_structure.bear_fvg.bot}–${swingPred.smc_structure.bear_fvg.top}`
+                      : "No nearby unfilled FVG"}
+                </div>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
       )}
 
       {/* Portfolio Shield */}

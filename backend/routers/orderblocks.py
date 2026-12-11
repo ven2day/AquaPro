@@ -22,6 +22,7 @@ from backend.concentration import get_sector_for_ticker
 from backend.dhan_intelligence import _build_universe_lookup, _clean_symbol, fetch_quote_depth_map
 from backend.market_cache import get_history, prefetch_histories
 from backend.orderblocks import (
+    analyze_smc_structure,
     apply_p90_flow_strength,
     compute_setup_score,
     compute_volume_profile_ladder,
@@ -233,6 +234,13 @@ def _analyze_ob_symbol(
         vwap=vwap,
         is_intraday=is_intraday,
     )
+    smc_structure = analyze_smc_structure(
+        opens=opens,
+        highs=highs,
+        lows=lows,
+        closes=closes,
+        timestamps=list(hist.index),
+    )
 
     flow = evaluate_flow_confluence(
         ltp=ltp,
@@ -374,6 +382,7 @@ def _analyze_ob_symbol(
         "best_bull_ob": best_bull,
         "best_bear_ob": best_bear,
         "ob_zones": ob_info.get("zones") or [],
+        "smc_structure": smc_structure,
         "ladder": ladder,
         "spark_bars": spark_bars,
         "ob_bar_idx": ob_bar_idx,

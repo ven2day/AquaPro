@@ -107,6 +107,15 @@ type Holding = {
   allocation_pct?: number;
   action?: string;
   reasons?: string[];
+  early_warnings?: string[];
+  swing_forecast?: {
+    forecast_bias?: string;
+    prob_up_10d?: number;
+    hmm_state?: string;
+    deliv_zscore?: number | null;
+    early_drivers?: string[];
+    early_warnings?: string[];
+  } | null;
 };
 
 type SectorAllocation = {
@@ -141,6 +150,12 @@ type Review = {
       pnl_pct?: number;
       allocation_pct?: number;
       reasons?: string[];
+    }>;
+    early_warning_holdings?: Array<{
+      tradingsymbol: string;
+      early_warnings: string[];
+      prob_up_10d?: number | null;
+      hmm_state?: string | null;
     }>;
     concentration_warnings?: string[];
   };
@@ -266,12 +281,41 @@ function HoldingsTable({ holdings }: { holdings: Holding[] }) {
                     <div className="text-[10px]">{pct(h.pnl_pct)}</div>
                   </TableCell>
                   <TableCell>
-                    <Badge variant="outline" className={actionStyles[h.action || "WATCH"] || statusColors.neutral}>
-                      {h.action || "WATCH"}
-                    </Badge>
+                    <div className="space-y-1">
+                      <Badge variant="outline" className={actionStyles[h.action || "WATCH"] || statusColors.neutral}>
+                        {h.action || "WATCH"}
+                      </Badge>
+                      {h.swing_forecast?.prob_up_10d != null && (
+                        <div
+                          className={`text-[10px] font-mono font-semibold ${
+                            h.swing_forecast.prob_up_10d >= 56
+                              ? "text-emerald-600 dark:text-emerald-400"
+                              : h.swing_forecast.prob_up_10d <= 44
+                                ? "text-rose-600 dark:text-rose-400"
+                                : "text-muted-foreground"
+                          }`}
+                        >
+                          10D {h.swing_forecast.prob_up_10d >= 50 ? `UP ${h.swing_forecast.prob_up_10d}%` : `DN ${100 - h.swing_forecast.prob_up_10d}%`}
+                          {h.swing_forecast.hmm_state ? ` · ${h.swing_forecast.hmm_state.slice(0, 5)}` : ""}
+                        </div>
+                      )}
+                    </div>
                   </TableCell>
-                  <TableCell className="max-w-xs text-xs text-muted-foreground">
-                    {(h.reasons || []).join(" ")}
+                  <TableCell className="max-w-xs text-xs text-muted-foreground space-y-1">
+                    <div>{(h.reasons || []).join(" ")}</div>
+                    {h.early_warnings && h.early_warnings.length > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        {h.early_warnings.slice(0, 2).map((ew) => (
+                          <Badge
+                            key={ew}
+                            variant="outline"
+                            className="text-[10px] border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300"
+                          >
+                            {ew}
+                          </Badge>
+                        ))}
+                      </div>
+                    )}
                   </TableCell>
                 </TableRow>
               ))
@@ -286,28 +330,48 @@ function HoldingsTable({ holdings }: { holdings: Holding[] }) {
 function RiskPanel({ review }: { review: Review }) {
   const insights = review?.insights || {};
   const risks = insights.high_risk_holdings || [];
+  const earlyWarn = insights.early_warning_holdings || [];
   const warnings = insights.concentration_warnings || [];
   return (
     <div className="grid lg:grid-cols-2 gap-4">
       <Card>
         <CardHeader className="pb-2">
           <CardTitle className="text-base flex items-center gap-2">
-            <AlertTriangle className="h-4 w-4" /> Review Flags
+            <AlertTriangle className="h-4 w-4" /> Review Flags &amp; Early Warnings
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-2">
-          {risks.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No urgent holding-level review flags.</p>
+          {risks.length === 0 && earlyWarn.length === 0 ? (
+            <p className="text-sm text-muted-foreground">No urgent holding-level review flags or early warnings.</p>
           ) : (
-            risks.map((r) => (
-              <div key={r.tradingsymbol} className="rounded-lg border p-3">
-                <div className="flex items-center justify-between gap-2">
-                  <p className="font-medium">{r.tradingsymbol}</p>
-                  <Badge variant="outline" className={actionStyles[r.action] || statusColors.neutral}>{r.action}</Badge>
+            <>
+              {risks.map((r) => (
+                <div key={r.tradingsymbol} className="rounded-lg border p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="font-medium">{r.tradingsymbol}</p>
+                    <Badge variant="outline" className={actionStyles[r.action] || statusColors.neutral}>{r.action}</Badge>
+                  </div>
+                  <p className="text-xs text-muted-foreground mt-1">{(r.reasons || []).join(" ")}</p>
                 </div>
-                <p className="text-xs text-muted-foreground mt-1">{(r.reasons || []).join(" ")}</p>
-              </div>
-            ))
+              ))}
+              {earlyWarn.map((ew) => (
+                <div
+                  key={`ew-${ew.tradingsymbol}`}
+                  className="rounded-lg border border-rose-500/35 bg-rose-500/5 p-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="font-medium">{ew.tradingsymbol}</p>
+                    <span className="text-xs font-mono text-rose-700 dark:text-rose-300">
+                      {ew.prob_up_10d != null ? `10D Up ${ew.prob_up_10d}%` : ""}
+                      {ew.hmm_state ? ` · ${ew.hmm_state}` : ""}
+                    </span>
+                  </div>
+                  <p className="text-xs text-rose-700 dark:text-rose-300 mt-1">
+                    {ew.early_warnings.join(" · ")}
+                  </p>
+                </div>
+              ))}
+            </>
           )}
         </CardContent>
       </Card>
