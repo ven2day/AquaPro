@@ -955,7 +955,7 @@ def recommend(
     apply_p90_flow_strength(final_by_ticker.values())
 
     swing_predictor_summary: dict = {"enabled": False, "enriched_count": 0}
-    if not is_intraday and final_by_ticker:
+    if final_by_ticker:
         try:
             from backend.swing_predictor import enrich_universe_with_swing_predictions
             swing_predictor_summary = enrich_universe_with_swing_predictions(final_by_ticker)

@@ -64,7 +64,7 @@ const RESEARCH_TOOLS_SECTIONS: NavSection[] = [
     items: [
       { href: "/orderblocks", label: "Order Blocks", icon: Layers, hint: "Volume-at-Price ladders, OB zones & Flow Confluence" },
       { href: "/analysis", label: "Deep AI Analysis", icon: Search, hint: "10-agent AI debate & P&L journal" },
-      { href: "/technicals", label: "Technicals & Guard", icon: ShieldCheck, hint: "20+ indicators & 8-layer shield" },
+      { href: "/technicals", label: "Move Predictor & Technicals", icon: ShieldCheck, hint: "5D/10D/20D swing predictor, 20+ indicators & guard" },
       { href: "/equity-portfolio-analysis", label: "Equity Portfolio", icon: PieChart, hint: "Holdings & sector review" },
       { href: "/charts", label: "Interactive Charts", icon: CandlestickChart, hint: "2H / 4H / 1D candlestick charts" },
     ],

@@ -42,6 +42,7 @@ import {
   FlaskConical,
   Layers,
   Newspaper,
+  Radar,
   Radio,
   Search,
   Star,
@@ -858,6 +859,18 @@ export function UnifiedSignalTable({
                             <CandlestickChart className="h-3.5 w-3.5" />
                             Chart
                           </Button>
+                          <Link
+                            href={`/technicals?symbol=${encodeURIComponent(rec.ticker)}`}
+                            title="Open 5D / 10D / 20D Cash Swing Move Predictor & 20+ Indicators"
+                            className={buttonVariants({
+                              variant: "outline",
+                              size: "sm",
+                              className: "h-7 px-2 text-xs gap-1 border-primary/35 text-primary hover:bg-primary/10",
+                            })}
+                          >
+                            <Radar className="h-3.5 w-3.5" />
+                            Predict
+                          </Link>
                           <Button
                             type="button"
                             variant="secondary"

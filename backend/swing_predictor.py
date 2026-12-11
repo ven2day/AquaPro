@@ -1075,19 +1075,47 @@ def predict_symbol_move(symbol: str, *, hist=None, force_refresh: bool = False) 
 
 
 def enrich_universe_with_swing_predictions(by_ticker: dict[str, dict]) -> dict[str, Any]:
-    """Batch-enrich recommender/portfolio dicts with compact swing_forecast in <150ms."""
+    """Batch-enrich recommender/portfolio dicts with compact swing_forecast (cached in fast_store)."""
     tickers = [str(k).upper() for k in by_ticker.keys() if k]
     if not tickers:
         return {"enabled": True, "enriched_count": 0}
 
-    rows_by_sym = _load_cached_ohlcv_batch(tickers)
+    use_cache = not os.environ.get("PYTEST_CURRENT_TEST")
+    enriched = 0
+    pre_move_count = 0
+    uncached: list[str] = []
+
+    if use_cache:
+        for tkr in tickers:
+            cached = fast_get(f"swing:compact:{_clean_sym(tkr)}")
+            if isinstance(cached, dict) and cached.get("prob_up_10d") is not None:
+                item = by_ticker.get(tkr)
+                if item is not None:
+                    item["swing_forecast"] = cached
+                    enriched += 1
+                    if cached.get("is_pre_move"):
+                        pre_move_count += 1
+                continue
+            uncached.append(tkr)
+    else:
+        uncached = tickers
+
+    if not uncached:
+        return {
+            "enabled": True,
+            "enriched_count": enriched,
+            "pre_move_count": pre_move_count,
+            "delivery_matched": enriched,
+        }
+
+    rows_by_sym = _load_cached_ohlcv_batch(uncached)
     bench_rows = rows_by_sym.get("^NSEI")
     if bench_rows:
         _, _, _, bench_closes, _, bench_dates = _rows_to_arrays(bench_rows)
     else:
         bench_closes, bench_dates = None, None
 
-    deliv_map = get_delivery_metrics_batch(tickers)
+    deliv_map = get_delivery_metrics_batch(uncached)
 
     def _run_one(tkr: str) -> tuple[str, Optional[dict[str, Any]]]:
         norm = normalize_ticker(tkr)
@@ -1105,12 +1133,15 @@ def enrich_universe_with_swing_predictions(by_ticker: dict[str, dict]) -> dict[s
         )
         return tkr, to_compact_swing_summary(full)
 
-    enriched = 0
-    pre_move_count = 0
     with ThreadPoolExecutor(max_workers=8) as pool:
-        for tkr, summary in pool.map(_run_one, tickers):
+        for tkr, summary in pool.map(_run_one, uncached):
             if summary is None:
                 continue
+            if use_cache:
+                try:
+                    fast_set(f"swing:compact:{_clean_sym(tkr)}", summary, ttl_seconds=600)
+                except Exception:
+                    pass
             item = by_ticker.get(tkr)
             if item is not None:
                 item["swing_forecast"] = summary

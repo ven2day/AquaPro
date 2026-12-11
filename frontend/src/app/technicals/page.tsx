@@ -338,146 +338,14 @@ export default function TechnicalsGuardPage() {
         </CardContent>
       </Card>
 
-      {tech && dec && (
-        <>
-          <InteractiveStockChart
-            symbol={chartSymbol}
-            height={420}
-            supportResistance={tech?.sr ? { support: tech.sr.support, resistance: tech.sr.resistance } : undefined}
-          />
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          {/* Verdict Card */}
-          <Card className="lg:col-span-2">
-            <CardHeader>
-              <CardTitle className="flex items-center justify-between">
-                <span>
-                  {tech.symbol} — ₹{tech.price}
-                </span>
-                <div className="flex items-center gap-2">
-                  <Badge variant="outline" title={dec.layer}>{formatLayerLabel(dec.layer)}</Badge>
-                  <Badge className="text-base px-3 py-1">
-                    {dec.action} ({dec.confidence}%)
-                  </Badge>
-                </div>
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <p className="text-sm">{dec.reason}</p>
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm">
-                <div className="p-3 rounded-lg bg-muted/50">
-                  <div className="text-xs text-muted-foreground">Composite Score</div>
-                  <div className="text-lg font-bold">{tech.score} / 100</div>
-                  <div className="text-xs text-muted-foreground">{tech.signals?.bull_pct}% bullish</div>
-                </div>
-                <div className="p-3 rounded-lg bg-muted/50">
-                  <div className="text-xs text-muted-foreground">Trend & Regime</div>
-                  <div className="text-lg font-bold">{tech.trend_bias}</div>
-                  <div className="text-xs text-muted-foreground">Market: {result.market?.regime}</div>
-                </div>
-                <div className="p-3 rounded-lg bg-muted/50">
-                  <div className="text-xs text-muted-foreground">Reversal Odds</div>
-                  <div className="text-lg font-bold">{tech.reversal_prob}%</div>
-                  <div className="text-xs text-muted-foreground">RSI: {tech.rsi?.value}</div>
-                </div>
-                <div className="p-3 rounded-lg bg-muted/50">
-                  <div className="text-xs text-muted-foreground">ATR Trade Plan</div>
-                  <div className="text-sm font-semibold">SL ₹{tp?.sl_2atr} | T1 ₹{tp?.target_1}</div>
-                  <div className="text-xs text-muted-foreground">R:R 1:{tp?.rr_ratio}</div>
-                </div>
-              </div>
-
-              {/* Indicator Matrix */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-                <div className="p-2 border rounded">MACD: <b>{tech.macd?.signal}</b></div>
-                <div className="p-2 border rounded">Supertrend: <b>{tech.supertrend?.signal}</b></div>
-                <div className="p-2 border rounded">Ichimoku: <b>{tech.ichimoku?.signal}</b></div>
-                <div className="p-2 border rounded">Parabolic SAR: <b>{tech.psar?.signal}</b></div>
-                <div className="p-2 border rounded">ADX: <b>{tech.adx?.value} ({tech.adx?.signal})</b></div>
-                <div className="p-2 border rounded">Stochastic: <b>{tech.stoch?.k} ({tech.stoch?.signal})</b></div>
-                <div className="p-2 border rounded">CCI / %R: <b>{tech.cci?.value} / {tech.willr?.value}</b></div>
-                <div className="p-2 border rounded">VWAP: <b>₹{tech.vwap?.value}</b></div>
-                <div className="p-2 border rounded">BB Pos: <b>{tech.bb?.position}%</b></div>
-                <div className="p-2 border rounded">OBV: <b>{tech.obv?.trend}</b></div>
-                <div className="p-2 border rounded">Fib 61.8%: <b>₹{tech.fibonacci?.golden_ratio}</b></div>
-                <div className="p-2 border rounded">S / R: <b>₹{tech.sr?.support} / ₹{tech.sr?.resistance}</b></div>
-              </div>
-            </CardContent>
-          </Card>
-
-          {/* AI Council & 50/50 Savings */}
-          <div className="space-y-4">
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-base flex items-center gap-2">
-                  <Cpu className="h-4 w-4 text-purple-500" />
-                  Self-Learning AI Council
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-2 text-xs">
-                {result.ai_council && (
-                  <div className="p-2 rounded bg-muted mb-2">
-                    Consensus: <b>{result.ai_council.action}</b> ({result.ai_council.confidence}%)
-                  </div>
-                )}
-                {councilWeights?.weights ? (
-                  Object.values(councilWeights.weights).map((w: CouncilWeightRow) => (
-                    <div key={w.model_id} className="flex justify-between items-center border-b pb-1">
-                      <span>
-                        {w.model_id} {w.configured ? "✓" : "(key unset)"}
-                      </span>
-                      <span className="font-mono">
-                        w={w.weight.toFixed(2)} | WR={w.win_rate_pct ?? "—"}%
-                      </span>
-                    </div>
-                  ))
-                ) : (
-                  <p className="text-muted-foreground">
-                    Enable &quot;Include AI Council&quot; above to view multi-model weights and consensus.
-                  </p>
-                )}
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-base flex items-center gap-2">
-                  <PiggyBank className="h-4 w-4 text-emerald-500" />
-                  50/50 Profit-to-Savings Vault
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-3 text-sm">
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">Total Protected Savings:</span>
-                  <span className="font-bold text-emerald-500">
-                    ₹{(savings?.total_saved_inr ?? 0).toLocaleString("en-IN")}
-                  </span>
-                </div>
-                <div className="flex gap-2">
-                  <Input
-                    type="number"
-                    placeholder="Realized profit ₹"
-                    value={sweepProfit}
-                    onChange={(e) => setSweepProfit(e.target.value)}
-                  />
-                  <Button variant="secondary" onClick={handleSweep}>
-                    Sweep 50%
-                  </Button>
-                </div>
-              </CardContent>
-            </Card>
-          </div>
-        </div>
-        </>
-      )}
-
-      {/* 4-Module Cash Equity Move Predictor */}
+      {/* 4-Module Cash Equity Move Predictor (always visible at top of results) */}
       {swingPred && (
         <Card className="border-primary/25">
           <CardHeader className="pb-3">
             <CardTitle className="flex flex-wrap items-center justify-between gap-2 text-base">
               <span className="flex items-center gap-2">
                 <Radar className="h-5 w-5 text-primary" />
-                Cash Swing Move Predictor (5D / 10D / 20D Advance Engine)
+                Cash Swing Move Predictor (5D / 10D / 20D Advance Engine) — {swingPred.ticker}
               </span>
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 <Badge
@@ -686,6 +554,138 @@ export default function TechnicalsGuardPage() {
             </div>
           </CardContent>
         </Card>
+      )}
+
+      {tech && dec && (
+        <>
+          <InteractiveStockChart
+            symbol={chartSymbol}
+            height={420}
+            supportResistance={tech?.sr ? { support: tech.sr.support, resistance: tech.sr.resistance } : undefined}
+          />
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          {/* Verdict Card */}
+          <Card className="lg:col-span-2">
+            <CardHeader>
+              <CardTitle className="flex items-center justify-between">
+                <span>
+                  {tech.symbol} — ₹{tech.price}
+                </span>
+                <div className="flex items-center gap-2">
+                  <Badge variant="outline" title={dec.layer}>{formatLayerLabel(dec.layer)}</Badge>
+                  <Badge className="text-base px-3 py-1">
+                    {dec.action} ({dec.confidence}%)
+                  </Badge>
+                </div>
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <p className="text-sm">{dec.reason}</p>
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm">
+                <div className="p-3 rounded-lg bg-muted/50">
+                  <div className="text-xs text-muted-foreground">Composite Score</div>
+                  <div className="text-lg font-bold">{tech.score} / 100</div>
+                  <div className="text-xs text-muted-foreground">{tech.signals?.bull_pct}% bullish</div>
+                </div>
+                <div className="p-3 rounded-lg bg-muted/50">
+                  <div className="text-xs text-muted-foreground">Trend & Regime</div>
+                  <div className="text-lg font-bold">{tech.trend_bias}</div>
+                  <div className="text-xs text-muted-foreground">Market: {result.market?.regime}</div>
+                </div>
+                <div className="p-3 rounded-lg bg-muted/50">
+                  <div className="text-xs text-muted-foreground">Reversal Odds</div>
+                  <div className="text-lg font-bold">{tech.reversal_prob}%</div>
+                  <div className="text-xs text-muted-foreground">RSI: {tech.rsi?.value}</div>
+                </div>
+                <div className="p-3 rounded-lg bg-muted/50">
+                  <div className="text-xs text-muted-foreground">ATR Trade Plan</div>
+                  <div className="text-sm font-semibold">SL ₹{tp?.sl_2atr} | T1 ₹{tp?.target_1}</div>
+                  <div className="text-xs text-muted-foreground">R:R 1:{tp?.rr_ratio}</div>
+                </div>
+              </div>
+
+              {/* Indicator Matrix */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                <div className="p-2 border rounded">MACD: <b>{tech.macd?.signal}</b></div>
+                <div className="p-2 border rounded">Supertrend: <b>{tech.supertrend?.signal}</b></div>
+                <div className="p-2 border rounded">Ichimoku: <b>{tech.ichimoku?.signal}</b></div>
+                <div className="p-2 border rounded">Parabolic SAR: <b>{tech.psar?.signal}</b></div>
+                <div className="p-2 border rounded">ADX: <b>{tech.adx?.value} ({tech.adx?.signal})</b></div>
+                <div className="p-2 border rounded">Stochastic: <b>{tech.stoch?.k} ({tech.stoch?.signal})</b></div>
+                <div className="p-2 border rounded">CCI / %R: <b>{tech.cci?.value} / {tech.willr?.value}</b></div>
+                <div className="p-2 border rounded">VWAP: <b>₹{tech.vwap?.value}</b></div>
+                <div className="p-2 border rounded">BB Pos: <b>{tech.bb?.position}%</b></div>
+                <div className="p-2 border rounded">OBV: <b>{tech.obv?.trend}</b></div>
+                <div className="p-2 border rounded">Fib 61.8%: <b>₹{tech.fibonacci?.golden_ratio}</b></div>
+                <div className="p-2 border rounded">S / R: <b>₹{tech.sr?.support} / ₹{tech.sr?.resistance}</b></div>
+              </div>
+            </CardContent>
+          </Card>
+
+          {/* AI Council & 50/50 Savings */}
+          <div className="space-y-4">
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base flex items-center gap-2">
+                  <Cpu className="h-4 w-4 text-purple-500" />
+                  Self-Learning AI Council
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-2 text-xs">
+                {result.ai_council && (
+                  <div className="p-2 rounded bg-muted mb-2">
+                    Consensus: <b>{result.ai_council.action}</b> ({result.ai_council.confidence}%)
+                  </div>
+                )}
+                {councilWeights?.weights ? (
+                  Object.values(councilWeights.weights).map((w: CouncilWeightRow) => (
+                    <div key={w.model_id} className="flex justify-between items-center border-b pb-1">
+                      <span>
+                        {w.model_id} {w.configured ? "✓" : "(key unset)"}
+                      </span>
+                      <span className="font-mono">
+                        w={w.weight.toFixed(2)} | WR={w.win_rate_pct ?? "—"}%
+                      </span>
+                    </div>
+                  ))
+                ) : (
+                  <p className="text-muted-foreground">
+                    Enable &quot;Include AI Council&quot; above to view multi-model weights and consensus.
+                  </p>
+                )}
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base flex items-center gap-2">
+                  <PiggyBank className="h-4 w-4 text-emerald-500" />
+                  50/50 Profit-to-Savings Vault
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-3 text-sm">
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Total Protected Savings:</span>
+                  <span className="font-bold text-emerald-500">
+                    ₹{(savings?.total_saved_inr ?? 0).toLocaleString("en-IN")}
+                  </span>
+                </div>
+                <div className="flex gap-2">
+                  <Input
+                    type="number"
+                    placeholder="Realized profit ₹"
+                    value={sweepProfit}
+                    onChange={(e) => setSweepProfit(e.target.value)}
+                  />
+                  <Button variant="secondary" onClick={handleSweep}>
+                    Sweep 50%
+                  </Button>
+                </div>
+              </CardContent>
+            </Card>
+          </div>
+        </div>
+        </>
       )}
 
       {/* Portfolio Shield */}
