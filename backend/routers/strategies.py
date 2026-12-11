@@ -9,6 +9,7 @@ from backend.cyclical import (
     analyze_day_of_week,
     analyze_sector_rotation,
     backtest_seasonal_strategy,
+    scan_seasonal_opportunities,
 )
 
 router = APIRouter(prefix="/api/strategies", tags=["strategies"])
@@ -213,6 +214,16 @@ def get_sector_rotation(
 ):
     """Analyze sector rotation — which sectors are in favor. FREE — no AI cost."""
     return analyze_sector_rotation(months, ytd=ytd)
+
+
+@router.get("/cyclical/opportunities")
+def get_seasonal_opportunities(
+    universe: str = Query("nifty100_plus_csv", description="Universe slug to scan"),
+    years: int = Query(5, description="Years of history to analyze"),
+    month: int | None = Query(None, description="Target month 1-12 (defaults to current IST month)"),
+):
+    """Scan a stock universe to find which symbols to BUY NOW based on multi-year monthly seasonality."""
+    return scan_seasonal_opportunities(universe=universe, years=years, month=month)
 
 
 @router.post("/cyclical/backtest-seasonal")

@@ -13,6 +13,9 @@ _SECTOR_ROTATION_LOCK = threading.Lock()
 _SECTOR_ROTATION_CACHE: dict[tuple[str, int], tuple[float, dict]] = {}
 _SECTOR_ROTATION_TTL = 600.0
 
+_OPPORTUNITIES_LOCK = threading.Lock()
+_OPPORTUNITIES_CACHE: dict[tuple[str, int, int, int], tuple[float, dict]] = {}
+
 MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
 SECTOR_MAP = {
@@ -422,3 +425,221 @@ def backtest_seasonal_strategy(ticker: str, buy_months: list[int], sell_months: 
         "avg_return_per_trade": round(total_return / len(trades), 2) if trades else 0,
         "trades": trades,
     }
+
+
+def scan_seasonal_opportunities(
+    universe: str = "nifty100_plus_csv",
+    years: int = 5,
+    month: int | None = None,
+) -> dict:
+    """Scan a stock universe to find which symbols to BUY NOW based on multi-year monthly seasonality.
+
+    Evaluates every ticker in the selected universe across N years of historical OHLCV data,
+    returning current-month stats, year-by-year month returns, next-month outlook, and 50/200 SMA trend context.
+    """
+    from backend.universe_store import BUILTIN_LABELS, resolve_universe_tickers
+
+    now_ist = datetime.now(IST)
+    current_year = now_ist.year
+    years_int = max(2, min(10, int(years or 5)))
+    target_month = int(month) if month and 1 <= int(month) <= 12 else now_ist.month
+    next_month = 1 if target_month == 12 else target_month + 1
+    next2_month = 1 if next_month == 12 else next_month + 1
+
+    universe_key = (universe or "nifty100_plus_csv").strip().lower()
+    cache_key = (universe_key, years_int, target_month, current_year)
+    now = time.monotonic()
+    with _OPPORTUNITIES_LOCK:
+        cached = _OPPORTUNITIES_CACHE.get(cache_key)
+        if cached and (now - cached[0]) < _SECTOR_ROTATION_TTL:
+            return cached[1]
+
+    raw_tickers = resolve_universe_tickers(universe_key)
+    symbols = [normalize_ticker(t) for t in raw_tickers if t]
+    symbols = list(dict.fromkeys(symbols))
+    if not symbols:
+        return {"error": f"No symbols found for universe '{universe}'"}
+
+    histories = prefetch_histories(symbols, period=f"{years_int}y", max_workers=12)
+
+    all_years_seen: set[int] = set()
+    latest_dates: list[str] = []
+    items: list[dict] = []
+
+    for sym in symbols:
+        hist = histories.get(sym)
+        if hist is None or hist.empty or len(hist) < 60 or "Close" not in hist.columns:
+            continue
+        df = hist.dropna(subset=["Close"]).copy()
+        if df.empty or len(df) < 60:
+            continue
+
+        closes = df["Close"].astype(float).values
+        current_price = float(closes[-1])
+        if not (math.isfinite(current_price) and current_price > 0):
+            continue
+
+        sma50 = float(np.mean(closes[-50:])) if len(closes) >= 50 else None
+        sma200 = float(np.mean(closes[-200:])) if len(closes) >= 200 else None
+        above_sma50 = bool(sma50 is not None and math.isfinite(sma50) and current_price >= sma50)
+        above_sma200 = bool(sma200 is not None and math.isfinite(sma200) and current_price >= sma200)
+
+        # Current-year YTD return
+        ytd_summary = _extract_ytd_baseline(df, current_year)
+        ytd_return_pct = ytd_summary["ytd_return_pct"] if ytd_summary else None
+
+        df["Month"] = df.index.month
+        df["Year"] = df.index.year
+
+        monthly_returns_by_yr: dict[int, dict[int, float]] = defaultdict(dict)
+        for yr in sorted(df["Year"].unique()):
+            yr_int = int(yr)
+            for m in (target_month, next_month, next2_month):
+                m_df = df[(df["Year"] == yr) & (df["Month"] == m)]
+                # Allow current live/partial month even with fewer sessions; require >5 bars for completed months
+                min_bars = 1 if (yr_int == current_year and m == now_ist.month) else 5
+                if len(m_df) < min_bars:
+                    continue
+                end_c = float(m_df["Close"].iloc[-1])
+                if len(m_df) >= 2:
+                    start_c = float(m_df["Close"].iloc[0])
+                elif "Open" in m_df.columns and math.isfinite(float(m_df["Open"].iloc[0])) and float(m_df["Open"].iloc[0]) > 0:
+                    start_c = float(m_df["Open"].iloc[0])
+                else:
+                    start_c = end_c
+                if math.isfinite(start_c) and math.isfinite(end_c) and start_c > 0:
+                    ret = float((end_c / start_c - 1) * 100)
+                    if math.isfinite(ret):
+                        monthly_returns_by_yr[m][yr_int] = round(ret, 2)
+                        if m == target_month:
+                            all_years_seen.add(yr_int)
+
+        target_yr_map = monthly_returns_by_yr.get(target_month, {})
+        if len(target_yr_map) < 2:
+            continue
+
+        target_vals = list(target_yr_map.values())
+        avg_ret = round(float(np.mean(target_vals)), 2)
+        win_count = sum(1 for v in target_vals if v > 0)
+        win_rate = round(float(win_count / len(target_vals) * 100), 1)
+        best_ret = round(float(max(target_vals)), 2)
+        worst_ret = round(float(min(target_vals)), 2)
+
+        next_vals = list(monthly_returns_by_yr.get(next_month, {}).values())
+        next_avg = round(float(np.mean(next_vals)), 2) if next_vals else 0.0
+        next_win = round(float(sum(1 for v in next_vals if v > 0) / len(next_vals) * 100), 1) if next_vals else 0.0
+
+        next2_vals = list(monthly_returns_by_yr.get(next2_month, {}).values())
+        next2_avg = round(float(np.mean(next2_vals)), 2) if next2_vals else 0.0
+
+        outlook_3m_pct = round(avg_ret + next_avg + next2_avg, 2)
+
+        if avg_ret > 1.0 and win_rate > 60.0:
+            signal = "BULLISH"
+        elif avg_ret < -1.0 and win_rate < 40.0:
+            signal = "BEARISH"
+        else:
+            signal = "NEUTRAL"
+
+        if (avg_ret >= 1.0 and win_rate > 60.0) or (avg_ret >= 2.0 and win_rate >= 60.0):
+            action = "BUY_NOW"
+        elif avg_ret >= -1.0 and next_avg >= 1.5 and next_win >= 60.0:
+            action = "PRE_RALLY"
+        elif avg_ret > 0 and win_rate >= 50.0:
+            action = "WATCH"
+        elif avg_ret < -1.0 and win_rate < 45.0:
+            action = "AVOID"
+        else:
+            action = "NEUTRAL"
+
+        buy_score = round(
+            avg_ret * 2.0
+            + (win_rate - 50.0) * 0.25
+            + next_avg * 0.8
+            + (2.0 if above_sma50 else -0.5)
+            + (1.0 if above_sma200 else 0.0),
+            2,
+        )
+
+        last_dt = str(df.index[-1])[:10]
+        latest_dates.append(last_dt)
+
+        items.append({
+            "ticker": sym,
+            "symbol": sym.replace(".NS", "").replace(".BO", ""),
+            "current_price": round(current_price, 2),
+            "ytd_return_pct": ytd_return_pct,
+            "above_sma50": above_sma50,
+            "above_sma200": above_sma200,
+            "target_month": target_month,
+            "month_name": MONTH_NAMES[target_month - 1],
+            "avg_return_pct": avg_ret,
+            "win_rate": win_rate,
+            "win_count": win_count,
+            "sample_years": len(target_vals),
+            "best_return": best_ret,
+            "worst_return": worst_ret,
+            "current_year_return_pct": target_yr_map.get(current_year),
+            "yearly_returns": {str(yr): target_yr_map[yr] for yr in sorted(target_yr_map.keys(), reverse=True)},
+            "next_month": next_month,
+            "next_month_name": MONTH_NAMES[next_month - 1],
+            "next_month_avg_pct": next_avg,
+            "next_month_win_rate": next_win,
+            "outlook_3m_pct": outlook_3m_pct,
+            "signal": signal,
+            "action": action,
+            "buy_score": buy_score,
+        })
+
+    years_list = sorted(all_years_seen, reverse=True)
+    items.sort(
+        key=lambda x: (
+            0 if x["action"] == "BUY_NOW" else (1 if x["action"] == "PRE_RALLY" else (2 if x["action"] == "WATCH" else (3 if x["action"] == "NEUTRAL" else 4))),
+            -x["buy_score"],
+        )
+    )
+
+    buy_now = sorted(
+        [x for x in items if x["action"] == "BUY_NOW"],
+        key=lambda x: (-x["win_rate"], -x["avg_return_pct"], -x["buy_score"]),
+    )
+    pre_rally = sorted(
+        [x for x in items if x["action"] == "PRE_RALLY"],
+        key=lambda x: (-x["next_month_win_rate"], -x["next_month_avg_pct"]),
+    )
+    avoid = sorted(
+        [x for x in items if x["action"] == "AVOID"],
+        key=lambda x: (x["avg_return_pct"], x["win_rate"]),
+    )
+
+    payload = {
+        "universe": universe_key,
+        "universe_label": BUILTIN_LABELS.get(universe_key, universe_key.upper()),
+        "total_scanned": len(items),
+        "years_analyzed": years_int,
+        "years_list": years_list,
+        "current_year": int(current_year),
+        "target_month": target_month,
+        "target_month_name": MONTH_NAMES[target_month - 1],
+        "next_month": next_month,
+        "next_month_name": MONTH_NAMES[next_month - 1],
+        "next2_month_name": MONTH_NAMES[next2_month - 1],
+        "data_as_of": max(latest_dates) if latest_dates else None,
+        "counts": {
+            "buy_now": len(buy_now),
+            "pre_rally": len(pre_rally),
+            "watch": sum(1 for x in items if x["action"] == "WATCH"),
+            "avoid": len(avoid),
+            "total": len(items),
+        },
+        "buy_now": buy_now,
+        "pre_rally": pre_rally,
+        "avoid": avoid,
+        "items": items,
+    }
+
+    if items:
+        with _OPPORTUNITIES_LOCK:
+            _OPPORTUNITIES_CACHE[cache_key] = (time.monotonic(), payload)
+    return payload
+

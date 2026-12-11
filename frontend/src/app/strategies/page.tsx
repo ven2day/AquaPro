@@ -353,8 +353,8 @@ export default function StrategiesPage() {
                 <div className="flex items-center gap-2.5">
                   <BarChart3 className="h-4 w-4 text-teal-500 shrink-0" />
                   <div>
-                    <p className="text-sm font-semibold">Monthly Seasonality &amp; Sectors</p>
-                    <p className="text-xs text-muted-foreground">5-year calendar-month win rates &amp; sector rotation</p>
+                    <p className="text-sm font-semibold">Seasonal Buy Screener &amp; Sectors</p>
+                    <p className="text-xs text-muted-foreground">What to buy now (5Y history), 2026 YTD &amp; sector rotation</p>
                   </div>
                 </div>
                 <ArrowRight className="h-4 w-4 text-muted-foreground shrink-0" />

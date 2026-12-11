@@ -94,3 +94,58 @@ def test_day_of_week_and_sector_rotation_ytd_only():
     assert sec["year"] == 2026
     assert len(sec["sectors"]) > 0
     assert sec["end_date"] == "2026-12-11"
+
+
+def test_scan_seasonal_opportunities_classifies_buy_and_avoid():
+    from backend.cyclical import IST, _OPPORTUNITIES_CACHE, scan_seasonal_opportunities
+
+    _OPPORTUNITIES_CACHE.clear()
+    idx = pd.date_range("2022-01-03", "2026-12-11", freq="B")
+
+    def _make_stock(dec_boost: float) -> pd.DataFrame:
+        close = np.full(len(idx), 1000.0)
+        # Apply a positive or negative drift across each December
+        val = 1000.0
+        for i, ts in enumerate(idx):
+            if ts.month == 12:
+                val *= 1.0 + (dec_boost / 20.0)
+            close[i] = val
+        return pd.DataFrame(
+            {
+                "Open": close - 1.0,
+                "High": close + 3.0,
+                "Low": close - 3.0,
+                "Close": close,
+                "Volume": np.full(len(idx), 100_000.0),
+            },
+            index=idx,
+        )
+
+    bull_df = _make_stock(0.06)
+    bear_df = _make_stock(-0.05)
+
+    def fake_prefetch(syms, period="5y", max_workers=12):
+        return {
+            "BULLCO.NS": bull_df,
+            "BEARCO.NS": bear_df,
+        }
+
+    fake_now = IST.localize(datetime(2026, 12, 11, 15, 30))
+    with (
+        patch("backend.universe_store.resolve_universe_tickers", return_value=["BULLCO", "BEARCO"]),
+        patch("backend.cyclical.prefetch_histories", side_effect=fake_prefetch),
+        patch("backend.cyclical.datetime") as mock_dt,
+    ):
+        mock_dt.now.return_value = fake_now
+        out = scan_seasonal_opportunities(universe="nifty50", years=5, month=12)
+
+    assert "error" not in out
+    assert out["target_month"] == 12
+    assert out["target_month_name"] == "Dec"
+    assert out["total_scanned"] == 2
+    assert out["counts"]["buy_now"] == 1
+    assert out["counts"]["avoid"] == 1
+    assert out["buy_now"][0]["symbol"] == "BULLCO"
+    assert out["buy_now"][0]["win_rate"] == 100.0
+    assert "2026" in out["buy_now"][0]["yearly_returns"]
+    assert out["avoid"][0]["symbol"] == "BEARCO"

@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { getMonthlySeasonality, getDayOfWeek, getSectorRotation, backtestSeasonal } from "@/lib/api";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { getMonthlySeasonality, getDayOfWeek, getSectorRotation, getSeasonalOpportunities, backtestSeasonal } from "@/lib/api";
+import { useRecommendationWorkflowStore } from "@/lib/store";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -9,8 +10,9 @@ import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { TickerSearch } from "@/components/TickerSearch";
+import { UniversePicker } from "@/components/UniversePicker";
 import { HelpSection } from "@/components/HelpSection";
-import { Loader2, BarChart3, TrendingUp, TrendingDown, Target, ArrowLeft, AlertCircle, Calendar } from "lucide-react";
+import { Loader2, BarChart3, TrendingUp, TrendingDown, Target, ArrowLeft, AlertCircle, Calendar, Sparkles, Search, ExternalLink } from "lucide-react";
 import Link from "next/link";
 import { toast } from "sonner";
 import { statusColors, splitStatusColor } from "@/lib/status-colors";
@@ -144,8 +146,64 @@ interface SeasonalBacktest {
   trades: SeasonalTrade[];
 }
 
+/** GET /api/strategies/cyclical/opportunities */
+interface SeasonalOpportunity {
+  ticker: string;
+  symbol: string;
+  current_price: number;
+  ytd_return_pct?: number | null;
+  above_sma50: boolean;
+  above_sma200: boolean;
+  target_month: number;
+  month_name: string;
+  avg_return_pct: number;
+  win_rate: number;
+  win_count: number;
+  sample_years: number;
+  best_return: number;
+  worst_return: number;
+  current_year_return_pct?: number | null;
+  yearly_returns?: Record<string, number>;
+  next_month: number;
+  next_month_name: string;
+  next_month_avg_pct: number;
+  next_month_win_rate: number;
+  outlook_3m_pct: number;
+  signal: "BULLISH" | "BEARISH" | "NEUTRAL";
+  action: "BUY_NOW" | "PRE_RALLY" | "WATCH" | "NEUTRAL" | "AVOID";
+  buy_score: number;
+}
+
+interface SeasonalOpportunitiesResponse {
+  error?: string;
+  universe: string;
+  universe_label: string;
+  total_scanned: number;
+  years_analyzed: number;
+  years_list: number[];
+  current_year: number;
+  target_month: number;
+  target_month_name: string;
+  next_month: number;
+  next_month_name: string;
+  next2_month_name?: string;
+  data_as_of?: string | null;
+  counts: {
+    buy_now: number;
+    pre_rally: number;
+    watch: number;
+    avoid: number;
+    total: number;
+  };
+  buy_now: SeasonalOpportunity[];
+  pre_rally: SeasonalOpportunity[];
+  avoid: SeasonalOpportunity[];
+  items: SeasonalOpportunity[];
+}
+
 type StockHorizon = "ytd" | "1y" | "3y" | "5y";
 type SectorHorizon = "ytd" | "1m" | "3m" | "6m" | "1y";
+type OppFilter = "buy_and_pre" | "buy_now" | "pre_rally" | "avoid" | "all";
 
 // "+1.2%" for a gain, "-0.4%" for a loss
 function signedPct(n: number): string {
@@ -384,10 +442,39 @@ const signalColors: Record<string, string> = {
   WEAK: "bg-red-100 text-red-800 border-red-300 dark:bg-red-950/40 dark:text-red-300 dark:border-red-800",
 };
 
+const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+const ACTION_BADGES: Record<SeasonalOpportunity["action"], { label: string; className: string }> = {
+  BUY_NOW: {
+    label: "BUY NOW",
+    className: "bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950/70 dark:text-emerald-300 dark:border-emerald-700",
+  },
+  PRE_RALLY: {
+    label: "PRE-RALLY",
+    className: "bg-sky-100 text-sky-800 border-sky-300 dark:bg-sky-950/70 dark:text-sky-300 dark:border-sky-700",
+  },
+  WATCH: {
+    label: "POSITIVE",
+    className: "bg-teal-100 text-teal-800 border-teal-300 dark:bg-teal-950/60 dark:text-teal-300 dark:border-teal-700",
+  },
+  NEUTRAL: {
+    label: "NEUTRAL",
+    className: statusColors.neutral,
+  },
+  AVOID: {
+    label: "AVOID",
+    className: statusColors.bearish,
+  },
+};
+
 const cyclicalHelp = [
   {
+    question: "How do I find which symbols to BUY NOW from historical data?",
+    answer: "Use the 'What to Buy Now' tab to scan every stock in NIFTY 100 + your CSV list across the last 5 years.\n\n• BUY NOW = stocks where this calendar month has averaged >1% return with >60% historical win rate (e.g., 4/5 or 5/5 positive years), with every individual year's return shown inline.\n• PRE-RALLY = stocks that are calm this month but historically surge next month — ideal for early entry.\n• Toggle 'Above 50 SMA Only' to filter for seasonal winners that are also in an active technical uptrend.",
+  },
+  {
     question: "How do I see Current Year (2026 YTD) vs Last 5 Years?",
-    answer: "By default, AquaPro fetches 5 years of daily prices and displays BOTH the 2026 Year-to-Date (YTD) breakdown card AND a '2026 Return' vs '5Y Avg' column in the Monthly Seasonality table.\n\nUse the horizon pills at the top (This Year 2026 YTD · 1Y · 3Y · 5Y) to isolate Monthly Returns and Day-of-Week patterns purely to 2026 YTD or any lookback window. Sector Rotation also defaults to 2026 YTD so you see which NSE sectors led this year.",
+    answer: "On the Stock Seasonality tab, AquaPro fetches 5 years of daily prices and displays BOTH the 2026 Year-to-Date (YTD) breakdown card AND every individual year (2026..2021) next to the 5Y Avg column.\n\nUse the horizon pills at the top (This Year 2026 YTD · 1Y · 3Y · 5Y) to isolate Monthly Returns and Day-of-Week patterns purely to 2026 YTD or any lookback window. Sector Rotation also defaults to 2026 YTD so you see which NSE sectors led this year.",
   },
   {
     question: "What is monthly seasonality?",
@@ -403,6 +490,23 @@ const QUICK_CYCLICAL_TICKERS = ["RELIANCE", "TCS", "HDFCBANK", "INFY", "ICICIBAN
 
 export default function CyclicalPage() {
   const currentYear = new Date().getFullYear();
+  const currentMonthNum = new Date().getMonth() + 1;
+  const workflowUniverse = useRecommendationWorkflowStore((s) => s.universe);
+
+  const [activeTab, setActiveTab] = useState<"screener" | "stock" | "sectors">("screener");
+
+  // Buy Now Screener state
+  const [oppUniverse, setOppUniverse] = useState<string>(workflowUniverse || "nifty100_plus_csv");
+  const [oppYears, setOppYears] = useState<number>(5);
+  const [oppMonth, setOppMonth] = useState<number>(currentMonthNum);
+  const [oppFilter, setOppFilter] = useState<OppFilter>("buy_and_pre");
+  const [oppAboveSma50, setOppAboveSma50] = useState<boolean>(false);
+  const [oppSearch, setOppSearch] = useState<string>("");
+  const [oppLoading, setOppLoading] = useState<boolean>(false);
+  const [oppData, setOppData] = useState<SeasonalOpportunitiesResponse | null>(null);
+  const [oppError, setOppError] = useState<string | null>(null);
+
+  // Single-Stock Seasonality state
   const [ticker, setTicker] = useState("RELIANCE");
   const [stockHorizon, setStockHorizon] = useState<StockHorizon>("5y");
   const [sectorHorizon, setSectorHorizon] = useState<SectorHorizon>("ytd");
@@ -417,6 +521,26 @@ export default function CyclicalPage() {
   const [backtestResult, setBacktestResult] = useState<SeasonalBacktest | null>(null);
   const [buyMonths, setBuyMonths] = useState("");
   const [sellMonths, setSellMonths] = useState("");
+
+  const runOpportunitiesScan = useCallback(async (univ: string, yrs: number, m: number) => {
+    setOppLoading(true);
+    setOppError(null);
+    try {
+      const res = (await getSeasonalOpportunities(univ, yrs, m)) as SeasonalOpportunitiesResponse;
+      if (res?.error) {
+        setOppData(null);
+        setOppError(res.error);
+      } else {
+        setOppData(res);
+      }
+    } catch (e) {
+      const msg = errorMessage(e, "Failed to scan seasonal buy opportunities");
+      setOppError(msg);
+      toast.error(msg);
+    } finally {
+      setOppLoading(false);
+    }
+  }, []);
 
   const runAnalyze = useCallback(async (targetTicker: string, horizon: StockHorizon) => {
     const clean = targetTicker.trim();
@@ -502,9 +626,41 @@ export default function CyclicalPage() {
   }, []);
 
   useEffect(() => {
+    void runOpportunitiesScan(oppUniverse, oppYears, oppMonth);
+  }, [runOpportunitiesScan, oppUniverse, oppYears, oppMonth]);
+
+  useEffect(() => {
     void runAnalyze("RELIANCE", "5y");
     void handleSectorScan("ytd");
   }, [runAnalyze, handleSectorScan]);
+
+  const handleInspectStock = (sym: string) => {
+    setTicker(sym);
+    setActiveTab("stock");
+    void runAnalyze(sym, stockHorizon);
+  };
+
+  const filteredOpportunities = useMemo(() => {
+    if (!oppData?.items) return [];
+    let list = oppData.items;
+    if (oppFilter === "buy_now") {
+      list = oppData.buy_now || list.filter((x) => x.action === "BUY_NOW");
+    } else if (oppFilter === "pre_rally") {
+      list = oppData.pre_rally || list.filter((x) => x.action === "PRE_RALLY");
+    } else if (oppFilter === "buy_and_pre") {
+      list = list.filter((x) => x.action === "BUY_NOW" || x.action === "PRE_RALLY");
+    } else if (oppFilter === "avoid") {
+      list = oppData.avoid || list.filter((x) => x.action === "AVOID");
+    }
+    if (oppAboveSma50) {
+      list = list.filter((x) => x.above_sma50);
+    }
+    const q = oppSearch.trim().toUpperCase();
+    if (q) {
+      list = list.filter((x) => x.symbol.includes(q) || x.ticker.toUpperCase().includes(q));
+    }
+    return list;
+  }, [oppData, oppFilter, oppAboveSma50, oppSearch]);
 
   const handleBacktest = async () => {
     if (!ticker.trim() || !buyMonths || !sellMonths) {
@@ -523,23 +679,397 @@ export default function CyclicalPage() {
 
   return (
     <div className="p-6 space-y-6">
-      <div className="flex items-center gap-3">
-        <Link href="/strategies" className={buttonVariants({ variant: "ghost", size: "sm" })}>
-          <ArrowLeft className="h-4 w-4 mr-1" /> Strategies
-        </Link>
-        <div>
-          <h1 className="text-2xl font-bold">Cyclical Patterns</h1>
-          <p className="text-sm text-muted-foreground">
-            {currentYear} YTD performance vs multi-year monthly seasonality, day-of-week patterns, and sector rotation. All FREE.
-          </p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <Link href="/strategies" className={buttonVariants({ variant: "ghost", size: "sm" })}>
+            <ArrowLeft className="h-4 w-4 mr-1" /> Strategies
+          </Link>
+          <div>
+            <h1 className="text-2xl font-bold">Cyclical Patterns</h1>
+            <p className="text-sm text-muted-foreground">
+              Historical seasonal buy screener, {currentYear} YTD vs 5-year monthly seasonality, day-of-week patterns, and sector rotation. All FREE.
+            </p>
+          </div>
         </div>
       </div>
 
-      <Tabs defaultValue="stock">
+      <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as "screener" | "stock" | "sectors")}>
         <TabsList>
-          <TabsTrigger value="stock">Stock Seasonality</TabsTrigger>
+          <TabsTrigger value="screener" className="gap-1.5">
+            <Sparkles className="h-3.5 w-3.5 text-emerald-500" />
+            What to Buy Now
+            {oppData?.counts && (
+              <Badge variant="outline" className="ml-1 text-[10px] px-1.5 py-0 border-emerald-500/40 text-emerald-600 dark:text-emerald-400">
+                {oppData.counts.buy_now} Buy
+              </Badge>
+            )}
+          </TabsTrigger>
+          <TabsTrigger value="stock">Stock Seasonality ({ticker.toUpperCase() || "Stock"})</TabsTrigger>
           <TabsTrigger value="sectors">Sector Rotation ({currentYear} YTD)</TabsTrigger>
         </TabsList>
+
+        {/* What to Buy Now Screener Tab */}
+        <TabsContent value="screener" className="space-y-4">
+          <Card className="overflow-visible">
+            <CardContent className="p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-medium text-muted-foreground">Universe:</span>
+                  <UniversePicker
+                    variant="buttons"
+                    value={oppUniverse}
+                    onChange={setOppUniverse}
+                    disabled={oppLoading}
+                    showUploadButton
+                  />
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="inline-flex items-center rounded-lg border border-border bg-muted/40 p-0.5">
+                    <button
+                      type="button"
+                      disabled={oppLoading}
+                      onClick={() => setOppMonth(currentMonthNum)}
+                      className={`px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors ${
+                        oppMonth === currentMonthNum
+                          ? "bg-background text-foreground shadow-xs"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      This Month ({MONTH_NAMES[currentMonthNum - 1]})
+                    </button>
+                    <button
+                      type="button"
+                      disabled={oppLoading}
+                      onClick={() => setOppMonth(currentMonthNum === 12 ? 1 : currentMonthNum + 1)}
+                      className={`px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors ${
+                        oppMonth === (currentMonthNum === 12 ? 1 : currentMonthNum + 1)
+                          ? "bg-background text-foreground shadow-xs"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      Next Month ({MONTH_NAMES[(currentMonthNum % 12)]})
+                    </button>
+                  </div>
+                  <select
+                    aria-label="Select Target Month"
+                    value={oppMonth}
+                    disabled={oppLoading}
+                    onChange={(e) => setOppMonth(Number(e.target.value))}
+                    className="h-8 rounded-md border border-border bg-background px-2 text-xs"
+                  >
+                    {MONTH_NAMES.map((mn, idx) => (
+                      <option key={mn} value={idx + 1}>
+                        {mn}
+                      </option>
+                    ))}
+                  </select>
+                  <div className="inline-flex items-center rounded-lg border border-border bg-muted/40 p-0.5">
+                    {[3, 5].map((yrs) => (
+                      <button
+                        key={yrs}
+                        type="button"
+                        disabled={oppLoading}
+                        onClick={() => setOppYears(yrs)}
+                        className={`px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors ${
+                          oppYears === yrs
+                            ? "bg-background text-foreground shadow-xs"
+                            : "text-muted-foreground hover:text-foreground"
+                        }`}
+                      >
+                        {yrs}Y History
+                      </button>
+                    ))}
+                  </div>
+                  <Button
+                    size="sm"
+                    onClick={() => void runOpportunitiesScan(oppUniverse, oppYears, oppMonth)}
+                    disabled={oppLoading}
+                  >
+                    {oppLoading ? <Loader2 className="h-4 w-4 animate-spin mr-1.5" /> : <Sparkles className="h-4 w-4 mr-1.5" />}
+                    Scan History
+                  </Button>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+
+          {oppError && (
+            <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-700 dark:text-red-300 flex items-center gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>{oppError}</span>
+            </div>
+          )}
+
+          {oppLoading && !oppData && (
+            <Card>
+              <CardContent className="p-8 flex items-center justify-center gap-2 text-sm text-muted-foreground">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                Scanning multi-year monthly seasonality across {oppUniverse.toUpperCase()}...
+              </CardContent>
+            </Card>
+          )}
+
+          {oppData && !oppData.error && (
+            <>
+              {/* Summary Buckets */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                <Card
+                  onClick={() => setOppFilter("buy_now")}
+                  className={`cursor-pointer transition-all ${statusColors.bullish} ${
+                    oppFilter === "buy_now" ? "ring-2 ring-emerald-500/60" : ""
+                  }`}
+                >
+                  <CardContent className="p-3.5">
+                    <p className="text-xs font-medium opacity-80">BUY NOW ({oppData.target_month_name})</p>
+                    <p className="text-2xl font-bold mt-0.5">{oppData.counts.buy_now}</p>
+                    <p className="text-[11px] opacity-80 mt-0.5">
+                      Avg &gt; +1% &amp; 60%+ win rate
+                    </p>
+                  </CardContent>
+                </Card>
+
+                <Card
+                  onClick={() => setOppFilter("pre_rally")}
+                  className={`cursor-pointer transition-all ${statusColors.info} ${
+                    oppFilter === "pre_rally" ? "ring-2 ring-sky-500/60" : ""
+                  }`}
+                >
+                  <CardContent className="p-3.5">
+                    <p className="text-xs font-medium opacity-80">PRE-RALLY ({oppData.next_month_name})</p>
+                    <p className="text-2xl font-bold mt-0.5">{oppData.counts.pre_rally}</p>
+                    <p className="text-[11px] opacity-80 mt-0.5">
+                      Calm now, bullish in {oppData.next_month_name}
+                    </p>
+                  </CardContent>
+                </Card>
+
+                <Card
+                  onClick={() => setOppFilter("buy_and_pre")}
+                  className={`cursor-pointer transition-all ${
+                    oppFilter === "buy_and_pre" ? "ring-2 ring-primary/50" : ""
+                  }`}
+                >
+                  <CardContent className="p-3.5">
+                    <p className="text-xs font-medium text-muted-foreground">TOP BUY CANDIDATES</p>
+                    <p className="text-2xl font-bold mt-0.5">
+                      {oppData.counts.buy_now + oppData.counts.pre_rally}
+                    </p>
+                    <p className="text-[11px] text-muted-foreground mt-0.5">
+                      Out of {oppData.total_scanned} scanned ({oppData.years_analyzed}Y)
+                    </p>
+                  </CardContent>
+                </Card>
+
+                <Card
+                  onClick={() => setOppFilter("avoid")}
+                  className={`cursor-pointer transition-all ${statusColors.bearish} ${
+                    oppFilter === "avoid" ? "ring-2 ring-rose-500/60" : ""
+                  }`}
+                >
+                  <CardContent className="p-3.5">
+                    <p className="text-xs font-medium opacity-80">AVOID ({oppData.target_month_name})</p>
+                    <p className="text-2xl font-bold mt-0.5">{oppData.counts.avoid}</p>
+                    <p className="text-[11px] opacity-80 mt-0.5">
+                      Historically weak in {oppData.target_month_name}
+                    </p>
+                  </CardContent>
+                </Card>
+              </div>
+
+              {/* Filter Bar + Table */}
+              <Card>
+                <CardHeader className="pb-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <CardTitle className="text-sm flex items-center gap-2">
+                        <span>
+                          {oppData.target_month_name} Historical Seasonal Opportunities — {oppData.universe_label}
+                        </span>
+                        {oppData.data_as_of && (
+                          <Badge variant="outline" className="text-xs">
+                            As of {oppData.data_as_of}
+                          </Badge>
+                        )}
+                      </CardTitle>
+                      <p className="text-xs text-muted-foreground mt-0.5">
+                        Click any stock row to inspect all 12 months, {currentYear} YTD, and run the 5-year backtest.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="relative">
+                        <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 top-2.5" />
+                        <Input
+                          value={oppSearch}
+                          onChange={(e) => setOppSearch(e.target.value)}
+                          placeholder="Filter symbol..."
+                          className="h-8 w-40 pl-8 text-xs"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setOppAboveSma50((v) => !v)}
+                        className={`px-2.5 py-1.5 rounded-md text-xs font-medium border transition-colors ${
+                          oppAboveSma50
+                            ? "border-emerald-500 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                            : "border-border text-muted-foreground hover:text-foreground"
+                        }`}
+                      >
+                        Above 50 SMA Only
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 pt-2">
+                    {(
+                      [
+                        { id: "buy_and_pre", label: `Buy + Pre-Rally (${oppData.counts.buy_now + oppData.counts.pre_rally})` },
+                        { id: "buy_now", label: `Buy Now (${oppData.counts.buy_now})` },
+                        { id: "pre_rally", label: `Pre-Rally ${oppData.next_month_name} (${oppData.counts.pre_rally})` },
+                        { id: "all", label: `All Ranked (${oppData.total_scanned})` },
+                        { id: "avoid", label: `Avoid (${oppData.counts.avoid})` },
+                      ] as const
+                    ).map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setOppFilter(f.id)}
+                        className={`px-2.5 py-1 rounded-md text-xs font-medium border transition-colors ${
+                          oppFilter === f.id
+                            ? "border-primary bg-primary/10 text-primary"
+                            : "border-border text-muted-foreground hover:text-foreground"
+                        }`}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+                </CardHeader>
+                <CardContent>
+                  {filteredOpportunities.length === 0 ? (
+                    <div className="py-8 text-center text-sm text-muted-foreground">
+                      No symbols match the current filter. Try switching to &quot;All Ranked&quot; or disabling &quot;Above 50 SMA Only&quot;.
+                    </div>
+                  ) : (
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>Symbol</TableHead>
+                          <TableHead>Action</TableHead>
+                          <TableHead className="text-right tabular-nums">LTP &amp; Trend</TableHead>
+                          <TableHead className="text-right tabular-nums">{oppData.target_month_name} Avg</TableHead>
+                          <TableHead className="text-right tabular-nums">Win Rate</TableHead>
+                          {(oppData.years_list || []).map((yr) => (
+                            <TableHead
+                              key={yr}
+                              className={`text-right tabular-nums ${
+                                yr === oppData.current_year ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300" : ""
+                              }`}
+                            >
+                              {yr}
+                            </TableHead>
+                          ))}
+                          <TableHead className="text-right tabular-nums border-l border-border">
+                            Next ({oppData.next_month_name})
+                          </TableHead>
+                          <TableHead className="text-right tabular-nums">3M Outlook</TableHead>
+                          <TableHead className="text-right">Details</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {filteredOpportunities.map((item) => {
+                          const badge = ACTION_BADGES[item.action] || ACTION_BADGES.NEUTRAL;
+                          return (
+                            <TableRow
+                              key={item.ticker}
+                              onClick={() => handleInspectStock(item.symbol)}
+                              className="cursor-pointer"
+                            >
+                              <TableCell className="font-semibold">
+                                <div className="flex flex-col">
+                                  <span>{item.symbol}</span>
+                                  {item.ytd_return_pct != null && (
+                                    <span className={`text-[11px] font-normal ${item.ytd_return_pct >= 0 ? "text-green-600" : "text-red-600"}`}>
+                                      {oppData.current_year} YTD: {signedPct(item.ytd_return_pct)}
+                                    </span>
+                                  )}
+                                </div>
+                              </TableCell>
+                              <TableCell>
+                                <Badge variant="outline" className={badge.className}>
+                                  {badge.label}
+                                </Badge>
+                              </TableCell>
+                              <TableCell className="text-right tabular-nums">
+                                <div className="font-medium">₹{item.current_price}</div>
+                                <div className={`text-[11px] ${item.above_sma50 ? "text-emerald-600 dark:text-emerald-400" : "text-muted-foreground"}`}>
+                                  {item.above_sma50 ? ">50 SMA" : "<50 SMA"}
+                                  {item.above_sma200 ? " · >200" : ""}
+                                </div>
+                              </TableCell>
+                              <TableCell className={`text-right tabular-nums font-bold ${item.avg_return_pct >= 0 ? "text-green-600" : "text-red-600"}`}>
+                                {signedPct(item.avg_return_pct)}
+                              </TableCell>
+                              <TableCell className="text-right tabular-nums">
+                                <span className="font-medium">{item.win_rate}%</span>
+                                <span className="text-[11px] text-muted-foreground ml-1">
+                                  ({item.win_count}/{item.sample_years})
+                                </span>
+                              </TableCell>
+                              {(oppData.years_list || []).map((yr) => {
+                                const val = item.yearly_returns?.[String(yr)];
+                                return (
+                                  <TableCell
+                                    key={yr}
+                                    className={`text-right tabular-nums text-xs ${
+                                      yr === oppData.current_year ? "bg-emerald-500/5 font-medium" : ""
+                                    } ${
+                                      val == null ? "text-muted-foreground" : val >= 0 ? "text-green-600" : "text-red-600"
+                                    }`}
+                                  >
+                                    {val != null ? signedPct(val) : "—"}
+                                  </TableCell>
+                                );
+                              })}
+                              <TableCell className="text-right tabular-nums border-l border-border">
+                                <div className={`font-medium ${item.next_month_avg_pct >= 0 ? "text-green-600" : "text-red-600"}`}>
+                                  {signedPct(item.next_month_avg_pct)}
+                                </div>
+                                <div className="text-[11px] text-muted-foreground">
+                                  {item.next_month_win_rate}% win
+                                </div>
+                              </TableCell>
+                              <TableCell className={`text-right tabular-nums font-semibold ${item.outlook_3m_pct >= 0 ? "text-green-600" : "text-red-600"}`}>
+                                {signedPct(item.outlook_3m_pct)}
+                              </TableCell>
+                              <TableCell className="text-right" onClick={(e) => e.stopPropagation()}>
+                                <div className="inline-flex items-center gap-1">
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    className="h-7 px-2 text-xs"
+                                    onClick={() => handleInspectStock(item.symbol)}
+                                  >
+                                    12M Chart
+                                  </Button>
+                                  <Link
+                                    href={`/analysis?ticker=${encodeURIComponent(item.symbol)}`}
+                                    className={buttonVariants({ variant: "ghost", size: "sm" }) + " h-7 px-2"}
+                                    title={`Deep AI analysis for ${item.symbol}`}
+                                  >
+                                    <ExternalLink className="h-3.5 w-3.5" />
+                                  </Link>
+                                </div>
+                              </TableCell>
+                            </TableRow>
+                          );
+                        })}
+                      </TableBody>
+                    </Table>
+                  )}
+                </CardContent>
+              </Card>
+            </>
+          )}
+        </TabsContent>
 
         {/* Stock Seasonality Tab */}
         <TabsContent value="stock" className="space-y-4">
@@ -810,11 +1340,22 @@ export default function CyclicalPage() {
                   return (
                     <div className="space-y-3">
                       {analysis.summary && (
-                        <div className={`p-4 rounded-lg border ${statusColors.amber}`}>
-                          <p className="text-sm font-semibold text-amber-900 dark:text-amber-200 mb-2">What To Do Now</p>
-                          {analysis.summary.split("\n\n").map((line, i) => (
-                            <p key={i} className="text-sm text-amber-800 dark:text-amber-300/90 leading-relaxed">{line}</p>
-                          ))}
+                        <div className={`p-4 rounded-lg border ${statusColors.amber} flex flex-col sm:flex-row sm:items-center justify-between gap-3`}>
+                          <div>
+                            <p className="text-sm font-semibold text-amber-900 dark:text-amber-200 mb-2">What To Do Now</p>
+                            {analysis.summary.split("\n\n").map((line, i) => (
+                              <p key={i} className="text-sm text-amber-800 dark:text-amber-300/90 leading-relaxed">{line}</p>
+                            ))}
+                          </div>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => setActiveTab("screener")}
+                            className="shrink-0 bg-background/60 border-amber-500/40 text-amber-900 dark:text-amber-200 hover:bg-background/80"
+                          >
+                            <Sparkles className="h-3.5 w-3.5 mr-1.5 text-emerald-500" />
+                            See {oppData?.counts?.buy_now ? `${oppData.counts.buy_now} ` : ""}Stocks to Buy Now
+                          </Button>
                         </div>
                       )}
 
