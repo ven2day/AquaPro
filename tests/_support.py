@@ -37,9 +37,13 @@ class IsolatedStateTestCase:
                 "TRADINGAGENTS_FRONTEND_URL",
                 "KITE_API_KEY",
                 "KITE_API_SECRET",
+                "ZERODHA_CLIENT_ID",
+                "KITE_USER_ID",
+                "KITE_CLIENT_ID",
                 "KITE_ACCESS_TOKEN",
                 "KITE_ACCESS_TOKEN_DATE",
                 "CORS_ORIGINS",
+                "GOOGLE_API_KEY",
             )
         }
         self.home = tempfile.TemporaryDirectory(prefix="tradingagents-test-home-")
@@ -48,6 +52,9 @@ class IsolatedStateTestCase:
         os.environ["TRADINGAGENTS_DB_PATH"] = self.db_path
         os.environ.pop("KITE_API_KEY", None)
         os.environ.pop("KITE_API_SECRET", None)
+        os.environ.pop("ZERODHA_CLIENT_ID", None)
+        os.environ.pop("KITE_USER_ID", None)
+        os.environ.pop("KITE_CLIENT_ID", None)
         os.environ.pop("KITE_ACCESS_TOKEN", None)
         os.environ.pop("KITE_ACCESS_TOKEN_DATE", None)
 
@@ -72,10 +79,13 @@ def configure_local_auth_environment() -> None:
     """Configure the deliberately explicit local-only auth test mode."""
 
     os.environ["TRADINGAGENTS_ENV"] = "local"
+    os.environ["TRADINGAGENTS_AUTH_MODE"] = "local"
     os.environ["TRADINGAGENTS_AUTH_SECRET"] = AUTH_SECRET
     os.environ["TRADINGAGENTS_AUTH_USERNAME"] = AUTH_USERNAME
     os.environ.pop("TRADINGAGENTS_AUTH_PASSWORD", None)
     os.environ.pop("TRADINGAGENTS_LOCAL_AUTH_SECRET", None)
+    os.environ.pop("FRONTEND_URL", None)
+    os.environ.pop("TRADINGAGENTS_FRONTEND_URL", None)
 
 
 def csrf_headers(client) -> dict[str, str]:
@@ -106,9 +116,9 @@ def login(client):
 def fresh_test_client() -> Iterator:
     """Create the application client after test auth configuration is present."""
 
-    configure_local_auth_environment()
     from fastapi.testclient import TestClient
     from backend.app import app
 
+    configure_local_auth_environment()
     with TestClient(app) as client:
         yield client

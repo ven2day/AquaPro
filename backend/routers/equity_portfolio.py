@@ -23,7 +23,7 @@ def _positions_for_review() -> list[dict]:
     view = get_positions_view()
     positions = view["positions"]
     if not positions:
-        raise HTTPException(status_code=400, detail="No positions stored. Sync from DhanHQ v2 or add positions manually first.")
+        raise HTTPException(status_code=400, detail="No positions stored. Sync from DhanHQ v2 / Zerodha Kite or add positions manually first.")
     return positions
 
 

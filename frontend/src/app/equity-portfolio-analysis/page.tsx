@@ -4,12 +4,17 @@ import { Suspense, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   authDhanTotp,
+  createKiteSession,
+  disconnectKiteSession,
   getDhanStatus,
   getEquityPortfolioReviewHistory,
+  getKiteLoginUrl,
+  getKiteStatus,
   getLatestEquityPortfolioReview,
   getPositions,
   getTelegramStatus,
   runEquityPortfolioReview,
+  saveKiteCredentials,
   saveTelegramSettings,
   sendLatestEquityPortfolioReviewTelegram,
   sendTelegramTest,
@@ -26,7 +31,9 @@ import {
   AlertTriangle,
   CheckCircle2,
   ExternalLink,
+  KeyRound,
   Loader2,
+  LogOut,
   PieChart,
   RefreshCw,
   ShieldCheck,
@@ -41,7 +48,11 @@ import { HelpSection } from "@/components/HelpSection";
 const equityHelp = [
   {
     question: "How do I get holdings into the review?",
-    answer: "Connect DhanHQ v2 in the Dhan Hub and use Sync from DhanHQ v2, or add a position manually. Sync is explicit and read-only; manual rows are preserved.",
+    answer: "Connect DhanHQ v2 or Zerodha Kite (read-only) and click Sync from DhanHQ v2 / Sync from Kite, or add a position manually. Sync is explicit and read-only; manual rows are always preserved.",
+  },
+  {
+    question: "How does Zerodha Kite authentication work?",
+    answer: "Set KITE_API_KEY, KITE_API_SECRET, and ZERODHA_CLIENT_ID in .env (or save them below), and set your Kite app Redirect URL to https://nse.ventoday.com/api/kite/callback. Zerodha requires one quick OAuth login per trading day.",
   },
   {
     question: "What does Run Review do?",
@@ -58,6 +69,22 @@ type DhanStatus = {
   masked_client_id?: string;
   token_updated_at?: string;
   auth_mode?: string;
+};
+
+type KiteStatus = {
+  configured: boolean;
+  has_api_key?: boolean;
+  has_api_secret?: boolean;
+  has_client_id?: boolean;
+  has_token?: boolean;
+  token_active: boolean;
+  token_error?: string;
+  masked_api_key?: string;
+  masked_client_id?: string;
+  user_name?: string;
+  token_date?: string;
+  token_updated_at?: string;
+  read_only?: boolean;
 };
 
 type TelegramStatus = {
@@ -308,6 +335,7 @@ function RiskPanel({ review }: { review: Review }) {
 
 function EquityPortfolioAnalysisContent() {
   const [status, setStatus] = useState<DhanStatus | null>(null);
+  const [kiteStatus, setKiteStatus] = useState<KiteStatus | null>(null);
   const [latest, setLatest] = useState<LatestReviewResponse | null>(null);
   const [telegramStatus, setTelegramStatus] = useState<TelegramStatus | null>(null);
   const [history, setHistory] = useState<Review[]>([]);
@@ -318,6 +346,13 @@ function EquityPortfolioAnalysisContent() {
   const [savingTelegram, setSavingTelegram] = useState(false);
   const [sendingTelegram, setSendingTelegram] = useState(false);
   const [refreshingDhan, setRefreshingDhan] = useState(false);
+  const [connectingKite, setConnectingKite] = useState(false);
+  const [kiteRequestToken, setKiteRequestToken] = useState("");
+  const [showKiteCreds, setShowKiteCreds] = useState(false);
+  const [kiteApiKeyInput, setKiteApiKeyInput] = useState("");
+  const [kiteApiSecretInput, setKiteApiSecretInput] = useState("");
+  const [kiteClientIdInput, setKiteClientIdInput] = useState("");
+  const [savingKiteCreds, setSavingKiteCreds] = useState(false);
   const [positionCount, setPositionCount] = useState(0);
 
   const latestReview = latest?.review || null;
@@ -325,14 +360,16 @@ function EquityPortfolioAnalysisContent() {
   const load = async () => {
     setLoading(true);
     try {
-      const [dhanStatus, telegramStatusRes, latestReviewRes, historyRes, positionsRes] = await Promise.all([
+      const [dhanStatus, kiteStatusRes, telegramStatusRes, latestReviewRes, historyRes, positionsRes] = await Promise.all([
         getDhanStatus() as Promise<DhanStatus>,
+        getKiteStatus().catch(() => null) as Promise<KiteStatus | null>,
         getTelegramStatus().catch(() => null),
         getLatestEquityPortfolioReview().catch(() => ({ found: false, review: null })),
         getEquityPortfolioReviewHistory(30).catch(() => ({ reviews: [] })),
         getPositions().catch(() => ({ count: 0 })),
       ]);
       setStatus(dhanStatus);
+      setKiteStatus(kiteStatusRes);
       setTelegramStatus(telegramStatusRes as TelegramStatus | null);
       setLatest(latestReviewRes as LatestReviewResponse);
       setHistory((historyRes as ReviewHistoryResponse).reviews || []);
@@ -345,6 +382,36 @@ function EquityPortfolioAnalysisContent() {
   };
 
   useEffect(() => {
+    const params = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+    const reqToken = params?.get("request_token") || "";
+    const kiteFlag = params?.get("kite") || "";
+    const kiteErr = params?.get("kite_error") || "";
+
+    if (reqToken) {
+      window.history.replaceState({}, "", window.location.pathname);
+      setConnectingKite(true);
+      createKiteSession({ request_token: reqToken })
+        .then(() => {
+          toast.success("Zerodha Kite connected (read-only). Click Sync from Kite to import holdings.");
+        })
+        .catch((e: unknown) => {
+          toast.error(errorMessage(e, "Zerodha Kite OAuth exchange failed"));
+        })
+        .finally(() => {
+          setConnectingKite(false);
+          load();
+        });
+      return;
+    }
+
+    if (kiteFlag === "connected") {
+      toast.success("Zerodha Kite connected (read-only). Click Sync from Kite to import holdings.");
+      window.history.replaceState({}, "", window.location.pathname);
+    } else if (kiteErr) {
+      toast.error(`Kite login failed: ${kiteErr}`);
+      window.history.replaceState({}, "", window.location.pathname);
+    }
+
     load();
   }, []);
 
@@ -358,6 +425,73 @@ function EquityPortfolioAnalysisContent() {
       toast.error(errorMessage(e, "Failed to refresh Dhan token via TOTP"));
     } finally {
       setRefreshingDhan(false);
+    }
+  };
+
+  const startKiteOAuth = async () => {
+    setConnectingKite(true);
+    try {
+      const res = (await getKiteLoginUrl()) as { login_url: string };
+      window.location.href = res.login_url;
+    } catch (e: unknown) {
+      toast.error(errorMessage(e, "Failed to start Zerodha Kite login"));
+      setConnectingKite(false);
+    }
+  };
+
+  const exchangeManualKiteToken = async () => {
+    if (!kiteRequestToken.trim()) {
+      toast.error("Paste request_token or full redirect URL first");
+      return;
+    }
+    setConnectingKite(true);
+    try {
+      await createKiteSession({ request_token: kiteRequestToken.trim() });
+      setKiteRequestToken("");
+      toast.success("Zerodha Kite session active (read-only)");
+      await load();
+    } catch (e: unknown) {
+      toast.error(errorMessage(e, "Failed to activate Zerodha Kite session"));
+    } finally {
+      setConnectingKite(false);
+    }
+  };
+
+  const disconnectKite = async () => {
+    setConnectingKite(true);
+    try {
+      await disconnectKiteSession();
+      toast.success("Zerodha Kite session disconnected");
+      await load();
+    } catch (e: unknown) {
+      toast.error(errorMessage(e, "Failed to disconnect Kite session"));
+    } finally {
+      setConnectingKite(false);
+    }
+  };
+
+  const saveKiteCredsForm = async () => {
+    if (!kiteApiKeyInput.trim() && !kiteApiSecretInput.trim() && !kiteClientIdInput.trim()) {
+      toast.error("Enter at least one Kite field to save");
+      return;
+    }
+    setSavingKiteCreds(true);
+    try {
+      await saveKiteCredentials({
+        ...(kiteApiKeyInput.trim() ? { api_key: kiteApiKeyInput.trim() } : {}),
+        ...(kiteApiSecretInput.trim() ? { api_secret: kiteApiSecretInput.trim() } : {}),
+        ...(kiteClientIdInput.trim() ? { user_id: kiteClientIdInput.trim().toUpperCase() } : {}),
+      });
+      setKiteApiKeyInput("");
+      setKiteApiSecretInput("");
+      setKiteClientIdInput("");
+      setShowKiteCreds(false);
+      toast.success("Zerodha Kite credentials saved");
+      await load();
+    } catch (e: unknown) {
+      toast.error(errorMessage(e, "Failed to save Kite credentials"));
+    } finally {
+      setSavingKiteCreds(false);
     }
   };
 
@@ -430,7 +564,7 @@ function EquityPortfolioAnalysisContent() {
         </div>
       </div>
     );
-}
+  }
 
   return (
     <div className="p-6 space-y-6">
@@ -439,7 +573,7 @@ function EquityPortfolioAnalysisContent() {
           <h1 className="text-2xl font-bold flex items-center gap-2">
             <Wallet className="h-6 w-6" /> Equity Portfolio Analysis
           </h1>
-          <p className="text-sm text-muted-foreground">Read-only DhanHQ v2 &amp; local holdings review with stored daily insights</p>
+          <p className="text-sm text-muted-foreground">Read-only DhanHQ v2, Zerodha Kite &amp; local holdings review with stored daily insights</p>
         </div>
         <div className="flex flex-wrap gap-2">
           <Button size="sm" onClick={runReview} disabled={running || positionCount === 0}>
@@ -449,54 +583,162 @@ function EquityPortfolioAnalysisContent() {
         </div>
       </div>
 
-      {!status?.token_active ? (
-        <Card className="border-amber-200 dark:border-amber-800">
-          <CardContent className="p-5 flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <p className="font-medium flex items-center gap-2">
-                <AlertTriangle className="h-4 w-4 text-amber-500" />
-                {status?.has_token ? "DhanHQ v2 session expired" : "DhanHQ v2 session not active"}
-              </p>
-              <p className="text-sm text-muted-foreground mt-0.5">
-                {status?.can_auto_refresh
-                  ? "PIN + TOTP auto-auth is configured — click Refresh via TOTP to re-authenticate immediately."
-                  : status?.token_error || "Configure PIN + TOTP (or a token) in the Dhan Hub to sync live holdings, or add positions manually below."}
-              </p>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              {status?.can_auto_refresh && (
-                <Button size="sm" onClick={refreshDhanViaTotp} disabled={refreshingDhan}>
-                  <RefreshCw className={`h-3.5 w-3.5 mr-1 ${refreshingDhan ? "animate-spin" : ""}`} />
-                  Refresh via TOTP
-                </Button>
-              )}
-              <Link href="/dhan" className={buttonVariants({ variant: status?.can_auto_refresh ? "outline" : "default" })}>
-                <ExternalLink className="h-3 w-3 mr-1" /> Open DhanHQ v2 Hub
-              </Link>
-            </div>
-          </CardContent>
-        </Card>
-      ) : (
-        <Card className="border-green-100 dark:border-green-800">
-          <CardContent className="p-4 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <CheckCircle2 className="h-4 w-4 text-green-600" />
+      <div className="grid lg:grid-cols-2 gap-4">
+        {!status?.token_active ? (
+          <Card className="border-amber-200 dark:border-amber-800">
+            <CardContent className="p-5 flex flex-wrap items-center justify-between gap-4">
               <div>
-                <p className="text-sm font-medium">DhanHQ v2 connected</p>
-                <p className="text-xs text-muted-foreground">
-                  Client {status.masked_client_id || "configured"} ·{" "}
-                  {status.can_auto_refresh
-                    ? "PIN + TOTP Auto-Refresh Active (no manual daily token needed)"
-                    : `mode ${status.auth_mode || "auto"}`}
+                <p className="font-medium flex items-center gap-2">
+                  <AlertTriangle className="h-4 w-4 text-amber-500" />
+                  {status?.has_token ? "DhanHQ v2 session expired" : "DhanHQ v2 session not active"}
+                  <Badge variant="outline" className={statusColors.info}>READ-ONLY</Badge>
+                </p>
+                <p className="text-sm text-muted-foreground mt-0.5">
+                  {status?.can_auto_refresh
+                    ? "PIN + TOTP auto-auth is configured — click Refresh via TOTP to re-authenticate immediately."
+                    : status?.token_error || "Configure PIN + TOTP (or a token) in the Dhan Hub to sync live holdings."}
                 </p>
               </div>
+              <div className="flex flex-wrap gap-2">
+                {status?.can_auto_refresh && (
+                  <Button size="sm" onClick={refreshDhanViaTotp} disabled={refreshingDhan}>
+                    <RefreshCw className={`h-3.5 w-3.5 mr-1 ${refreshingDhan ? "animate-spin" : ""}`} />
+                    Refresh via TOTP
+                  </Button>
+                )}
+                <Link href="/dhan" className={buttonVariants({ variant: status?.can_auto_refresh ? "outline" : "default", size: "sm" })}>
+                  <ExternalLink className="h-3 w-3 mr-1" /> Open Dhan Hub
+                </Link>
+              </div>
+            </CardContent>
+          </Card>
+        ) : (
+          <Card className="border-green-100 dark:border-green-800">
+            <CardContent className="p-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="h-4 w-4 text-green-600 shrink-0" />
+                <div>
+                  <p className="text-sm font-medium flex items-center gap-2">
+                    DhanHQ v2 connected
+                    <Badge variant="outline" className={statusColors.info}>READ-ONLY</Badge>
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    Client {status.masked_client_id || "configured"} ·{" "}
+                    {status.can_auto_refresh
+                      ? "PIN + TOTP Auto-Refresh Active (no manual daily token needed)"
+                      : `mode ${status.auth_mode || "auto"}`}
+                  </p>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+        )}
+
+        <Card className={kiteStatus?.token_active ? "border-green-100 dark:border-green-800" : "border-amber-200 dark:border-amber-800"}>
+          <CardContent className="p-4 space-y-3">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="flex items-start gap-2">
+                {kiteStatus?.token_active ? (
+                  <CheckCircle2 className="h-4 w-4 text-green-600 mt-0.5 shrink-0" />
+                ) : (
+                  <AlertTriangle className="h-4 w-4 text-amber-500 mt-0.5 shrink-0" />
+                )}
+                <div>
+                  <p className="text-sm font-medium flex items-center gap-2">
+                    {kiteStatus?.token_active
+                      ? "Zerodha Kite connected"
+                      : kiteStatus?.configured
+                        ? "Zerodha Kite session not active"
+                        : "Zerodha Kite not configured"}
+                    <Badge variant="outline" className={statusColors.orange}>READ-ONLY</Badge>
+                  </p>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    {kiteStatus?.token_active
+                      ? `Client ${kiteStatus.masked_client_id || "verified"}${kiteStatus.user_name ? ` · ${kiteStatus.user_name}` : ""} · Valid ${kiteStatus.token_date || "today"}`
+                      : kiteStatus?.configured
+                        ? kiteStatus.token_error ||
+                          `API Key ${kiteStatus.masked_api_key || "saved"}${kiteStatus.masked_client_id ? ` · Client ${kiteStatus.masked_client_id}` : ""} · Complete daily Kite login to sync holdings.`
+                        : "Set KITE_API_KEY, KITE_API_SECRET & ZERODHA_CLIENT_ID in .env or save credentials here."}
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {kiteStatus?.configured && (
+                  <Button
+                    size="sm"
+                    variant={kiteStatus.token_active ? "outline" : "default"}
+                    onClick={startKiteOAuth}
+                    disabled={connectingKite}
+                  >
+                    {connectingKite ? <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" /> : <ExternalLink className="h-3.5 w-3.5 mr-1" />}
+                    {kiteStatus.token_active ? "Reconnect" : "Connect Kite"}
+                  </Button>
+                )}
+                {kiteStatus?.token_active && (
+                  <Button size="sm" variant="ghost" onClick={disconnectKite} disabled={connectingKite} title="Disconnect Kite session">
+                    <LogOut className="h-3.5 w-3.5" />
+                  </Button>
+                )}
+                <Button size="sm" variant="outline" onClick={() => setShowKiteCreds((v) => !v)}>
+                  <KeyRound className="h-3.5 w-3.5 mr-1" />
+                  Credentials
+                </Button>
+              </div>
             </div>
+
+            {kiteStatus?.configured && !kiteStatus?.token_active && (
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <Input
+                  aria-label="Kite request_token or redirect URL"
+                  placeholder="Optional: paste request_token or redirect URL"
+                  value={kiteRequestToken}
+                  onChange={(e) => setKiteRequestToken(e.target.value)}
+                  className="h-8 text-xs flex-1 min-w-48"
+                />
+                <Button size="sm" variant="outline" onClick={exchangeManualKiteToken} disabled={connectingKite || !kiteRequestToken.trim()}>
+                  Activate
+                </Button>
+              </div>
+            )}
+
+            {showKiteCreds && (
+              <div className="grid sm:grid-cols-3 gap-2 pt-2 border-t">
+                <Input
+                  placeholder={kiteStatus?.has_api_key ? `API Key (${kiteStatus.masked_api_key})` : "KITE_API_KEY"}
+                  value={kiteApiKeyInput}
+                  onChange={(e) => setKiteApiKeyInput(e.target.value)}
+                  className="h-8 text-xs"
+                />
+                <Input
+                  placeholder={kiteStatus?.has_api_secret ? "API Secret (saved)" : "KITE_API_SECRET"}
+                  type="password"
+                  value={kiteApiSecretInput}
+                  onChange={(e) => setKiteApiSecretInput(e.target.value)}
+                  className="h-8 text-xs"
+                />
+                <div className="flex gap-2">
+                  <Input
+                    placeholder={kiteStatus?.has_client_id ? `Client (${kiteStatus.masked_client_id})` : "ZERODHA_CLIENT_ID"}
+                    value={kiteClientIdInput}
+                    onChange={(e) => setKiteClientIdInput(e.target.value.toUpperCase())}
+                    className="h-8 text-xs"
+                  />
+                  <Button size="sm" onClick={saveKiteCredsForm} disabled={savingKiteCreds}>
+                    {savingKiteCreds ? <Loader2 className="h-3 w-3 animate-spin" /> : "Save"}
+                  </Button>
+                </div>
+                <p className="sm:col-span-3 text-[11px] text-muted-foreground">
+                  Kite Redirect URL: <code>https://nse.ventoday.com/api/kite/callback</code> (.env values override saved UI values).
+                </p>
+              </div>
+            )}
           </CardContent>
         </Card>
-      )}
+      </div>
 
       <PositionsPanel
         dhanConnected={!!status?.token_active}
+        kiteConnected={!!kiteStatus?.token_active}
         onPositionCountChange={setPositionCount}
       />
 
@@ -662,7 +904,7 @@ function EquityPortfolioAnalysisContent() {
             <PieChart className="h-8 w-8 mx-auto text-muted-foreground mb-3" />
             <p className="font-medium">No equity portfolio review saved yet</p>
             <p className="text-sm text-muted-foreground mt-1">
-              Sync DhanHQ v2 holdings or add positions above, then click Run Review in the header.
+              Sync DhanHQ v2 / Zerodha Kite holdings or add positions above, then click Run Review in the header.
             </p>
           </CardContent>
         </Card>
@@ -715,7 +957,7 @@ export default function EquityPortfolioAnalysisPage() {
         <div className="p-6">
           <div className="py-20 text-center">
             <Loader2 className="h-8 w-8 animate-spin mx-auto text-muted-foreground" />
-            <p className="text-sm text-muted-foreground mt-3">Loading DhanHQ portfolio state...</p>
+            <p className="text-sm text-muted-foreground mt-3">Loading portfolio state...</p>
           </div>
         </div>
       }

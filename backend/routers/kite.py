@@ -1,0 +1,123 @@
+"""Zerodha Kite Connect v3 FastAPI router — Read-Only OAuth Session & Portfolio Sync."""
+
+from __future__ import annotations
+
+from typing import Optional
+from urllib.parse import quote_plus
+
+from fastapi import APIRouter, HTTPException
+from fastapi.responses import RedirectResponse
+from pydantic import BaseModel
+
+from backend.auth import frontend_page_url
+from backend.brokers.kite import (
+    KiteApiError,
+    KiteAuthError,
+    disconnect_kite_session,
+    exchange_kite_request_token,
+    get_kite_login_url,
+)
+from backend.brokers.kite_config import get_kite_status, save_kite_credentials
+from backend.positions import sync_positions_from_kite
+
+router = APIRouter(prefix="/api/kite", tags=["kite"])
+
+
+class KiteCredentialsRequest(BaseModel):
+    api_key: Optional[str] = None
+    api_secret: Optional[str] = None
+    user_id: Optional[str] = None
+    client_id: Optional[str] = None
+    access_token: Optional[str] = None
+
+
+class KiteSessionRequest(BaseModel):
+    request_token: str
+    api_key: Optional[str] = None
+    api_secret: Optional[str] = None
+    user_id: Optional[str] = None
+    client_id: Optional[str] = None
+
+
+def _handle_kite_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, KiteAuthError):
+        return HTTPException(status_code=401, detail=str(exc))
+    if isinstance(exc, KiteApiError):
+        return HTTPException(status_code=400, detail=str(exc))
+    return HTTPException(status_code=502, detail=str(exc))
+
+
+@router.get("/status")
+def status(verify: Optional[bool] = None):
+    return get_kite_status(verify=verify)
+
+
+@router.post("/credentials")
+def save_credentials(req: KiteCredentialsRequest):
+    save_kite_credentials(
+        api_key=req.api_key,
+        api_secret=req.api_secret,
+        user_id=req.user_id if req.user_id is not None else req.client_id,
+        access_token=req.access_token,
+    )
+    return {"status": "saved", "kite": get_kite_status(verify=False)}
+
+
+@router.get("/login-url")
+def login_url(redirect_params: Optional[str] = None):
+    try:
+        return get_kite_login_url(redirect_params=redirect_params)
+    except Exception as exc:
+        raise _handle_kite_error(exc)
+
+
+@router.post("/session")
+def create_session(req: KiteSessionRequest):
+    try:
+        return exchange_kite_request_token(
+            request_token_or_url=req.request_token,
+            api_key=req.api_key,
+            api_secret=req.api_secret,
+            expected_user_id=req.user_id if req.user_id is not None else req.client_id,
+        )
+    except Exception as exc:
+        raise _handle_kite_error(exc)
+
+
+@router.delete("/session")
+def clear_session():
+    return disconnect_kite_session()
+
+
+@router.get("/callback")
+def oauth_callback(
+    request_token: Optional[str] = None,
+    status: Optional[str] = None,
+    action: Optional[str] = None,
+    message: Optional[str] = None,
+):
+    """Handle Zerodha Kite Connect v3 OAuth browser redirect and return to Portfolio."""
+    target = frontend_page_url()
+    sep = "&" if "?" in target else "?"
+    if status and status.lower() != "success":
+        err = message or f"Kite login {status}"
+        return RedirectResponse(url=f"{target}{sep}kite_error={quote_plus(err)}", status_code=302)
+    if not request_token:
+        return RedirectResponse(
+            url=f"{target}{sep}kite_error={quote_plus(message or 'Missing Kite request_token in redirect')}",
+            status_code=302,
+        )
+    try:
+        exchange_kite_request_token(request_token)
+        return RedirectResponse(url=f"{target}{sep}kite=connected", status_code=302)
+    except Exception as exc:
+        return RedirectResponse(url=f"{target}{sep}kite_error={quote_plus(str(exc))}", status_code=302)
+
+
+@router.post("/positions/sync")
+def sync_positions():
+    """Explicit, read-only holdings sync from Zerodha Kite Connect v3."""
+    try:
+        return sync_positions_from_kite()
+    except Exception as exc:
+        raise _handle_kite_error(exc)

@@ -735,6 +735,31 @@ export const startCasFeed = (symbols: string[], universe?: string) =>
   });
 export const stopCasFeed = () => fetchAPI(`/api/dhan/cas/stop`, { method: "POST", body: JSON.stringify({}) });
 
+// Zerodha Kite Connect v3 (Read-Only OAuth Session & Portfolio Sync)
+export const getKiteStatus = () => fetchAPI(`/api/kite/status`);
+
+export const saveKiteCredentials = (data: {
+  api_key?: string;
+  api_secret?: string;
+  user_id?: string;
+  client_id?: string;
+  access_token?: string;
+}) => fetchAPI(`/api/kite/credentials`, { method: "POST", body: JSON.stringify(data) });
+
+export const getKiteLoginUrl = () => fetchAPI(`/api/kite/login-url`);
+
+export const createKiteSession = (data: {
+  request_token: string;
+  api_key?: string;
+  api_secret?: string;
+  user_id?: string;
+  client_id?: string;
+}) => fetchAPI(`/api/kite/session`, { method: "POST", body: JSON.stringify(data) });
+
+export const disconnectKiteSession = () => fetchAPI(`/api/kite/session`, { method: "DELETE" });
+
+export const syncKitePositions = () => fetchAPI(`/api/kite/positions/sync`, { method: "POST", body: JSON.stringify({}) });
+
 // Zero-AI Auto-Scanner Loop & Next-Day Paper Order Queue
 export const getAutoScannerStatus = (universe?: string) => {
   const qs = new URLSearchParams();

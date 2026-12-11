@@ -6,6 +6,7 @@ import {
   deletePosition,
   getPositions,
   syncDhanPositions,
+  syncKitePositions,
   updatePosition,
 } from "@/lib/api";
 import { Card, CardContent } from "@/components/ui/card";
@@ -59,12 +60,15 @@ type PositionsSummary = {
   day_pnl_pct: number;
   manual_count: number;
   dhan_count?: number;
+  kite_count?: number;
 };
 
 type PositionsView = {
   positions: Position[];
   count: number;
   last_sync: string | null;
+  dhan_last_sync?: string | null;
+  kite_last_sync?: string | null;
   summary: PositionsSummary;
 };
 
@@ -115,13 +119,18 @@ const emptyForm: FormState = {
   notes: "",
 };
 
-export function PositionsPanel({ dhanConnected, onPositionCountChange }: {
+export function PositionsPanel({
+  dhanConnected,
+  kiteConnected = false,
+  onPositionCountChange,
+}: {
   dhanConnected: boolean;
+  kiteConnected?: boolean;
   onPositionCountChange?: (count: number) => void;
 }) {
   const [view, setView] = useState<PositionsView | null>(null);
   const [loading, setLoading] = useState(true);
-  const [syncing, setSyncing] = useState(false);
+  const [syncingBroker, setSyncingBroker] = useState<"dhan" | "kite" | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState<Position | null>(null);
   const [form, setForm] = useState<FormState>(emptyForm);
@@ -146,8 +155,8 @@ export function PositionsPanel({ dhanConnected, onPositionCountChange }: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const handleSync = async () => {
-    setSyncing(true);
+  const handleSyncDhan = async () => {
+    setSyncingBroker("dhan");
     try {
       const result = (await syncDhanPositions()) as {
         synced_count: number;
@@ -159,7 +168,24 @@ export function PositionsPanel({ dhanConnected, onPositionCountChange }: {
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "DhanHQ sync failed");
     } finally {
-      setSyncing(false);
+      setSyncingBroker(null);
+    }
+  };
+
+  const handleSyncKite = async () => {
+    setSyncingBroker("kite");
+    try {
+      const result = (await syncKitePositions()) as {
+        synced_count: number;
+      };
+      toast.success(
+        `Synced ${result.synced_count} holding(s) from Zerodha Kite (read-only; manual positions preserved)`
+      );
+      await load();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Zerodha Kite sync failed");
+    } finally {
+      setSyncingBroker(null);
     }
   };
 
@@ -265,20 +291,33 @@ export function PositionsPanel({ dhanConnected, onPositionCountChange }: {
           <Button variant="outline" size="sm" onClick={openAdd}>
             <Plus className="h-3 w-3 mr-1" /> Add Position
           </Button>
-          <Button size="sm" onClick={handleSync} disabled={!dhanConnected || syncing}>
-            {syncing ? (
+          <Button size="sm" onClick={handleSyncDhan} disabled={!dhanConnected || syncingBroker !== null}>
+            {syncingBroker === "dhan" ? (
               <Loader2 className="h-3 w-3 mr-1 animate-spin" />
             ) : (
               <RefreshCw className="h-3 w-3 mr-1" />
             )}
             Sync from DhanHQ v2
           </Button>
+          <Button
+            size="sm"
+            variant={kiteConnected ? "default" : "outline"}
+            onClick={handleSyncKite}
+            disabled={!kiteConnected || syncingBroker !== null}
+          >
+            {syncingBroker === "kite" ? (
+              <Loader2 className="h-3 w-3 mr-1 animate-spin" />
+            ) : (
+              <RefreshCw className="h-3 w-3 mr-1" />
+            )}
+            Sync from Kite
+          </Button>
         </div>
       </div>
 
-      {!dhanConnected && (
+      {!dhanConnected && !kiteConnected && (
         <p className="text-xs text-muted-foreground">
-          DhanHQ v2 token is inactive — sync is disabled, but your stored manual positions remain available below.
+          DhanHQ v2 and Zerodha Kite sessions are inactive — broker sync is disabled, while your stored manual positions remain available below.
         </p>
       )}
 
@@ -289,7 +328,7 @@ export function PositionsPanel({ dhanConnected, onPositionCountChange }: {
               <p className="text-xs text-muted-foreground">Current Value</p>
               <p className="text-2xl font-bold">{money(summary.total_current)}</p>
               <p className="text-xs text-muted-foreground">
-                {summary.total_positions} positions ({summary.dhan_count || 0} dhan, {summary.manual_count} manual)
+                {summary.total_positions} positions ({summary.dhan_count || 0} dhan, {summary.kite_count || 0} kite, {summary.manual_count} manual)
               </p>
             </CardContent>
           </Card>
@@ -338,7 +377,9 @@ export function PositionsPanel({ dhanConnected, onPositionCountChange }: {
                 <TableRow>
                   <TableCell colSpan={10} className="text-center py-10 text-muted-foreground">
                     No positions stored yet.
-                    {dhanConnected ? " Sync from DhanHQ v2 to import your holdings." : " Add one manually or activate DhanHQ v2 to sync."}
+                    {dhanConnected || kiteConnected
+                      ? " Use Sync from DhanHQ v2 or Sync from Kite to import your holdings."
+                      : " Add one manually or activate DhanHQ v2 / Zerodha Kite to sync."}
                   </TableCell>
                 </TableRow>
               ) : (
@@ -348,9 +389,15 @@ export function PositionsPanel({ dhanConnected, onPositionCountChange }: {
                     <TableCell>
                       <Badge
                         variant="outline"
-                        className={p.source === "dhan" ? statusColors.info : statusColors.neutral}
+                        className={
+                          p.source === "dhan"
+                            ? statusColors.info
+                            : p.source === "kite"
+                              ? statusColors.orange
+                              : statusColors.neutral
+                        }
                       >
-                        {p.source === "dhan" ? "DHAN" : "MANUAL"}
+                        {p.source === "dhan" ? "DHAN" : p.source === "kite" ? "KITE" : "MANUAL"}
                       </Badge>
                     </TableCell>
                     <TableCell className="text-right">{p.quantity}</TableCell>
@@ -400,7 +447,7 @@ export function PositionsPanel({ dhanConnected, onPositionCountChange }: {
             <DialogDescription>
               {editing
                 ? "Update quantity, average price, last price, or notes."
-                : "Track a position manually. It will not be affected by DhanHQ sync."}
+                : "Track a position manually. It will not be affected by DhanHQ or Kite sync."}
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3">
