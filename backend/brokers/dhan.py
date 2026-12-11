@@ -116,6 +116,14 @@ class DhanClient:
         }
 
     def _require_auth(self) -> None:
+        if not self.cfg.access_token and self.cfg.client_id and self.cfg.pin and self.cfg.totp_secret and self.cfg.auth_mode in {"totp_pin", "auto"}:
+            try:
+                from backend.brokers.dhan_auth import try_auto_refresh_totp
+
+                if try_auto_refresh_totp(allow_missing=True):
+                    self.cfg = load_dhan_config()
+            except Exception:
+                pass
         if not (self.cfg.client_id and self.cfg.access_token):
             raise DhanApiError(
                 "DhanHQ v2 credentials are not configured (ATLASPRO_DHAN_CLIENT_ID + ATLASPRO_DHAN_ACCESS_TOKEN)."

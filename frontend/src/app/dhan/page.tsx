@@ -853,7 +853,9 @@ export default function DhanHubPage() {
                         : status?.auth_mode || "Auto"}
                   </p>
                   <p className="text-[11px] text-muted-foreground mt-0.5">
-                    {status?.can_auto_refresh ? "Auto-renews 24h token on expiry" : "Manual token renewal"}
+                    {status?.can_auto_refresh
+                      ? "Auto-rotates 24h session every 18h (no manual token needed)"
+                      : "Manual token renewal"}
                   </p>
                 </div>
 
@@ -861,7 +863,7 @@ export default function DhanHubPage() {
                   <p className="text-muted-foreground">Stored Server Secrets</p>
                   <div className="flex flex-wrap gap-1 mt-1">
                     <Badge variant="outline" className="text-[10px]">
-                      {status?.has_token ? "✓ Token" : "✗ Token"}
+                      {status?.has_token ? "✓ Session JWT" : "✗ Session JWT"}
                     </Badge>
                     <Badge variant="outline" className="text-[10px]">
                       {status?.has_pin ? "✓ PIN" : "✗ PIN"}
@@ -870,7 +872,7 @@ export default function DhanHubPage() {
                       {status?.has_totp_secret ? "✓ TOTP" : "✗ TOTP"}
                     </Badge>
                     <Badge variant="outline" className="text-[10px]">
-                      {status?.has_api_key ? "✓ App Key" : "Optional Key"}
+                      {status?.has_api_key ? "✓ App Key & Secret" : "Optional Key"}
                     </Badge>
                   </div>
                 </div>
@@ -909,7 +911,9 @@ export default function DhanHubPage() {
               </CardHeader>
               <CardContent className="space-y-4">
                 <p className="text-xs text-muted-foreground">
-                  Leave any field blank to keep its existing saved value on the server. Secrets are never sent back to the browser.
+                  {status?.can_auto_refresh
+                    ? "PIN + TOTP Auto-Auth is active — AquaPro automatically generates and rotates your 24h Dhan session in the background. You do NOT need to enter a 24h Access Token manually. Leave any field blank to keep its saved value."
+                    : "Save Client ID + PIN + TOTP Secret so AquaPro auto-generates and rotates the 24h Dhan session automatically. Leave any field blank to keep its existing saved value."}
                 </p>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   <Input
@@ -922,7 +926,13 @@ export default function DhanHubPage() {
                   <Input
                     type="password"
                     autoComplete="new-password"
-                    placeholder={status?.has_token ? "24h Access Token (saved — enter to replace)" : "24h Access Token (manual_token)"}
+                    placeholder={
+                      status?.can_auto_refresh
+                        ? "24h Access Token (auto-managed via PIN + TOTP)"
+                        : status?.has_token
+                          ? "24h Access Token (saved — enter to replace)"
+                          : "24h Access Token (optional if using TOTP)"
+                    }
                     aria-label="24h Access Token"
                     value={accessToken}
                     onChange={(e) => setAccessToken(e.target.value)}
@@ -938,14 +948,14 @@ export default function DhanHubPage() {
                   <Input
                     type="password"
                     autoComplete="new-password"
-                    placeholder={status?.has_totp_secret ? "TOTP Secret Seed (saved — enter to replace)" : "TOTP Secret Seed (optional)"}
+                    placeholder={status?.has_totp_secret ? "TOTP Secret Seed (saved — enter to replace)" : "TOTP Secret Seed (for auto-auth)"}
                     aria-label="TOTP Secret Seed"
                     value={totpSecret}
                     onChange={(e) => setTotpSecret(e.target.value)}
                   />
                   <Input
                     autoComplete="off"
-                    placeholder="API Key / App ID (optional, for api_key_consent)"
+                    placeholder={status?.has_api_key ? "API Key / App ID (saved — enter to replace)" : "API Key / App ID (optional)"}
                     aria-label="API Key or App ID"
                     value={apiKey}
                     onChange={(e) => setApiKey(e.target.value)}
@@ -953,7 +963,7 @@ export default function DhanHubPage() {
                   <Input
                     type="password"
                     autoComplete="new-password"
-                    placeholder="API Secret (optional)"
+                    placeholder={status?.has_api_key ? "API Secret (saved — enter to replace)" : "API Secret (optional)"}
                     aria-label="API Secret"
                     value={apiSecret}
                     onChange={(e) => setApiSecret(e.target.value)}
@@ -961,7 +971,9 @@ export default function DhanHubPage() {
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <Button onClick={() => void handleSaveToken()}>Save Credentials</Button>
-                  <Button variant="secondary" onClick={() => void handleRenew()}>Renew Active Token</Button>
+                  <Button variant="secondary" onClick={() => void handleRenew()}>
+                    {status?.can_auto_refresh ? "Renew / Re-Auth Session" : "Renew Active Token"}
+                  </Button>
                 </div>
                 <div className="border-t pt-4 flex flex-wrap items-center gap-2">
                   <Input

@@ -261,10 +261,15 @@ def save_dhan_credentials(
         "totp_secret": totp_secret,
         "token_updated_at": token_updated_at,
     }
+    changed_auth = False
     for field, value in updates.items():
         if value is not None:
             set_setting(SETTING_KEYS[field], value.strip())
-    if access_token is not None or client_id is not None:
+            if field in {"client_id", "access_token", "auth_mode", "api_key", "api_secret", "pin", "totp_secret"}:
+                changed_auth = True
+    if changed_auth:
+        set_setting(SETTING_KEYS["auth_failures"], "0")
+    if access_token is not None or client_id is not None or pin is not None or totp_secret is not None:
         clear_dhan_token_verification_cache()
 
 
@@ -278,32 +283,44 @@ def get_dhan_status(verify: bool | None = None) -> dict[str, Any]:
 
     When `verify` is True (or None outside pytest), validates the token against
     GET /v2/profile using a 60s in-memory cache so expired/invalid tokens are
-    truthfully reported instead of falsely appearing green.
+    truthfully reported instead of falsely appearing green, and auto-generates
+    or refreshes via TOTP+PIN whenever configured.
     """
     cfg = load_dhan_config()
     has_creds = bool(cfg.client_id and cfg.access_token)
+    can_totp = bool(cfg.client_id and cfg.pin and cfg.totp_secret and cfg.auth_mode in {"totp_pin", "auto"})
     failures = int((get_setting(SETTING_KEYS["auth_failures"]) or "0") or 0)
 
-    should_verify = has_creds and (
-        verify is True or (verify is None and not os.environ.get("PYTEST_CURRENT_TEST"))
-    )
-    if should_verify:
-        fp = token_fingerprint(cfg.client_id, cfg.access_token)
-        need_probe = True
-        with _TOKEN_STATUS_LOCK:
-            cached = _TOKEN_VERIFY_CACHE.get(fp)
-            if cached and (time.monotonic() - float(cached.get("checked_at", 0.0))) < _TOKEN_VERIFY_TTL_SECONDS:
-                need_probe = False
-        if need_probe:
+    allow_probe = verify is True or (verify is None and not os.environ.get("PYTEST_CURRENT_TEST"))
+    if allow_probe:
+        if not has_creds and can_totp:
             try:
-                from backend.brokers.dhan_auth import verify_dhan_token_cached
+                from backend.brokers.dhan_auth import try_auto_refresh_totp
 
-                verify_dhan_token_cached(force=False)
-                cfg = load_dhan_config()
-                has_creds = bool(cfg.client_id and cfg.access_token)
-                failures = int((get_setting(SETTING_KEYS["auth_failures"]) or "0") or 0)
+                if try_auto_refresh_totp(allow_missing=True):
+                    cfg = load_dhan_config()
+                    has_creds = bool(cfg.client_id and cfg.access_token)
+                    failures = int((get_setting(SETTING_KEYS["auth_failures"]) or "0") or 0)
             except Exception:
                 pass
+
+        if has_creds:
+            fp = token_fingerprint(cfg.client_id, cfg.access_token)
+            need_probe = True
+            with _TOKEN_STATUS_LOCK:
+                cached = _TOKEN_VERIFY_CACHE.get(fp)
+                if cached and (time.monotonic() - float(cached.get("checked_at", 0.0))) < _TOKEN_VERIFY_TTL_SECONDS:
+                    need_probe = bool(cached.get("valid") is False and can_totp)
+            if need_probe:
+                try:
+                    from backend.brokers.dhan_auth import verify_dhan_token_cached
+
+                    verify_dhan_token_cached(force=False)
+                    cfg = load_dhan_config()
+                    has_creds = bool(cfg.client_id and cfg.access_token)
+                    failures = int((get_setting(SETTING_KEYS["auth_failures"]) or "0") or 0)
+                except Exception:
+                    pass
 
     known_invalid, invalid_reason = is_dhan_token_known_invalid(cfg)
     verified = False

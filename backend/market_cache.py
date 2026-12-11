@@ -1554,6 +1554,12 @@ def _live_cache_worker() -> None:
 
     while not _LIVE_STOP.is_set():
         try:
+            try:
+                from backend.brokers.dhan_auth import ensure_dhan_token_fresh
+
+                ensure_dhan_token_fresh(max_age_hours=18.0)
+            except Exception:
+                pass
             from backend.auto_scanner import get_auto_scan_config
 
             cfg = get_auto_scan_config()

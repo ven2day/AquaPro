@@ -3,6 +3,7 @@
 import { Suspense, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
+  authDhanTotp,
   getDhanStatus,
   getEquityPortfolioReviewHistory,
   getLatestEquityPortfolioReview,
@@ -27,6 +28,7 @@ import {
   ExternalLink,
   Loader2,
   PieChart,
+  RefreshCw,
   ShieldCheck,
   Send,
   TrendingDown,
@@ -51,6 +53,7 @@ type DhanStatus = {
   configured: boolean;
   has_token?: boolean;
   token_active: boolean;
+  can_auto_refresh?: boolean;
   token_error?: string;
   masked_client_id?: string;
   token_updated_at?: string;
@@ -314,6 +317,7 @@ function EquityPortfolioAnalysisContent() {
   const [chatId, setChatId] = useState("");
   const [savingTelegram, setSavingTelegram] = useState(false);
   const [sendingTelegram, setSendingTelegram] = useState(false);
+  const [refreshingDhan, setRefreshingDhan] = useState(false);
   const [positionCount, setPositionCount] = useState(0);
 
   const latestReview = latest?.review || null;
@@ -343,6 +347,19 @@ function EquityPortfolioAnalysisContent() {
   useEffect(() => {
     load();
   }, []);
+
+  const refreshDhanViaTotp = async () => {
+    setRefreshingDhan(true);
+    try {
+      await authDhanTotp({});
+      toast.success("DhanHQ v2 authenticated via PIN + TOTP");
+      await load();
+    } catch (e: unknown) {
+      toast.error(errorMessage(e, "Failed to refresh Dhan token via TOTP"));
+    } finally {
+      setRefreshingDhan(false);
+    }
+  };
 
   const runReview = async () => {
     setRunning(true);
@@ -438,15 +455,25 @@ function EquityPortfolioAnalysisContent() {
             <div>
               <p className="font-medium flex items-center gap-2">
                 <AlertTriangle className="h-4 w-4 text-amber-500" />
-                {status?.has_token ? "DhanHQ v2 token expired or invalid" : "DhanHQ v2 token not active"}
+                {status?.has_token ? "DhanHQ v2 session expired" : "DhanHQ v2 session not active"}
               </p>
               <p className="text-sm text-muted-foreground mt-0.5">
-                {status?.token_error || "Activate or refresh your DhanHQ v2 token in the Dhan Hub to sync live holdings, or add positions manually below."}
+                {status?.can_auto_refresh
+                  ? "PIN + TOTP auto-auth is configured — click Refresh via TOTP to re-authenticate immediately."
+                  : status?.token_error || "Configure PIN + TOTP (or a token) in the Dhan Hub to sync live holdings, or add positions manually below."}
               </p>
             </div>
-            <Link href="/dhan" className={buttonVariants()}>
-              <ExternalLink className="h-3 w-3 mr-1" /> Open DhanHQ v2 Hub
-            </Link>
+            <div className="flex flex-wrap gap-2">
+              {status?.can_auto_refresh && (
+                <Button size="sm" onClick={refreshDhanViaTotp} disabled={refreshingDhan}>
+                  <RefreshCw className={`h-3.5 w-3.5 mr-1 ${refreshingDhan ? "animate-spin" : ""}`} />
+                  Refresh via TOTP
+                </Button>
+              )}
+              <Link href="/dhan" className={buttonVariants({ variant: status?.can_auto_refresh ? "outline" : "default" })}>
+                <ExternalLink className="h-3 w-3 mr-1" /> Open DhanHQ v2 Hub
+              </Link>
+            </div>
           </CardContent>
         </Card>
       ) : (
@@ -457,7 +484,10 @@ function EquityPortfolioAnalysisContent() {
               <div>
                 <p className="text-sm font-medium">DhanHQ v2 connected</p>
                 <p className="text-xs text-muted-foreground">
-                  Client {status.masked_client_id || "configured"} · mode {status.auth_mode || "auto"}
+                  Client {status.masked_client_id || "configured"} ·{" "}
+                  {status.can_auto_refresh
+                    ? "PIN + TOTP Auto-Refresh Active (no manual daily token needed)"
+                    : `mode ${status.auth_mode || "auto"}`}
                 </p>
               </div>
             </div>

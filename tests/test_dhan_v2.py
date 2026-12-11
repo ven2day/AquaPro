@@ -93,6 +93,45 @@ def test_dhan_totp_and_auth_flows(dhan_env):
         assert rn["status"] == "renewed"
 
 
+def test_dhan_renew_falls_back_to_totp_and_proactive_rotation(dhan_env, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from backend.brokers.dhan_auth import ensure_dhan_token_fresh, renew_access_token
+    from backend.brokers.dhan_config import SETTING_KEYS, load_dhan_config
+    from backend.db import set_setting
+
+    # 1. When /RenewToken rejects an expired token with 401, renew_access_token falls back to TOTP+PIN
+    expired_resp = MagicMock()
+    expired_resp.status_code = 401
+    expired_resp.json.return_value = {"errorMessage": "Token expired"}
+
+    totp_resp = MagicMock()
+    totp_resp.status_code = 200
+    totp_resp.json.return_value = {"accessToken": "totp-fallback-jwt", "dhanClientName": "Trader"}
+
+    monkeypatch.delenv("ATLASPRO_DHAN_ACCESS_TOKEN", raising=False)
+    set_setting(SETTING_KEYS["access_token"], "old-expired-jwt")
+
+    with (
+        patch("backend.brokers.dhan_auth.requests.get", return_value=expired_resp),
+        patch("backend.brokers.dhan_auth.requests.post", return_value=totp_resp),
+    ):
+        rn = renew_access_token()
+        assert rn["status"] == "renewed"
+        assert rn["mode"] == "totp_pin_fallback"
+        assert load_dhan_config().access_token == "totp-fallback-jwt"
+
+    # 2. When token is >= 18h old, ensure_dhan_token_fresh proactively rotates it
+    stale_ts = (datetime.now(timezone.utc) - timedelta(hours=19)).isoformat(timespec="seconds")
+    set_setting(SETTING_KEYS["token_updated_at"], stale_ts)
+    rotated_resp = MagicMock()
+    rotated_resp.status_code = 200
+    rotated_resp.json.return_value = {"accessToken": "proactively-rotated-jwt"}
+
+    with patch("backend.brokers.dhan_auth.requests.get", return_value=rotated_resp):
+        assert ensure_dhan_token_fresh(max_age_hours=18.0, force_in_test=True) is True
+        assert load_dhan_config().access_token == "proactively-rotated-jwt"
+
+
 def test_dhan_five_data_apis_and_market_cache_preference(dhan_env):
     from backend.brokers.dhan import ALL_24_DHAN_INDICATORS, DhanClient
     from backend.market_cache import get_history

@@ -13,7 +13,7 @@ import os
 import struct
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 import requests
@@ -21,6 +21,7 @@ import requests
 from backend.brokers.dhan_config import (
     SETTING_KEYS,
     get_dhan_status,
+    is_dhan_token_known_invalid,
     load_dhan_config,
     mark_dhan_token_invalid,
     mark_dhan_token_valid,
@@ -30,7 +31,10 @@ from backend.brokers.dhan_config import (
 from backend.db import get_setting, set_setting
 
 _AUTO_REFRESH_LOCK = threading.Lock()
-_AUTO_REFRESH_FAILED_FPS: set[str] = set()
+_AUTO_REFRESH_COOLDOWN_SECONDS = 130.0
+_AUTO_REFRESH_FAILED_FPS: dict[str, float] = {}
+_LAST_AUTH_FAILURE_MONOTONIC = 0.0
+_CIRCUIT_RESET_SECONDS = 900.0
 
 
 class DhanAuthError(RuntimeError):
@@ -57,17 +61,25 @@ def generate_totp(secret: str, interval: int = 30, digits: int = 6, for_time: Op
 
 
 def _record_auth_result(ok: bool) -> None:
+    global _LAST_AUTH_FAILURE_MONOTONIC
     if ok:
         set_setting(SETTING_KEYS["auth_failures"], "0")
+        _LAST_AUTH_FAILURE_MONOTONIC = 0.0
     else:
         cur = int((get_setting(SETTING_KEYS["auth_failures"]) or "0") or 0)
         set_setting(SETTING_KEYS["auth_failures"], str(cur + 1))
+        _LAST_AUTH_FAILURE_MONOTONIC = time.monotonic()
 
 
 def _check_failure_budget() -> None:
+    global _LAST_AUTH_FAILURE_MONOTONIC
     cfg = load_dhan_config()
     cur = int((get_setting(SETTING_KEYS["auth_failures"]) or "0") or 0)
     if cur >= cfg.auth_max_consecutive_failures:
+        if _LAST_AUTH_FAILURE_MONOTONIC and (time.monotonic() - _LAST_AUTH_FAILURE_MONOTONIC) >= _CIRCUIT_RESET_SECONDS:
+            set_setting(SETTING_KEYS["auth_failures"], "0")
+            _LAST_AUTH_FAILURE_MONOTONIC = 0.0
+            return
         raise DhanAuthError(
             f"Dhan auth circuit open after {cur} consecutive failures. Reset or provide a valid token manually."
         )
@@ -210,26 +222,41 @@ def consume_consent_token(
 
 
 def renew_access_token() -> dict[str, Any]:
-    """Renew an active DhanHQ v2 access token via GET /v2/RenewToken."""
+    """Renew an active DhanHQ v2 access token via GET /v2/RenewToken, falling back to PIN+TOTP."""
     cfg = load_dhan_config()
-    if not (cfg.client_id and cfg.access_token):
+    can_totp = bool(cfg.client_id and cfg.pin and cfg.totp_secret and cfg.auth_mode in {"totp_pin", "auto"})
+    if not cfg.client_id:
+        raise DhanAuthError("Dhan client_id is required to renew.")
+    if not cfg.access_token:
+        if can_totp:
+            res = generate_token_with_totp()
+            return {"status": "renewed", "mode": "totp_pin_fallback", "dhan": res.get("dhan")}
         raise DhanAuthError("Dhan client_id and active access_token are required to renew.")
 
     url = f"{cfg.api_base_url}/RenewToken"
+    data: dict[str, Any] = {}
+    status_code = 0
     try:
         resp = requests.get(
             url,
             headers={"access-token": cfg.access_token, "dhanClientId": cfg.client_id},
             timeout=cfg.auth_timeout_seconds,
         )
+        status_code = resp.status_code
         data = resp.json()
     except Exception as exc:
+        if can_totp:
+            res = generate_token_with_totp()
+            return {"status": "renewed", "mode": "totp_pin_fallback", "dhan": res.get("dhan")}
         raise DhanAuthError(f"Dhan RenewToken failed: {exc}") from exc
 
     token = data.get("accessToken") or data.get("access_token") or data.get("token")
-    if resp.status_code != 200 or not token:
+    if status_code != 200 or not token:
+        if can_totp:
+            res = generate_token_with_totp()
+            return {"status": "renewed", "mode": "totp_pin_fallback", "dhan": res.get("dhan")}
         msg = data.get("errorMessage") or data.get("message") or str(data)
-        if resp.status_code in (400, 401):
+        if status_code in (400, 401):
             mark_dhan_token_invalid(cfg.access_token, f"Dhan RenewToken rejected: {msg}", client_id=cfg.client_id)
         raise DhanAuthError(f"Dhan RenewToken rejected: {data}")
 
@@ -266,36 +293,45 @@ def fetch_dhan_profile(timeout: Optional[float] = None) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def try_auto_refresh_totp(failed_token: Optional[str] = None) -> bool:
-    """Attempt a single automatic TOTP+PIN token refresh when an active token is rejected.
+def try_auto_refresh_totp(
+    failed_token: Optional[str] = None,
+    allow_missing: bool = False,
+    force_in_test: bool = False,
+) -> bool:
+    """Attempt an automatic TOTP+PIN token generation/refresh when a token is expired or missing.
 
-    Safe for concurrent requests: locks and records attempted failed token fingerprints
-    so an invalid/open-circuit TOTP configuration does not hammer auth.dhan.co.
+    Safe for concurrent requests: locks and applies a 130s cooldown per failed token
+    fingerprint so Dhan's 2-minute TOTP rate limit is respected without permanent lockout.
     """
-    if os.environ.get("PYTEST_CURRENT_TEST"):
+    if os.environ.get("PYTEST_CURRENT_TEST") and not force_in_test:
         return False
     cfg = load_dhan_config()
     if cfg.auth_mode not in {"totp_pin", "auto"}:
         return False
     if not (cfg.client_id and cfg.pin and cfg.totp_secret):
         return False
-    target_tok = failed_token or cfg.access_token
-    if not target_tok:
+    target_tok = (failed_token or cfg.access_token or "").strip()
+    if not target_tok and not allow_missing:
         return False
-    fp = token_fingerprint(cfg.client_id, target_tok)
+    fp = token_fingerprint(cfg.client_id, target_tok or "__missing__")
 
     with _AUTO_REFRESH_LOCK:
-        # Another thread already replaced the token while we were waiting
+        # Another thread already generated/replaced the token while we were waiting
         latest = load_dhan_config()
-        if latest.access_token and latest.access_token != target_tok:
-            return True
-        if fp in _AUTO_REFRESH_FAILED_FPS:
+        if latest.access_token and (not target_tok or latest.access_token != target_tok):
+            known_bad, _ = is_dhan_token_known_invalid(latest)
+            if not known_bad:
+                return True
+        now_m = time.monotonic()
+        last_fail = _AUTO_REFRESH_FAILED_FPS.get(fp)
+        if last_fail is not None and (now_m - last_fail) < _AUTO_REFRESH_COOLDOWN_SECONDS:
             return False
         try:
             generate_token_with_totp()
+            _AUTO_REFRESH_FAILED_FPS.pop(fp, None)
             return True
         except Exception:
-            _AUTO_REFRESH_FAILED_FPS.add(fp)
+            _AUTO_REFRESH_FAILED_FPS[fp] = time.monotonic()
             return False
 
 
@@ -303,6 +339,13 @@ def verify_dhan_token_cached(force: bool = False) -> bool:
     """Verify current Dhan token via /v2/profile, attempting TOTP auto-refresh if expired."""
     cfg = load_dhan_config()
     if not (cfg.client_id and cfg.access_token):
+        if cfg.client_id and cfg.pin and cfg.totp_secret and cfg.auth_mode in {"totp_pin", "auto"}:
+            if try_auto_refresh_totp(allow_missing=True):
+                try:
+                    fetch_dhan_profile(timeout=4.0)
+                    return True
+                except Exception:
+                    return False
         return False
     try:
         fetch_dhan_profile(timeout=4.0)
@@ -322,15 +365,21 @@ def verify_dhan_token_cached(force: bool = False) -> bool:
         return False
 
 
-def ensure_dhan_token_on_startup() -> bool:
-    """Auto-generate or refresh Dhan access token on startup when totp_pin credentials exist.
+def ensure_dhan_token_fresh(
+    max_age_hours: float = 18.0,
+    force_verify: bool = False,
+    force_in_test: bool = False,
+) -> bool:
+    """Proactively refresh or auto-generate the Dhan 24h token before it expires.
 
-    Returns True if an active token is available after the check, False otherwise.
+    When totp_pin credentials are configured, refreshes silently if:
+    - no access_token exists yet,
+    - the active token was marked invalid, or
+    - token_updated_at is missing or >= `max_age_hours` old (default 18h).
     """
     import logging
-    from datetime import timedelta
 
-    if os.environ.get("PYTEST_CURRENT_TEST"):
+    if os.environ.get("PYTEST_CURRENT_TEST") and not force_in_test:
         return False
 
     logger = logging.getLogger("aquapro.dhan_auth")
@@ -340,20 +389,23 @@ def ensure_dhan_token_on_startup() -> bool:
     if not (cfg.client_id and cfg.pin and cfg.totp_secret):
         return bool(cfg.client_id and cfg.access_token)
 
-    needs_refresh = not cfg.access_token
+    known_invalid, _ = is_dhan_token_known_invalid(cfg)
+    needs_refresh = (not cfg.access_token) or known_invalid
     if not needs_refresh:
         updated_raw = (get_setting(SETTING_KEYS["token_updated_at"]) or "").strip()
-        if updated_raw:
+        if not updated_raw:
+            needs_refresh = True
+        else:
             try:
                 updated_dt = datetime.fromisoformat(updated_raw.replace("Z", "+00:00"))
                 if updated_dt.tzinfo is None:
                     updated_dt = updated_dt.replace(tzinfo=timezone.utc)
-                if datetime.now(timezone.utc) - updated_dt >= timedelta(hours=20):
+                if datetime.now(timezone.utc) - updated_dt >= timedelta(hours=max_age_hours):
                     needs_refresh = True
             except Exception:
-                pass
+                needs_refresh = True
 
-    if not needs_refresh:
+    if not needs_refresh and force_verify:
         try:
             fetch_dhan_profile(timeout=4.0)
             return True
@@ -362,11 +414,28 @@ def ensure_dhan_token_on_startup() -> bool:
         except Exception:
             return True
 
-    try:
-        generate_token_with_totp()
-        logger.info("DhanHQ v2 access token auto-authenticated via totp_pin on startup.")
+    if not needs_refresh:
         return True
-    except Exception as exc:
-        logger.warning("DhanHQ v2 startup totp_pin authentication skipped/failed: %s", exc)
-        return False
+
+    # Prefer cheap /RenewToken first only if we have a token that isn't known invalid
+    if cfg.access_token and not known_invalid:
+        try:
+            renew_access_token()
+            logger.info("DhanHQ v2 access token proactively rotated.")
+            return True
+        except Exception:
+            pass
+
+    if try_auto_refresh_totp(failed_token=cfg.access_token, allow_missing=True, force_in_test=force_in_test):
+        logger.info("DhanHQ v2 access token auto-authenticated via totp_pin.")
+        return True
+
+    logger.warning("DhanHQ v2 proactive totp_pin refresh skipped/failed.")
+    return False
+
+
+def ensure_dhan_token_on_startup() -> bool:
+    """Auto-generate or refresh Dhan access token on startup when totp_pin credentials exist."""
+    return ensure_dhan_token_fresh(max_age_hours=18.0, force_verify=True)
+
 
