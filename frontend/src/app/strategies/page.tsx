@@ -80,19 +80,26 @@ export default function StrategiesPage() {
           Boolean(opts?.forceRefresh),
           interval,
           true,
+          undefined,
+          liveMode,
         ) as Promise<RecommendationsPayload>,
         getWatchlist().catch(() => []) as Promise<WatchlistItem[]>,
       ])
         .then(([res, wl]) => {
           setPayload(res);
-          setLastUpdated(formatISTTime(new Date()));
+          const dataTs =
+            res.data_freshness?.newest_fetched_at ||
+            res.data_freshness?.refreshed_at ||
+            new Date().toISOString();
+          const mktTag = res.data_freshness?.market_open ? "Live" : "EOD";
+          setLastUpdated(`Data ${formatISTTime(dataTs)} (${mktTag})`);
           setWatchlistTickers((wl || []).map((w) => w.ticker));
         })
         .catch((e) => {
           if (!opts?.silent) toast.error(errorMessage(e, "Failed to load strategy signals"));
         })
         .finally(() => setLoading(false)),
-    [universe, interval],
+    [universe, interval, liveMode],
   );
 
   useEffect(() => {
@@ -202,7 +209,7 @@ export default function StrategiesPage() {
           void fetchSignals({ forceRefresh: true });
         }}
         loading={loading}
-        lastUpdatedLabel={lastUpdated ? `Updated ${lastUpdated}` : null}
+        lastUpdatedLabel={lastUpdated}
         activeRegime={payload?.active_regime}
         breakdown={payload?.universe_breakdown}
       />

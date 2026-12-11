@@ -73,6 +73,7 @@ export default function LiveSignalsPage() {
   const [payload, setPayload] = useState<RecommendationsPayload | null>(workflow.data);
   const [loading, setLoading] = useState<boolean>(!workflow.data);
   const [lastUpdated, setLastUpdated] = useState<string | null>(null);
+  const [freshnessSyncKey, setFreshnessSyncKey] = useState<number>(0);
   const [watchlistTickers, setWatchlistTickers] = useState<string[]>([]);
 
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
@@ -90,12 +91,20 @@ export default function LiveSignalsPage() {
           Boolean(opts?.forceRefresh),
           interval,
           true,
+          undefined,
+          liveMode,
         ) as Promise<RecommendationsPayload>,
         getWatchlist().catch(() => []) as Promise<WatchlistItem[]>,
       ])
         .then(([res, wl]) => {
           setPayload(res);
-          setLastUpdated(formatISTTime(new Date()));
+          const dataTs =
+            res.data_freshness?.newest_fetched_at ||
+            res.data_freshness?.refreshed_at ||
+            new Date().toISOString();
+          const mktTag = res.data_freshness?.market_open ? "Live" : "EOD";
+          setLastUpdated(`Data ${formatISTTime(dataTs)} (${mktTag})`);
+          setFreshnessSyncKey((k) => k + 1);
           useRecommendationWorkflowStore.getState().setRecommendations(res, {
             universe,
             minSignals,
@@ -117,7 +126,7 @@ export default function LiveSignalsPage() {
           }
         })
         .finally(() => setLoading(false)),
-    [universe, minSignals, interval],
+    [universe, minSignals, interval, liveMode],
   );
 
   useEffect(() => {
@@ -239,12 +248,18 @@ export default function LiveSignalsPage() {
         onLiveModeChange={(val) => workflow.setLiveMode(val)}
         onRefresh={handleManualRefresh}
         loading={loading}
-        lastUpdatedLabel={lastUpdated ? `Updated ${lastUpdated}` : null}
+        lastUpdatedLabel={lastUpdated}
         activeRegime={payload?.active_regime}
         breakdown={payload?.universe_breakdown}
       />
 
-      <DataFreshnessBanner compact universeOverride={universe} showUniversePicker={false} />
+      <DataFreshnessBanner
+        compact
+        universeOverride={universe}
+        interval={interval}
+        refreshKey={freshnessSyncKey}
+        showUniversePicker={false}
+      />
 
       {payload?.dhan_intelligence?.enabled && (
         <div className="rounded-xl border border-orange-500/30 bg-orange-500/5 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">

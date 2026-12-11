@@ -345,9 +345,20 @@ def get_market_status(force_refresh: bool = Query(False)):
 def market_data_freshness(
     universe: str = Query("nifty100", description="nifty50, nifty100, or bse250"),
     period: str = Query("1y", description="Cached OHLCV period"),
+    interval: str = Query("1d", description="Candle timeframe: 1d, 1h, 2h, or 4h"),
 ):
     """Inspect cache timestamps, source breakdown, and missing/stale symbol coverage."""
-    return get_data_freshness_report(universe=universe, period=period)
+    import os
+    from backend.market_cache import record_active_watch
+
+    iv = (interval or "1d").strip().lower()
+    eff_period = "6mo" if (iv in ("1h", "2h", "4h") and period == "1y") else period
+    if not os.environ.get("PYTEST_CURRENT_TEST"):
+        try:
+            record_active_watch(universe, iv, period=eff_period, wake_if_needed=True)
+        except Exception:
+            pass
+    return get_data_freshness_report(universe=universe, period=eff_period, interval=iv)
 
 
 @router.post("/refresh-all")
@@ -355,6 +366,9 @@ def market_data_refresh_all(
     universe: str = Query("nifty100", description="nifty50, nifty100, or bse250"),
     period: str = Query("1y", description="OHLCV period to pull"),
     force_refresh: bool = Query(True, description="Force bypass of cached frames"),
+    interval: str = Query("1d", description="Candle timeframe: 1d, 1h, 2h, or 4h"),
 ):
     """Explicitly pull fresh OHLCV data for ALL symbols in a universe."""
-    return refresh_universe_data(universe=universe, period=period, force_refresh=force_refresh)
+    iv = (interval or "1d").strip().lower()
+    eff_period = "6mo" if (iv in ("1h", "2h", "4h") and period == "1y") else period
+    return refresh_universe_data(universe=universe, period=eff_period, force_refresh=force_refresh, interval=iv)

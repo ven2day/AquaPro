@@ -93,7 +93,7 @@ export function GlobalUniverseBar({
             className={`h-8 text-xs gap-1.5 ${
               liveMode ? "bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600" : ""
             }`}
-            title="Auto-refresh live signals every 60 seconds (₹0 AI cost)"
+            title="Auto-refreshes every 60s with live DhanHQ quotes during NSE hours; keeps active list & timeframe synced post-close (₹0 AI cost)"
           >
             <span
               className={`h-2 w-2 rounded-full ${

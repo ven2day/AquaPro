@@ -179,6 +179,8 @@ export interface DataFreshnessSummary {
   refreshed_at: string;
   refreshed_at_ist: string;
   expected_trading_date: string;
+  market_open?: boolean;
+  live_mode?: boolean;
   force_refresh?: boolean;
   interval?: RecommendationInterval;
   include_forming?: boolean;
@@ -192,6 +194,9 @@ export interface DataFreshnessSummary {
   cache_hits?: number;
   oldest_bar_date?: string | null;
   newest_bar_date?: string | null;
+  oldest_fetched_at?: string | null;
+  newest_fetched_at?: string | null;
+  newest_fetched_at_ist?: string | null;
   sources?: Record<string, number>;
 }
 

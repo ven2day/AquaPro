@@ -156,10 +156,10 @@ export const getFundamentals = (ticker: string) => fetchAPI(`/api/market-data/fu
 export const getStockNews = (ticker: string) => fetchAPI(`/api/market-data/news/${ticker}`);
 export const getMarketStatus = (forceRefresh = false) =>
   fetchAPI(`/api/market-data/market-status${forceRefresh ? "?force_refresh=true" : ""}`);
-export const getMarketDataFreshness = (universe = "nifty100", period = "1y") =>
-  fetchAPI(`/api/market-data/freshness?universe=${encodeURIComponent(universe)}&period=${encodeURIComponent(period)}`);
-export const refreshAllSymbols = (universe = "nifty100", period = "1y", forceRefresh = true) =>
-  fetchAPI(`/api/market-data/refresh-all?universe=${encodeURIComponent(universe)}&period=${encodeURIComponent(period)}&force_refresh=${forceRefresh}`, {
+export const getMarketDataFreshness = (universe = "nifty100", period = "1y", interval = "1d") =>
+  fetchAPI(`/api/market-data/freshness?universe=${encodeURIComponent(universe)}&period=${encodeURIComponent(period)}&interval=${encodeURIComponent(interval)}`);
+export const refreshAllSymbols = (universe = "nifty100", period = "1y", forceRefresh = true, interval = "1d") =>
+  fetchAPI(`/api/market-data/refresh-all?universe=${encodeURIComponent(universe)}&period=${encodeURIComponent(period)}&force_refresh=${forceRefresh}&interval=${encodeURIComponent(interval)}`, {
     method: "POST",
   });
 
@@ -446,9 +446,10 @@ export const getRecommendations = (
   interval: "1d" | "2h" | "4h" = "1d",
   includeForming = true,
   signal?: AbortSignal,
+  live = false,
 ) =>
   fetchAPI(
-    `/api/recommend/?universe=${encodeURIComponent(universe)}&min_signals=${minSignals}&force_refresh=${forceRefresh}&interval=${encodeURIComponent(interval)}&include_forming=${includeForming}`,
+    `/api/recommend/?universe=${encodeURIComponent(universe)}&min_signals=${minSignals}&force_refresh=${forceRefresh}&interval=${encodeURIComponent(interval)}&include_forming=${includeForming}&live=${live}`,
     { timeoutMs: 90000, signal },
   );
 export const analyzeRecommendation = (

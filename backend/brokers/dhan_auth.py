@@ -102,10 +102,15 @@ def generate_token_with_totp(
         raise DhanAuthError("Dhan PIN is required for totp_pin mode (ATLASPRO_DHAN_PIN).")
 
     otp = (totp_code or "").strip()
+    auto_totp = False
     if not otp:
         if not cfg.totp_secret:
             raise DhanAuthError("Provide a 6-digit TOTP code or configure ATLASPRO_DHAN_TOTP_SECRET.")
-        otp = generate_totp(cfg.totp_secret)
+        now_epoch = int(time.time())
+        otp = generate_totp(cfg.totp_secret, for_time=now_epoch)
+        auto_totp = True
+    else:
+        now_epoch = int(time.time())
 
     url = f"{cfg.auth_base_url}/app/generateAccessToken"
     try:
@@ -120,6 +125,27 @@ def generate_token_with_totp(
         raise DhanAuthError(f"Dhan TOTP login request failed: {exc}") from exc
 
     token = data.get("accessToken") or data.get("access_token")
+    if (resp.status_code != 200 or not token) and auto_totp:
+        err_text = str(data).lower()
+        if any(k in err_text for k in ("totp", "otp", "invalid")):
+            alt_offset = -30 if (now_epoch % 30) < 15 else 30
+            alt_otp = generate_totp(cfg.totp_secret, for_time=now_epoch + alt_offset)
+            if alt_otp != otp:
+                try:
+                    resp2 = requests.post(
+                        url,
+                        params={"dhanClientId": cid, "pin": user_pin, "totp": alt_otp},
+                        timeout=cfg.auth_timeout_seconds,
+                    )
+                    data2 = resp2.json()
+                    tok2 = data2.get("accessToken") or data2.get("access_token")
+                    if resp2.status_code == 200 and tok2:
+                        resp = resp2
+                        data = data2
+                        token = tok2
+                except Exception:
+                    pass
+
     if resp.status_code != 200 or not token:
         _record_auth_result(False)
         raise DhanAuthError(f"Dhan TOTP login rejected: {data}")
@@ -432,6 +458,18 @@ def ensure_dhan_token_fresh(
 
     logger.warning("DhanHQ v2 proactive totp_pin refresh skipped/failed.")
     return False
+
+
+def ensure_dhan_ready(max_age_hours: float = 18.0, force_in_test: bool = False) -> bool:
+    """Return True if DhanHQ v2 is ready, auto-healing expired tokens via TOTP+PIN if configured."""
+    from backend.brokers.dhan import dhan_ready
+
+    if dhan_ready():
+        return True
+    if os.environ.get("PYTEST_CURRENT_TEST") and not force_in_test:
+        return False
+    ensure_dhan_token_fresh(max_age_hours=max_age_hours, force_in_test=force_in_test)
+    return bool(dhan_ready())
 
 
 def ensure_dhan_token_on_startup() -> bool:

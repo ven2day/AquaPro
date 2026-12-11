@@ -35,6 +35,10 @@ interface FreshnessResponse {
   market_open: boolean;
   ttl_seconds: number;
   expected_trading_date: string;
+  interval?: string;
+  cache_interval?: string;
+  effective_refreshed_at?: string | null;
+  effective_refreshed_at_ist?: string | null;
   cache_stats: {
     entries: number;
     hits: number;
@@ -45,6 +49,7 @@ interface FreshnessResponse {
   };
   last_bulk_refresh?: {
     universe: string;
+    refreshed_at?: string;
     refreshed_at_ist: string;
     refreshed_ok: number;
     total_symbols: number;
@@ -54,6 +59,7 @@ interface FreshnessResponse {
   universe_coverage: {
     universe: string;
     period: string;
+    interval?: string;
     total_symbols: number;
     cached_symbols: number;
     fresh_symbols: number;
@@ -73,43 +79,48 @@ interface FreshnessResponse {
 export function DataFreshnessBanner({
   defaultUniverse = "nifty100",
   universeOverride,
+  interval = "1d",
+  refreshKey,
   showUniversePicker = true,
   compact = false,
 }: {
   defaultUniverse?: string;
   universeOverride?: string;
+  interval?: "1d" | "2h" | "4h";
+  refreshKey?: string | number | null;
   showUniversePicker?: boolean;
   compact?: boolean;
 }) {
   const [localUniverse, setLocalUniverse] = useState(defaultUniverse);
   const universe = universeOverride || localUniverse;
+  const period = interval === "1d" ? "1y" : "6mo";
   const [report, setReport] = useState<FreshnessResponse | null>(null);
   const [pulling, setPulling] = useState(false);
   const [expanded, setExpanded] = useState(false);
 
-  const loadStatus = useCallback(async (targetUniverse = universe) => {
+  const loadStatus = useCallback(async (targetUniverse = universe, targetPeriod = period, targetInterval = interval) => {
     try {
-      const res = (await getMarketDataFreshness(targetUniverse, "1y")) as FreshnessResponse;
+      const res = (await getMarketDataFreshness(targetUniverse, targetPeriod, targetInterval)) as FreshnessResponse;
       setReport(res);
     } catch {
       // ignore transient error
     }
-  }, [universe]);
+  }, [universe, period, interval]);
 
   useEffect(() => {
-    void loadStatus(universe);
-  }, [loadStatus, universe]);
+    void loadStatus(universe, period, interval);
+  }, [loadStatus, universe, period, interval, refreshKey]);
 
   // Live poll backend freshness status (15s during market hours, 30s closed)
   const isMarketOpen = Boolean(report?.market_open);
   useVisibleInterval(() => {
-    void loadStatus(universe);
+    void loadStatus(universe, period, interval);
   }, isMarketOpen ? 15000 : 30000);
 
   const handlePullAll = async () => {
     setPulling(true);
     try {
-      const res = (await refreshAllSymbols(universe, "1y", true)) as {
+      const res = (await refreshAllSymbols(universe, period, true, interval)) as {
         refreshed_ok?: number;
         total_symbols?: number;
         failed_count?: number;
@@ -125,7 +136,7 @@ export function DataFreshnessBanner({
               : "All universe symbols verified fresh.",
         },
       );
-      await loadStatus(universe);
+      await loadStatus(universe, period, interval);
     } catch (e) {
       toast.error(errorMessage(e, "Failed to pull fresh market data"));
     } finally {
@@ -138,9 +149,14 @@ export function DataFreshnessBanner({
   const cov = report.universe_coverage;
   const hasGap = cov.missing_symbols > 0 || cov.stale_symbols > 0;
   const isCold = cov.cached_symbols === 0;
+  const newestIso = [cov.newest_fetched_at, report.last_bulk_refresh?.refreshed_at]
+    .filter((v): v is string => Boolean(v))
+    .sort()
+    .pop();
   const refreshedDisplay =
-    report.last_bulk_refresh?.refreshed_at_ist ||
-    (cov.newest_fetched_at ? formatISTDateTime(cov.newest_fetched_at) : "Not refreshed yet");
+    report.effective_refreshed_at_ist ||
+    (newestIso ? formatISTDateTime(newestIso) : report.last_bulk_refresh?.refreshed_at_ist) ||
+    "Not refreshed yet";
 
   const srcText = Object.entries(cov.sources || {})
     .map(([k, v]) => `${k.toUpperCase()}: ${v}`)
@@ -169,6 +185,12 @@ export function DataFreshnessBanner({
 
           <span className="font-semibold">Market Data Freshness</span>
 
+          {interval !== "1d" && (
+            <Badge variant="outline" className="text-[10px] tabular-nums">
+              {interval.toUpperCase()} / 1H Feed
+            </Badge>
+          )}
+
           <Badge
             variant="outline"
             className={`text-[11px] tabular-nums ${
@@ -194,6 +216,9 @@ export function DataFreshnessBanner({
           <span className="inline-flex items-center gap-1 text-muted-foreground tabular-nums">
             <Clock className="h-3 w-3" aria-hidden="true" />
             Refreshed: <strong className="text-foreground font-medium">{refreshedDisplay}</strong>
+            <span className="text-[10px] opacity-75">
+              ({isMarketOpen ? "NSE Live" : "Post-Close"})
+            </span>
           </span>
 
           {!compact && (

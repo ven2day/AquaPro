@@ -8,6 +8,7 @@ For each stock in the universe:
 """
 
 import math
+import os
 import yfinance as yf
 import numpy as np
 from datetime import datetime, timezone
@@ -777,6 +778,7 @@ def recommend(
     interval: str = "1d",
     include_forming: bool = True,
     apply_dhan_intel: bool | None = None,
+    live: bool = False,
 ) -> dict:
     """Run recommendation engine across a stock universe.
 
@@ -790,15 +792,28 @@ def recommend(
         force_refresh: if True, bypass cache and pull fresh OHLCV for ALL symbols
         interval: candle timeframe ('1d', '2h', or '4h')
         include_forming: if True, include live in-progress 2h/4h bar; if False, closed bars only
+        live: if True during NSE market hours, ensures ~55s live quote freshness instead of 5m stale cache
     """
-    from backend.market_cache import expected_latest_trading_day
+    from backend.market_cache import (
+        expected_latest_trading_day,
+        get_data_freshness_report,
+        is_nse_open,
+        record_active_watch,
+    )
     from backend.fast_store import fast_get, fast_invalidate, fast_set
 
     iv = _normalize_interval(interval)
     is_intraday = iv in ("2h", "4h")
     hist_period = "6mo" if is_intraday else "1y"
+    market_open_now = bool(is_nse_open())
 
     real_mc = getattr(get_history, "__module__", "") == "backend.market_cache"
+    if real_mc and not os.environ.get("PYTEST_CURRENT_TEST"):
+        try:
+            record_active_watch(universe, iv, period=hist_period, wake_if_needed=True)
+        except Exception:
+            pass
+
     fast_key = f"recommend:{universe}:{min_signals}:{iv}:{int(include_forming)}"
     use_fast = (
         real_mc
@@ -815,7 +830,33 @@ def recommend(
             and cached_payload.get("universe") == universe
             and cached_payload.get("interval", "1d") == iv
         ):
-            return cached_payload
+            serve_cached = True
+            if live:
+                df_meta = cached_payload.get("data_freshness") or {}
+                ts_str = str(df_meta.get("newest_fetched_at") or df_meta.get("refreshed_at") or "")
+                age_sec = None
+                if ts_str:
+                    try:
+                        dt_ts = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
+                        if dt_ts.tzinfo is None:
+                            dt_ts = dt_ts.replace(tzinfo=timezone.utc)
+                        age_sec = (datetime.now(timezone.utc) - dt_ts).total_seconds()
+                    except Exception:
+                        age_sec = None
+                if market_open_now and (age_sec is None or age_sec >= 50.0):
+                    serve_cached = False
+                elif not market_open_now and (
+                    int(df_meta.get("stale_count") or 0) > 0
+                    or int(df_meta.get("failed_count") or 0) > 0
+                ):
+                    try:
+                        cov = get_data_freshness_report(universe=universe, period=hist_period, interval=iv).get("universe_coverage", {})
+                        if int(cov.get("expired_ttl_symbols") or 0) > 0 or int(cov.get("missing_symbols") or 0) > 0:
+                            serve_cached = False
+                    except Exception:
+                        pass
+            if serve_cached:
+                return cached_payload
     if force_refresh:
         fast_invalidate("recommend:")
         fast_invalidate("daily_verdict")
@@ -830,7 +871,15 @@ def recommend(
     stocks = resolve_universe_tickers(universe, base_universes=UNIVERSES, default_key="nifty100")
     if real_mc:
         # Batch-load SQLite frames or download missing/forced in one shot
-        prefetch_histories(stocks, period=hist_period, interval=iv, max_workers=8, force_refresh=force_refresh)
+        live_ttl = 55 if (live and market_open_now and not force_refresh) else None
+        prefetch_histories(
+            stocks,
+            period=hist_period,
+            interval=iv,
+            ttl_seconds=live_ttl,
+            max_workers=8,
+            force_refresh=force_refresh,
+        )
 
     all_results = []
     analyzed_results = []
@@ -1007,10 +1056,23 @@ def recommend(
         if r.get("cache_hit"):
             cache_hits += 1
 
+    newest_fetched_iso = max(fetched_times) if fetched_times else None
+    newest_fetched_ist = None
+    if newest_fetched_iso:
+        try:
+            dt_nf = datetime.fromisoformat(str(newest_fetched_iso).replace("Z", "+00:00"))
+            if dt_nf.tzinfo is None:
+                dt_nf = dt_nf.replace(tzinfo=timezone.utc)
+            newest_fetched_ist = dt_nf.astimezone(IST).strftime("%Y-%m-%d %H:%M:%S IST")
+        except Exception:
+            pass
+
     data_freshness = {
         "refreshed_at": now_utc.isoformat(),
         "refreshed_at_ist": now_ist.strftime("%Y-%m-%d %H:%M:%S IST"),
         "expected_trading_date": expected_latest_trading_day().isoformat(),
+        "market_open": market_open_now,
+        "live_mode": bool(live),
         "force_refresh": bool(force_refresh),
         "interval": iv,
         "include_forming": bool(include_forming),
@@ -1025,7 +1087,8 @@ def recommend(
         "oldest_bar_date": min(bar_dates) if bar_dates else None,
         "newest_bar_date": max(bar_dates) if bar_dates else None,
         "oldest_fetched_at": min(fetched_times) if fetched_times else None,
-        "newest_fetched_at": max(fetched_times) if fetched_times else None,
+        "newest_fetched_at": newest_fetched_iso,
+        "newest_fetched_at_ist": newest_fetched_ist,
         "sources": sources_map,
     }
 
@@ -1056,7 +1119,8 @@ def recommend(
 
     if use_fast:
         try:
-            fast_set(fast_key, clean_result, ttl_seconds=_ttl_seconds())
+            fast_ttl = 55 if (live and market_open_now) else _ttl_seconds()
+            fast_set(fast_key, clean_result, ttl_seconds=fast_ttl)
         except Exception:
             pass
 

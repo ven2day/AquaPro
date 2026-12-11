@@ -75,6 +75,11 @@ type RecommendationsResponse = {
   concentration_summary: unknown;
   active_regime: string | null;
   regime_weight_overrides_active: number;
+  data_freshness?: {
+    refreshed_at?: string | null;
+    newest_fetched_at?: string | null;
+    market_open?: boolean;
+  };
   strong_buys: Recommendation[];
   buys: Recommendation[];
   sells: Recommendation[];
@@ -87,7 +92,7 @@ export function TodayPicks({ universe: defaultUniverse = "nifty100_plus_csv" }: 
   const liveMode = workflow.liveMode;
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState<RecommendationsResponse | null>(null);
-  const [lastRun, setLastRun] = useState<Date | null>(null);
+  const [lastRun, setLastRun] = useState<string | Date | null>(null);
   const [watchlistTickers, setWatchlistTickers] = useState<string[]>([]);
 
   // Show the spinner again when the universe prop changes (adjusting state
@@ -102,12 +107,16 @@ export function TodayPicks({ universe: defaultUniverse = "nifty100_plus_csv" }: 
   const fetchData = useCallback(
     (opts?: { silent?: boolean }) =>
       Promise.all([
-        getRecommendations(universe, 2) as Promise<RecommendationsResponse>,
+        getRecommendations(universe, 2, false, "1d", true, undefined, liveMode) as Promise<RecommendationsResponse>,
         getWatchlist().catch(() => []) as Promise<WatchlistItem[]>,
       ])
         .then(([result, watchlist]) => {
           setData(result);
-          setLastRun(new Date());
+          const dataTs =
+            result.data_freshness?.newest_fetched_at ||
+            result.data_freshness?.refreshed_at ||
+            new Date();
+          setLastRun(dataTs);
           useRecommendationWorkflowStore.getState().setRecommendations(
             result as unknown as StoreRecommendationsPayload,
             { universe, minSignals: 2, source: "dashboard" },
@@ -130,7 +139,7 @@ export function TodayPicks({ universe: defaultUniverse = "nifty100_plus_csv" }: 
         })
         .catch(() => {})
         .finally(() => setLoading(false)),
-    [universe],
+    [universe, liveMode],
   );
 
   const load = () => {
@@ -165,7 +174,9 @@ export function TodayPicks({ universe: defaultUniverse = "nifty100_plus_csv" }: 
               <div>
                 <h2 className="font-semibold text-base leading-tight">Today&apos;s Top Picks</h2>
                 <p className="text-[11px] text-muted-foreground">
-                  {lastRun ? `Updated ${formatISTTime(lastRun)}` : "Loading..."} · {universe.toUpperCase()}
+                  {lastRun
+                    ? `Data ${formatISTTime(lastRun)} (${data?.data_freshness?.market_open ? "Live" : "EOD"})`
+                    : "Loading..."} · {universe.toUpperCase()}
                   {data?.active_regime && (
                     <>
                       {" · "}
