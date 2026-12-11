@@ -43,17 +43,21 @@ def test_monthly_seasonality_includes_current_year_summary_and_ytd_mode():
     assert "error" not in out_5y
     assert out_5y["scope"] == "5y"
     assert out_5y["current_year_num"] == 2026
+    assert out_5y["years_list"] == [2026, 2025, 2024]
     cy = out_5y["current_year"]
     assert cy is not None
     assert cy["year"] == 2026
     assert cy["ytd_return_pct"] > 0
     assert len(cy["months"]) == 12
     assert all(m["current_year_return_pct"] is not None for m in out_5y["months"])
+    assert all(set(m["yearly_returns"].keys()) == {"2026", "2025", "2024"} for m in out_5y["months"])
 
     assert "error" not in out_ytd
     assert out_ytd["scope"] == "ytd"
     assert out_ytd["years_analyzed"] == 1
+    assert out_ytd["years_list"] == [2026]
     assert all(m["sample_years"] == 1 for m in out_ytd["months"])
+    assert all(set(m["yearly_returns"].keys()) == {"2026"} for m in out_ytd["months"])
 
 
 def test_day_of_week_and_sector_rotation_ytd_only():

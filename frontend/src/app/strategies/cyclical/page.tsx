@@ -28,6 +28,7 @@ interface MonthStats {
   best_return: number;
   worst_return: number;
   sample_years: number;
+  yearly_returns?: Record<string, number>;
   current_year_return_pct?: number | null;
   current_year_diff_pct?: number | null;
   signal: "BULLISH" | "BEARISH" | "NEUTRAL";
@@ -65,6 +66,7 @@ interface MonthlySeasonality {
   error?: string;
   ticker: string;
   years_analyzed: number;
+  years_list?: number[];
   scope?: string;
   current_year_num?: number;
   data_as_of?: string;
@@ -807,61 +809,111 @@ export default function CyclicalPage() {
                 })()}
 
                 {/* Table */}
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Month</TableHead>
-                      <TableHead className="text-right">{cy?.year || currentYear} Actual</TableHead>
-                      <TableHead className="text-right">
-                        {monthlyData.scope === "ytd" ? "Return" : `${monthlyData.years_analyzed}Y Avg`}
-                      </TableHead>
-                      {monthlyData.scope !== "ytd" && <TableHead className="text-right">vs Avg</TableHead>}
-                      <TableHead className="text-right">Win Rate</TableHead>
-                      <TableHead className="text-right">Best</TableHead>
-                      <TableHead className="text-right">Worst</TableHead>
-                      <TableHead>Signal</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {(monthlyData.months || []).map((m) => (
-                      <TableRow key={m.month} className={m.month === new Date().getMonth() + 1 ? "bg-blue-50 dark:bg-blue-950/20" : ""}>
-                        <TableCell className="font-medium">
-                          {m.month_name}
-                          {m.month === new Date().getMonth() + 1 && <Badge className="ml-2 bg-blue-100 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300 text-xs">Current</Badge>}
-                        </TableCell>
-                        <TableCell className={`text-right font-semibold ${
-                          m.current_year_return_pct == null
-                            ? "text-muted-foreground"
-                            : m.current_year_return_pct >= 0
-                              ? "text-green-600"
-                              : "text-red-600"
-                        }`}>
-                          {m.current_year_return_pct != null ? signedPct(m.current_year_return_pct) : "—"}
-                        </TableCell>
-                        <TableCell className={`text-right ${m.avg_return_pct >= 0 ? "text-green-600" : "text-red-600"}`}>
-                          {signedPct(m.avg_return_pct)}
-                        </TableCell>
-                        {monthlyData.scope !== "ytd" && (
-                          <TableCell className={`text-right text-xs ${
-                            m.current_year_diff_pct == null
-                              ? "text-muted-foreground"
-                              : m.current_year_diff_pct >= 0
-                                ? "text-emerald-600"
-                                : "text-amber-600"
-                          }`}>
-                            {m.current_year_diff_pct != null ? signedPct(m.current_year_diff_pct) : "—"}
-                          </TableCell>
-                        )}
-                        <TableCell className="text-right">{m.win_rate}%</TableCell>
-                        <TableCell className="text-right text-green-600">{signedPct(m.best_return)}</TableCell>
-                        <TableCell className="text-right text-red-600">{signedPct(m.worst_return)}</TableCell>
-                        <TableCell>
-                          <Badge variant="outline" className={signalColors[m.signal] || ""}>{m.signal}</Badge>
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
+                {(() => {
+                  const cyYear = cy?.year || monthlyData.current_year_num || currentYear;
+                  const isYtdScope = monthlyData.scope === "ytd";
+                  const tableYears = isYtdScope
+                    ? [cyYear]
+                    : monthlyData.years_list && monthlyData.years_list.length > 0
+                      ? monthlyData.years_list
+                      : [cyYear];
+                  return (
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>Month</TableHead>
+                          {tableYears.map((yr) => {
+                            const isCurYr = yr === cyYear;
+                            return (
+                              <TableHead
+                                key={yr}
+                                className={`text-right tabular-nums ${
+                                  isCurYr ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-semibold" : ""
+                                }`}
+                              >
+                                {isCurYr ? `${yr} Actual` : yr}
+                              </TableHead>
+                            );
+                          })}
+                          {!isYtdScope && (
+                            <TableHead className="text-right tabular-nums border-l border-border bg-muted/30 font-semibold">
+                              {monthlyData.years_analyzed}Y Avg
+                            </TableHead>
+                          )}
+                          {!isYtdScope && <TableHead className="text-right tabular-nums">vs Avg</TableHead>}
+                          <TableHead className="text-right tabular-nums">Win Rate</TableHead>
+                          <TableHead className="text-right tabular-nums">Best</TableHead>
+                          <TableHead className="text-right tabular-nums">Worst</TableHead>
+                          <TableHead>Signal</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {(monthlyData.months || []).map((m) => (
+                          <TableRow key={m.month} className={m.month === new Date().getMonth() + 1 ? "bg-blue-50 dark:bg-blue-950/20" : ""}>
+                            <TableCell className="font-medium">
+                              {m.month_name}
+                              {m.month === new Date().getMonth() + 1 && (
+                                <Badge className="ml-2 bg-blue-100 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300 text-xs">
+                                  Current
+                                </Badge>
+                              )}
+                            </TableCell>
+                            {tableYears.map((yr) => {
+                              const isCurYr = yr === cyYear;
+                              const val =
+                                m.yearly_returns?.[String(yr)] ??
+                                (isCurYr ? m.current_year_return_pct ?? null : null);
+                              return (
+                                <TableCell
+                                  key={yr}
+                                  className={`text-right tabular-nums ${
+                                    isCurYr ? "font-semibold bg-emerald-500/5" : ""
+                                  } ${
+                                    val == null
+                                      ? "text-muted-foreground"
+                                      : val >= 0
+                                        ? "text-green-600"
+                                        : "text-red-600"
+                                  }`}
+                                >
+                                  {val != null ? signedPct(val) : "—"}
+                                </TableCell>
+                              );
+                            })}
+                            {!isYtdScope && (
+                              <TableCell
+                                className={`text-right tabular-nums font-semibold border-l border-border bg-muted/20 ${
+                                  m.avg_return_pct >= 0 ? "text-green-600" : "text-red-600"
+                                }`}
+                              >
+                                {signedPct(m.avg_return_pct)}
+                              </TableCell>
+                            )}
+                            {!isYtdScope && (
+                              <TableCell
+                                className={`text-right tabular-nums text-xs ${
+                                  m.current_year_diff_pct == null
+                                    ? "text-muted-foreground"
+                                    : m.current_year_diff_pct >= 0
+                                      ? "text-emerald-600"
+                                      : "text-amber-600"
+                                }`}
+                              >
+                                {m.current_year_diff_pct != null ? signedPct(m.current_year_diff_pct) : "—"}
+                              </TableCell>
+                            )}
+                            <TableCell className="text-right tabular-nums">{m.win_rate}%</TableCell>
+                            <TableCell className="text-right tabular-nums text-green-600">{signedPct(m.best_return)}</TableCell>
+                            <TableCell className="text-right tabular-nums text-red-600">{signedPct(m.worst_return)}</TableCell>
+                            <TableCell>
+                              <Badge variant="outline" className={signalColors[m.signal] || ""}>{m.signal}</Badge>
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  );
+                })()}
               </CardContent>
             </Card>
           )}

@@ -133,9 +133,12 @@ def analyze_monthly_seasonality(ticker: str, years: int = 5, ytd: bool = False) 
     work_df["Year"] = work_df.index.year
 
     monthly_data = defaultdict(list)
+    monthly_year_data: dict[int, dict[int, float]] = defaultdict(dict)
+    years_seen: set[int] = set()
     min_month_bars = 1 if ytd else 5
 
     for yr in sorted(work_df["Year"].unique()):
+        yr_int = int(yr)
         for month in range(1, 13):
             month_data = work_df[(work_df["Year"] == yr) & (work_df["Month"] == month)]
             if len(month_data) > min_month_bars or (ytd and len(month_data) >= 1):
@@ -150,6 +153,10 @@ def analyze_monthly_seasonality(ticker: str, years: int = 5, ytd: bool = False) 
                     month_return = float((end_c / start_c - 1) * 100)
                     if math.isfinite(month_return):
                         monthly_data[month].append(month_return)
+                        monthly_year_data[month][yr_int] = round(month_return, 2)
+                        years_seen.add(yr_int)
+
+    years_list = sorted(years_seen, reverse=True)
 
     months = []
     for m in range(1, 13):
@@ -171,6 +178,12 @@ def analyze_monthly_seasonality(ticker: str, years: int = 5, ytd: bool = False) 
             cy_entry["historical_avg_pct"] = round(avg, 2)
             cy_entry["vs_historical_pct"] = cy_diff
 
+        yr_map = {
+            str(yr): monthly_year_data[m][yr]
+            for yr in years_list
+            if yr in monthly_year_data[m]
+        }
+
         months.append({
             "month": m,
             "month_name": MONTH_NAMES[m - 1],
@@ -179,6 +192,7 @@ def analyze_monthly_seasonality(ticker: str, years: int = 5, ytd: bool = False) 
             "best_return": round(best, 2),
             "worst_return": round(worst, 2),
             "sample_years": len(returns),
+            "yearly_returns": yr_map,
             "current_year_return_pct": cy_ret,
             "current_year_diff_pct": cy_diff,
             "signal": "BULLISH" if avg > 1 and win_rate > 60 else ("BEARISH" if avg < -1 and win_rate < 40 else "NEUTRAL"),
@@ -190,6 +204,7 @@ def analyze_monthly_seasonality(ticker: str, years: int = 5, ytd: bool = False) 
     return {
         "ticker": symbol,
         "years_analyzed": 1 if ytd else years_int,
+        "years_list": years_list,
         "scope": "ytd" if ytd else f"{years_int}y",
         "current_year_num": int((current_year_summary or {}).get("year") or current_year),
         "data_as_of": str(hist.index[-1])[:10],
