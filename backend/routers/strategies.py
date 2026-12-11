@@ -190,26 +190,29 @@ def get_pivot_points(ticker: str):
 def get_monthly_seasonality(
     ticker: str,
     years: int = Query(5, description="Years of history to analyze"),
+    ytd: bool = Query(False, description="If true, analyze only the current calendar year YTD"),
 ):
     """Analyze monthly return patterns (seasonality). FREE — no AI cost."""
-    return analyze_monthly_seasonality(ticker, years)
+    return analyze_monthly_seasonality(ticker, years, ytd=ytd)
 
 
 @router.get("/cyclical/day-of-week/{ticker}")
 def get_day_of_week(
     ticker: str,
     months: int = Query(6, description="Months of data to analyze"),
+    ytd: bool = Query(False, description="If true, analyze only the current calendar year YTD"),
 ):
     """Analyze day-of-week return patterns. FREE — no AI cost."""
-    return analyze_day_of_week(ticker, months)
+    return analyze_day_of_week(ticker, months, ytd=ytd)
 
 
 @router.get("/cyclical/sector-rotation")
 def get_sector_rotation(
     months: int = Query(3, description="Lookback period in months"),
+    ytd: bool = Query(False, description="If true, analyze sector performance for current calendar year YTD"),
 ):
     """Analyze sector rotation — which sectors are in favor. FREE — no AI cost."""
-    return analyze_sector_rotation(months)
+    return analyze_sector_rotation(months, ytd=ytd)
 
 
 @router.post("/cyclical/backtest-seasonal")

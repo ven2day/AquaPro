@@ -6,11 +6,11 @@ import time
 from collections import defaultdict
 from datetime import datetime
 import numpy as np
-from backend.market_cache import get_history, prefetch_histories
+from backend.market_cache import IST, get_history, prefetch_histories
 from tradingagents.utils.ticker import normalize_ticker
 
 _SECTOR_ROTATION_LOCK = threading.Lock()
-_SECTOR_ROTATION_CACHE: dict[int, tuple[float, dict]] = {}
+_SECTOR_ROTATION_CACHE: dict[tuple[str, int], tuple[float, dict]] = {}
 _SECTOR_ROTATION_TTL = 600.0
 
 MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
@@ -28,36 +28,129 @@ SECTOR_MAP = {
 }
 
 
-def analyze_monthly_seasonality(ticker: str, years: int = 5) -> dict:
-    """Analyze monthly return patterns for a stock over N years."""
+def _extract_ytd_baseline(hist, current_year: int) -> dict | None:
+    """Build current-year YTD monthly breakdown and cumulative return summary."""
+    ytd_df = hist[hist.index.year == current_year]
+    if ytd_df.empty:
+        return None
+
+    prev_df = hist[hist.index.year < current_year]
+    if not prev_df.empty:
+        ytd_anchor = float(prev_df["Close"].iloc[-1])
+        anchor_date = prev_df.index[-1]
+    else:
+        ytd_anchor = float(ytd_df["Close"].iloc[0])
+        anchor_date = ytd_df.index[0]
+
+    latest_price = float(ytd_df["Close"].iloc[-1])
+    ytd_return_pct = (
+        round((latest_price / ytd_anchor - 1) * 100, 2)
+        if math.isfinite(ytd_anchor) and math.isfinite(latest_price) and ytd_anchor > 0
+        else 0.0
+    )
+
+    ytd_months = []
+    for m in range(1, 13):
+        m_df = ytd_df[ytd_df.index.month == m]
+        if m_df.empty:
+            continue
+        end_c = float(m_df["Close"].iloc[-1])
+        if len(m_df) >= 2:
+            start_c = float(m_df["Close"].iloc[0])
+        elif "Open" in m_df.columns and math.isfinite(float(m_df["Open"].iloc[0])) and float(m_df["Open"].iloc[0]) > 0:
+            start_c = float(m_df["Open"].iloc[0])
+        else:
+            prior = ytd_df[ytd_df.index.month < m]
+            start_c = float(prior["Close"].iloc[-1]) if not prior.empty else end_c
+        if not (math.isfinite(start_c) and math.isfinite(end_c) and start_c > 0):
+            continue
+        ret = round((end_c / start_c - 1) * 100, 2)
+        ytd_months.append({
+            "month": m,
+            "month_name": MONTH_NAMES[m - 1],
+            "return_pct": ret,
+            "start_price": round(start_c, 2),
+            "end_price": round(end_c, 2),
+            "trading_days": int(len(m_df)),
+            "signal": "BULLISH" if ret > 1 else ("BEARISH" if ret < -1 else "NEUTRAL"),
+        })
+
+    best_m = max(ytd_months, key=lambda x: x["return_pct"]) if ytd_months else None
+    worst_m = min(ytd_months, key=lambda x: x["return_pct"]) if ytd_months else None
+
+    return {
+        "year": int(current_year),
+        "ytd_return_pct": ytd_return_pct,
+        "start_date": str(anchor_date)[:10],
+        "latest_date": str(ytd_df.index[-1])[:10],
+        "start_price": round(ytd_anchor, 2),
+        "latest_price": round(latest_price, 2),
+        "trading_days": int(len(ytd_df)),
+        "positive_months": sum(1 for x in ytd_months if x["return_pct"] > 0),
+        "negative_months": sum(1 for x in ytd_months if x["return_pct"] < 0),
+        "best_month": best_m,
+        "worst_month": worst_m,
+        "months": ytd_months,
+    }
+
+
+def analyze_monthly_seasonality(ticker: str, years: int = 5, ytd: bool = False) -> dict:
+    """Analyze monthly return patterns over N years (or current calendar year when ytd=True)."""
+    now_ist = datetime.now(IST)
+    current_year = now_ist.year
+    current_month = now_ist.month
+
+    years_int = max(1, min(10, int(years or 5)))
     symbol = normalize_ticker(ticker)
-    hist = get_history(symbol, period=f"{years}y").copy()
+    fetch_period = ("2y" if current_month <= 3 else "1y") if ytd else f"{years_int}y"
+    hist = get_history(symbol, period=fetch_period).copy()
 
-    if hist.empty or len(hist) < 100 or "Close" not in hist.columns:
+    min_bars = 15 if ytd or years_int <= 1 else 100
+    if hist.empty or len(hist) < min_bars or "Close" not in hist.columns:
         return {"error": f"Insufficient data for {symbol}"}
-
-    # Calculate monthly returns
-    monthly_data = defaultdict(list)
 
     hist = hist.dropna(subset=["Close"])
-    if hist.empty or len(hist) < 100:
+    if hist.empty or len(hist) < min_bars:
         return {"error": f"Insufficient data for {symbol}"}
 
-    hist["Month"] = hist.index.month
-    hist["Year"] = hist.index.year
+    # Keep 5Y/NY current_year YTD summary even when viewing multi-year history
+    current_year_summary = _extract_ytd_baseline(hist, current_year)
+    if current_year_summary is None and not hist.empty:
+        # Fallback if test fixture or stock only has earlier years
+        latest_data_year = int(hist.index.year.max())
+        current_year_summary = _extract_ytd_baseline(hist, latest_data_year)
 
-    for year in sorted(hist["Year"].unique()):
+    ytd_by_month = {
+        m["month"]: m
+        for m in ((current_year_summary or {}).get("months") or [])
+    }
+
+    work_df = hist[hist.index.year == current_year].copy() if ytd else hist.copy()
+    if work_df.empty:
+        return {"error": f"No trading data found for {symbol} in {current_year}"}
+
+    work_df["Month"] = work_df.index.month
+    work_df["Year"] = work_df.index.year
+
+    monthly_data = defaultdict(list)
+    min_month_bars = 1 if ytd else 5
+
+    for yr in sorted(work_df["Year"].unique()):
         for month in range(1, 13):
-            month_data = hist[(hist["Year"] == year) & (hist["Month"] == month)]
-            if len(month_data) > 5:
-                start_c = float(month_data["Close"].iloc[0])
+            month_data = work_df[(work_df["Year"] == yr) & (work_df["Month"] == month)]
+            if len(month_data) > min_month_bars or (ytd and len(month_data) >= 1):
                 end_c = float(month_data["Close"].iloc[-1])
+                if len(month_data) >= 2:
+                    start_c = float(month_data["Close"].iloc[0])
+                elif "Open" in month_data.columns and math.isfinite(float(month_data["Open"].iloc[0])) and float(month_data["Open"].iloc[0]) > 0:
+                    start_c = float(month_data["Open"].iloc[0])
+                else:
+                    start_c = end_c
                 if math.isfinite(start_c) and math.isfinite(end_c) and start_c > 0:
                     month_return = float((end_c / start_c - 1) * 100)
                     if math.isfinite(month_return):
                         monthly_data[month].append(month_return)
 
-    # Calculate stats per month
     months = []
     for m in range(1, 13):
         returns = monthly_data.get(m, [])
@@ -70,6 +163,14 @@ def analyze_monthly_seasonality(ticker: str, years: int = 5) -> dict:
         if not (math.isfinite(avg) and math.isfinite(best) and math.isfinite(worst)):
             continue
 
+        cy_entry = ytd_by_month.get(m)
+        cy_ret = cy_entry["return_pct"] if cy_entry else None
+        cy_diff = round(cy_ret - round(avg, 2), 2) if cy_ret is not None else None
+
+        if cy_entry is not None:
+            cy_entry["historical_avg_pct"] = round(avg, 2)
+            cy_entry["vs_historical_pct"] = cy_diff
+
         months.append({
             "month": m,
             "month_name": MONTH_NAMES[m - 1],
@@ -78,19 +179,21 @@ def analyze_monthly_seasonality(ticker: str, years: int = 5) -> dict:
             "best_return": round(best, 2),
             "worst_return": round(worst, 2),
             "sample_years": len(returns),
+            "current_year_return_pct": cy_ret,
+            "current_year_diff_pct": cy_diff,
             "signal": "BULLISH" if avg > 1 and win_rate > 60 else ("BEARISH" if avg < -1 and win_rate < 40 else "NEUTRAL"),
         })
 
-    # Current month signal
-    current_month = datetime.now().month
     current_stats = next((m for m in months if m["month"] == current_month), None)
-
-    # Best and worst months
     sorted_months = sorted(months, key=lambda x: x["avg_return_pct"], reverse=True)
 
     return {
         "ticker": symbol,
-        "years_analyzed": years,
+        "years_analyzed": 1 if ytd else years_int,
+        "scope": "ytd" if ytd else f"{years_int}y",
+        "current_year_num": int((current_year_summary or {}).get("year") or current_year),
+        "data_as_of": str(hist.index[-1])[:10],
+        "current_year": current_year_summary,
         "months": months,
         "current_month": current_stats,
         "best_months": sorted_months[:3],
@@ -98,16 +201,27 @@ def analyze_monthly_seasonality(ticker: str, years: int = 5) -> dict:
     }
 
 
-def analyze_day_of_week(ticker: str, months: int = 6) -> dict:
-    """Analyze day-of-week return patterns."""
+def analyze_day_of_week(ticker: str, months: int = 6, ytd: bool = False) -> dict:
+    """Analyze day-of-week return patterns over N months or current year YTD."""
+    now_ist = datetime.now(IST)
+    current_year = now_ist.year
+    months_int = max(1, min(60, int(months or 6)))
     symbol = normalize_ticker(ticker)
-    hist = get_history(symbol, period=f"{months}mo").copy()
+    fetch_period = "1y" if ytd else f"{months_int}mo"
+    hist = get_history(symbol, period=fetch_period).copy()
 
-    if hist.empty or len(hist) < 20 or "Close" not in hist.columns:
+    if hist.empty or len(hist) < 10 or "Close" not in hist.columns:
+        return {"error": f"Insufficient data for {symbol}"}
+
+    hist["Return"] = hist["Close"].pct_change() * 100
+    if ytd:
+        hist = hist[hist.index.year == current_year].copy()
+        if hist.empty or len(hist) < 5:
+            return {"error": f"Insufficient {current_year} YTD data for {symbol}"}
+    elif len(hist) < 20:
         return {"error": f"Insufficient data for {symbol}"}
 
     hist["DayOfWeek"] = hist.index.dayofweek
-    hist["Return"] = hist["Close"].pct_change() * 100
 
     day_names = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"]
     days = []
@@ -128,24 +242,36 @@ def analyze_day_of_week(ticker: str, months: int = 6) -> dict:
 
     return {
         "ticker": symbol,
-        "period_months": months,
+        "period_months": months_int,
+        "scope": "ytd" if ytd else f"{months_int}mo",
+        "current_year": int(current_year),
+        "start_date": str(hist.index[0])[:10],
+        "end_date": str(hist.index[-1])[:10],
         "days": days,
     }
 
 
-def analyze_sector_rotation(months: int = 3) -> dict:
-    """Analyze which sectors are performing best recently (with 10-min TTL cache)."""
+def analyze_sector_rotation(months: int = 3, ytd: bool = False) -> dict:
+    """Analyze which sectors are performing best recently or in current calendar year (10-min TTL cache)."""
+    now_ist = datetime.now(IST)
+    current_year = now_ist.year
+    months_int = max(1, min(36, int(months or 3)))
+    cache_key = ("ytd", current_year) if ytd else ("months", months_int)
+
     now = time.monotonic()
     with _SECTOR_ROTATION_LOCK:
-        cached = _SECTOR_ROTATION_CACHE.get(months)
+        cached = _SECTOR_ROTATION_CACHE.get(cache_key)
         if cached and (now - cached[0]) < _SECTOR_ROTATION_TTL:
             return cached[1]
 
     started = time.monotonic()
     sector_performance = []
-    period = f"{months}mo"
+    period = ("2y" if now_ist.month <= 2 else "1y") if ytd else f"{months_int}mo"
     all_symbols = [f"{ticker}.NS" for tickers in SECTOR_MAP.values() for ticker in tickers[:5]]
     histories = prefetch_histories(all_symbols, period=period, max_workers=10)
+
+    start_dates = []
+    end_dates = []
 
     for sector_name, tickers in SECTOR_MAP.items():
         returns = []
@@ -155,13 +281,32 @@ def analyze_sector_rotation(months: int = 3) -> dict:
                 hist = histories.get(symbol)
                 if hist is None and (time.monotonic() - started) < 8.0:
                     hist = get_history(symbol, period=period)
-                if hist is not None and len(hist) > 10:
+                if hist is None or hist.empty or "Close" not in hist.columns:
+                    continue
+
+                if ytd:
+                    ytd_df = hist[hist.index.year == current_year]
+                    if ytd_df.empty:
+                        continue
+                    prev_df = hist[hist.index.year < current_year]
+                    start_c = float(prev_df["Close"].iloc[-1]) if not prev_df.empty else float(ytd_df["Close"].iloc[0])
+                    end_c = float(ytd_df["Close"].iloc[-1])
+                    s_dt = str(prev_df.index[-1] if not prev_df.empty else ytd_df.index[0])[:10]
+                    e_dt = str(ytd_df.index[-1])[:10]
+                else:
+                    if len(hist) <= 10:
+                        continue
                     start_c = float(hist["Close"].iloc[0])
                     end_c = float(hist["Close"].iloc[-1])
-                    if math.isfinite(start_c) and math.isfinite(end_c) and start_c > 0:
-                        ret = float((end_c / start_c - 1) * 100)
-                        if math.isfinite(ret):
-                            returns.append(ret)
+                    s_dt = str(hist.index[0])[:10]
+                    e_dt = str(hist.index[-1])[:10]
+
+                if math.isfinite(start_c) and math.isfinite(end_c) and start_c > 0:
+                    ret = float((end_c / start_c - 1) * 100)
+                    if math.isfinite(ret):
+                        returns.append(ret)
+                        start_dates.append(s_dt)
+                        end_dates.append(e_dt)
             except Exception:
                 continue
 
@@ -180,14 +325,18 @@ def analyze_sector_rotation(months: int = 3) -> dict:
     sector_performance.sort(key=lambda x: x["avg_return_pct"], reverse=True)
 
     payload = {
-        "period_months": months,
+        "period_months": months_int,
+        "scope": "ytd" if ytd else f"{months_int}mo",
+        "year": int(current_year),
+        "start_date": min(start_dates) if start_dates else None,
+        "end_date": max(end_dates) if end_dates else None,
         "sectors": sector_performance,
         "top_sectors": sector_performance[:3],
         "bottom_sectors": sector_performance[-3:],
     }
     if sector_performance:
         with _SECTOR_ROTATION_LOCK:
-            _SECTOR_ROTATION_CACHE[months] = (time.monotonic(), payload)
+            _SECTOR_ROTATION_CACHE[cache_key] = (time.monotonic(), payload)
     return payload
 
 
@@ -196,10 +345,16 @@ def backtest_seasonal_strategy(ticker: str, buy_months: list[int], sell_months: 
 
     This is FREE — no AI calls, pure price math.
     """
-    symbol = normalize_ticker(ticker)
-    hist = get_history(symbol, period=f"{years}y").copy()
+    years_int = max(1, min(10, int(years or 5)))
+    clean_buy = [int(m) for m in buy_months if 1 <= int(m) <= 12]
+    clean_sell = [int(m) for m in sell_months if 1 <= int(m) <= 12]
+    if not clean_buy or not clean_sell:
+        return {"error": "Provide valid buy and sell month numbers between 1 and 12"}
 
-    if hist.empty or len(hist) < 100:
+    symbol = normalize_ticker(ticker)
+    hist = get_history(symbol, period=f"{years_int}y").copy()
+
+    if hist.empty or len(hist) < 20:
         return {"error": f"Insufficient data for {symbol}"}
 
     hist["Month"] = hist.index.month
@@ -209,7 +364,7 @@ def backtest_seasonal_strategy(ticker: str, buy_months: list[int], sell_months: 
     total_return = 0
 
     for year in sorted(hist["Year"].unique()):
-        for buy_month in buy_months:
+        for buy_month in clean_buy:
             buy_data = hist[(hist["Year"] == year) & (hist["Month"] == buy_month)]
             if buy_data.empty:
                 continue
@@ -217,7 +372,7 @@ def backtest_seasonal_strategy(ticker: str, buy_months: list[int], sell_months: 
             entry_price = float(buy_data["Close"].iloc[0])
 
             # Find next sell month
-            for sell_month in sell_months:
+            for sell_month in clean_sell:
                 sell_year = year if sell_month > buy_month else year + 1
                 sell_data = hist[(hist["Year"] == sell_year) & (hist["Month"] == sell_month)]
                 if sell_data.empty:
@@ -242,8 +397,8 @@ def backtest_seasonal_strategy(ticker: str, buy_months: list[int], sell_months: 
 
     return {
         "ticker": symbol,
-        "strategy": f"Buy in {','.join(MONTH_NAMES[m-1] for m in buy_months)}, Sell in {','.join(MONTH_NAMES[m-1] for m in sell_months)}",
-        "years": years,
+        "strategy": f"Buy in {','.join(MONTH_NAMES[m-1] for m in clean_buy)}, Sell in {','.join(MONTH_NAMES[m-1] for m in clean_sell)}",
+        "years": years_int,
         "total_trades": len(trades),
         "winning_trades": wins,
         "losing_trades": losses,

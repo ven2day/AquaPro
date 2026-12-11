@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { getMonthlySeasonality, getDayOfWeek, getSectorRotation, backtestSeasonal } from "@/lib/api";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -10,7 +10,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { TickerSearch } from "@/components/TickerSearch";
 import { HelpSection } from "@/components/HelpSection";
-import { Loader2, BarChart3, TrendingUp, TrendingDown, ArrowLeft, AlertCircle } from "lucide-react";
+import { Loader2, BarChart3, TrendingUp, TrendingDown, ArrowLeft, AlertCircle, Calendar } from "lucide-react";
 import Link from "next/link";
 import { toast } from "sonner";
 import { statusColors, splitStatusColor } from "@/lib/status-colors";
@@ -28,7 +28,36 @@ interface MonthStats {
   best_return: number;
   worst_return: number;
   sample_years: number;
+  current_year_return_pct?: number | null;
+  current_year_diff_pct?: number | null;
   signal: "BULLISH" | "BEARISH" | "NEUTRAL";
+}
+
+interface CurrentYearMonth {
+  month: number;
+  month_name: string;
+  return_pct: number;
+  start_price: number;
+  end_price: number;
+  trading_days: number;
+  historical_avg_pct?: number;
+  vs_historical_pct?: number | null;
+  signal: "BULLISH" | "BEARISH" | "NEUTRAL";
+}
+
+interface CurrentYearSummary {
+  year: number;
+  ytd_return_pct: number;
+  start_date: string;
+  latest_date: string;
+  start_price: number;
+  latest_price: number;
+  trading_days: number;
+  positive_months: number;
+  negative_months: number;
+  best_month: CurrentYearMonth | null;
+  worst_month: CurrentYearMonth | null;
+  months: CurrentYearMonth[];
 }
 
 /** GET /api/strategies/cyclical/monthly/{ticker} */
@@ -36,6 +65,10 @@ interface MonthlySeasonality {
   error?: string;
   ticker: string;
   years_analyzed: number;
+  scope?: string;
+  current_year_num?: number;
+  data_as_of?: string;
+  current_year?: CurrentYearSummary | null;
   months: MonthStats[];
   current_month: MonthStats | null;
   best_months: MonthStats[];
@@ -56,6 +89,10 @@ interface DayOfWeekPattern {
   error?: string;
   ticker: string;
   period_months: number;
+  scope?: string;
+  current_year?: number;
+  start_date?: string;
+  end_date?: string;
   days: DayStats[];
 }
 
@@ -71,6 +108,10 @@ interface SectorPerformance {
 /** GET /api/strategies/cyclical/sector-rotation */
 interface SectorRotation {
   period_months: number;
+  scope?: string;
+  year?: number;
+  start_date?: string | null;
+  end_date?: string | null;
   sectors: SectorPerformance[];
   top_sectors: SectorPerformance[];
   bottom_sectors: SectorPerformance[];
@@ -101,6 +142,9 @@ interface SeasonalBacktest {
   trades: SeasonalTrade[];
 }
 
+type StockHorizon = "ytd" | "1y" | "3y" | "5y";
+type SectorHorizon = "ytd" | "1m" | "3m" | "6m" | "1y";
+
 // "+1.2%" for a gain, "-0.4%" for a loss
 function signedPct(n: number): string {
   return `${n >= 0 ? "+" : ""}${n}%`;
@@ -120,43 +164,56 @@ function generateInsight(data: MonthlySeasonality): string {
 
   const lines: string[] = [];
 
+  if (data.scope === "ytd" && data.current_year) {
+    const cy = data.current_year;
+    lines.push(
+      `${cy.year} YTD Performance: ${signedPct(cy.ytd_return_pct)} (₹${cy.start_price} on ${cy.start_date} → ₹${cy.latest_price} on ${cy.latest_date}) with ${cy.positive_months} green month(s) and ${cy.negative_months} red month(s).`
+    );
+  }
+
   // Best months
   if (best.length > 0) {
-    const bestNames = best.map((m) => `${m.month_name} (avg ${signedPct(m.avg_return_pct)}, ${m.win_rate}% win rate)`).join(", ");
-    lines.push(`Historically strongest months: ${bestNames}.`);
+    const bestNames = best.map((m) => `${m.month_name} (${signedPct(m.avg_return_pct)}, ${m.win_rate}% win rate)`).join(", ");
+    lines.push(`${data.scope === "ytd" ? "Strongest months this year" : "Historically strongest months"}: ${bestNames}.`);
   }
 
   // Worst months
   if (worst.length > 0) {
-    const worstNames = worst.map((m) => `${m.month_name} (avg ${m.avg_return_pct}%)`).join(", ");
+    const worstNames = worst.map((m) => `${m.month_name} (${signedPct(m.avg_return_pct)})`).join(", ");
     lines.push(`Weakest months: ${worstNames}. Avoid fresh entries or consider hedging during these periods.`);
   }
 
   // Bullish/bearish count
-  if (bullishMonths.length > 0) {
-    lines.push(`${bullishMonths.length} out of 12 months show a bullish pattern (avg return >1% and win rate >60%).`);
-  }
-  if (bearishMonths.length > 0) {
-    lines.push(`${bearishMonths.length} months show a bearish pattern — historically negative returns with <40% win rate.`);
+  if (data.scope !== "ytd") {
+    if (bullishMonths.length > 0) {
+      lines.push(`${bullishMonths.length} out of 12 months show a bullish pattern (avg return >1% and win rate >60%).`);
+    }
+    if (bearishMonths.length > 0) {
+      lines.push(`${bearishMonths.length} months show a bearish pattern — historically negative returns with <40% win rate.`);
+    }
   }
 
   // Current month insight
   if (current) {
+    const cyPart =
+      current.current_year_return_pct !== undefined && current.current_year_return_pct !== null && data.scope !== "ytd"
+        ? ` (${data.current_year_num || new Date().getFullYear()} actual so far: ${signedPct(current.current_year_return_pct)}).`
+        : ".";
     if (current.signal === "BULLISH") {
-      lines.push(`Current month (${currentMonthName}): BULLISH — historically averages +${current.avg_return_pct}% with ${current.win_rate}% win rate. This is a good time to be invested.`);
+      lines.push(`Current month (${currentMonthName}): BULLISH — averages ${signedPct(current.avg_return_pct)} with ${current.win_rate}% win rate${cyPart}`);
     } else if (current.signal === "BEARISH") {
-      lines.push(`Current month (${currentMonthName}): BEARISH — historically averages ${current.avg_return_pct}%. Consider waiting for a better entry or tightening stop-losses.`);
+      lines.push(`Current month (${currentMonthName}): BEARISH — averages ${signedPct(current.avg_return_pct)}${cyPart} Consider tightening stop-losses.`);
     } else {
-      lines.push(`Current month (${currentMonthName}): NEUTRAL — avg ${current.avg_return_pct}%, ${current.win_rate}% win rate. No strong seasonal edge this month.`);
+      lines.push(`Current month (${currentMonthName}): NEUTRAL — avg ${signedPct(current.avg_return_pct)}, ${current.win_rate}% win rate${cyPart}`);
     }
   }
 
   // Best entry timing
-  if (best.length > 0 && worst.length > 0) {
-    const bestBuyMonth = worst[worst.length - 1]; // Buy at the end of worst month
-    const bestSellMonth = best[0]; // Sell at the peak of best month
+  if (data.scope !== "ytd" && best.length > 0 && worst.length > 0) {
+    const bestBuyMonth = worst[worst.length - 1];
+    const bestSellMonth = best[0];
     if (bestBuyMonth && bestSellMonth && bestBuyMonth.month !== bestSellMonth.month) {
-      lines.push(`Suggested seasonal strategy: Buy in ${bestBuyMonth.month_name} (historically weakest, prices tend to be lower) and sell in ${bestSellMonth.month_name} (historically strongest). Use the backtest below to validate this.`);
+      lines.push(`Suggested seasonal strategy: Buy in ${bestBuyMonth.month_name} (historically weakest) and sell in ${bestSellMonth.month_name} (historically strongest). Use the backtest below to validate this.`);
     }
   }
 
@@ -207,15 +264,12 @@ function generateEntryExitWindows(data: MonthlySeasonality): { windows: EntryExi
   const currentMonth = new Date().getMonth() + 1;
   const currentMonthData = months.find((m) => m.month === currentMonth);
 
-  // Sort months by return to find clear entry/exit windows
   const strongBull = months.filter((m) => m.signal === "BULLISH");
   const strongBear = months.filter((m) => m.signal === "BEARISH");
 
   const windows: EntryExitWindow[] = [];
 
-  // Best entry windows — months just before the strongest rally months
-  if (strongBull.length > 0) {
-    // Buy at the END of the month before the bullish month
+  if (strongBull.length > 0 && data.scope !== "ytd") {
     const entryMonths = strongBull.map((m) => {
       const prevMonth = m.month === 1 ? 12 : m.month - 1;
       const prevData = months.find((x) => x.month === prevMonth);
@@ -233,7 +287,6 @@ function generateEntryExitWindows(data: MonthlySeasonality): { windows: EntryExi
     });
   }
 
-  // Best exit windows — sell during or just after peak months
   if (strongBull.length > 0) {
     const exitMonthNames = strongBull.map((m) => m.month_name);
     const bullReturns = strongBull.map((m) => m.avg_return_pct);
@@ -242,30 +295,29 @@ function generateEntryExitWindows(data: MonthlySeasonality): { windows: EntryExi
     windows.push({
       type: "exit",
       months: exitMonthNames,
-      reasoning: `Book profits during or at the end of these months. Historically the strongest months — prices tend to peak here before pulling back.`,
+      reasoning: data.scope === "ytd"
+        ? `Strongest gain months in ${data.current_year_num || new Date().getFullYear()} YTD.`
+        : `Book profits during or at the end of these months. Historically the strongest months — prices tend to peak here before pulling back.`,
       confidence: strongBull.length >= 2 ? "High" : "Medium",
-      // BULLISH months always average above +1%, so the "+" is safe here.
       expectedReturn: lowReturn === highReturn
         ? `Capture the +${lowReturn}% seasonal rally`
         : `Capture the +${lowReturn}% to +${highReturn}% seasonal rally`,
     });
   }
 
-  // Avoid windows — months to stay away
   if (strongBear.length > 0) {
     const avoidMonths = strongBear.map((m) => m.month_name);
     windows.push({
       type: "exit",
       months: avoidMonths,
-      reasoning: `Historically weak months with negative average returns. Reduce exposure or hedge positions. If not invested, wait for these months to pass before entering.`,
+      reasoning: `Weak months with negative returns. Reduce exposure or hedge positions.`,
       confidence: strongBear.length >= 2 ? "High" : "Medium",
-      expectedReturn: `Avoid ${strongBear.reduce((s: number, m) => s + m.avg_return_pct, 0).toFixed(1)}% average loss`,
+      expectedReturn: `Avoid ${strongBear.reduce((s: number, m) => s + m.avg_return_pct, 0).toFixed(1)}% drawdown`,
     });
   }
 
-  // Accumulation windows — months with slight negative or flat returns but high win rate
   const accumulate = months.filter((m) => m.avg_return_pct >= -1 && m.avg_return_pct <= 0.5 && m.win_rate >= 45 && m.win_rate <= 55);
-  if (accumulate.length > 0 && accumulate.length <= 4) {
+  if (data.scope !== "ytd" && accumulate.length > 0 && accumulate.length <= 4) {
     windows.push({
       type: "entry",
       months: accumulate.map((m) => m.month_name),
@@ -275,7 +327,6 @@ function generateEntryExitWindows(data: MonthlySeasonality): { windows: EntryExi
     });
   }
 
-  // Generate current month action
   let summary = "";
   if (currentMonthData) {
     const nextMonth = currentMonth === 12 ? 1 : currentMonth + 1;
@@ -286,31 +337,30 @@ function generateEntryExitWindows(data: MonthlySeasonality): { windows: EntryExi
     summary = `RIGHT NOW (${currentMonthData.month_name}): `;
 
     if (currentMonthData.signal === "BULLISH") {
-      summary += `You are in a historically strong month (+${currentMonthData.avg_return_pct}% avg). Hold existing positions and ride the momentum.`;
+      summary += `Strong month (+${currentMonthData.avg_return_pct}%). Hold existing positions and ride momentum.`;
       if (nextMonthData && nextMonthData.avg_return_pct < 0) {
-        summary += ` However, next month (${nextMonthData.month_name}) tends to be weak — consider booking partial profits by end of this month.`;
+        summary += ` However, ${nextMonthData.month_name} tends to be weak — consider booking partial profits by end of this month.`;
       }
     } else if (currentMonthData.signal === "BEARISH") {
-      summary += `This is historically a weak month (${currentMonthData.avg_return_pct}% avg). Avoid new entries. `;
+      summary += `Weak month (${currentMonthData.avg_return_pct}%). Avoid new entries. `;
       if (nextMonthData && nextMonthData.avg_return_pct > 0) {
-        summary += `Good news: ${nextMonthData.month_name} tends to recover (+${nextMonthData.avg_return_pct}%). Start building positions towards end of this month for the upcoming rally.`;
+        summary += `Good news: ${nextMonthData.month_name} tends to recover (+${nextMonthData.avg_return_pct}%). Start building positions towards end of this month.`;
       } else {
-        summary += `Wait for a bullish month signal before entering.`;
+        summary += `Wait for a bullish confirmation before entering.`;
       }
     } else {
       summary += `Neutral month — no strong seasonal edge. `;
       if (nextMonthData && nextMonthData.signal === "BULLISH") {
-        summary += `But ${nextMonthData.month_name} is historically bullish (+${nextMonthData.avg_return_pct}%). Consider entering positions NOW to catch the upcoming rally.`;
+        summary += `But ${nextMonthData.month_name} is historically bullish (+${nextMonthData.avg_return_pct}%).`;
       } else if (nextMonthData && nextMonthData.signal === "BEARISH") {
-        summary += `And ${nextMonthData.month_name} tends to be weak. Hold off on new entries.`;
+        summary += `And ${nextMonthData.month_name} tends to be weak.`;
       } else {
-        summary += `Focus on other signals (technicals, scanner) rather than seasonality this month.`;
+        summary += `Focus on technical & live signals rather than seasonality this month.`;
       }
     }
 
-    // 3-month outlook
-    if (nextMonthData && next2MonthData) {
-      const outlook3m = (currentMonthData.avg_return_pct + nextMonthData.avg_return_pct + next2MonthData.avg_return_pct);
+    if (nextMonthData && next2MonthData && data.scope !== "ytd") {
+      const outlook3m = currentMonthData.avg_return_pct + nextMonthData.avg_return_pct + next2MonthData.avg_return_pct;
       summary += `\n\n3-Month Outlook (${currentMonthData.month_name} to ${next2MonthData.month_name}): ${outlook3m >= 0 ? "+" : ""}${outlook3m.toFixed(1)}% expected based on seasonal patterns.`;
     }
   }
@@ -328,21 +378,26 @@ const signalColors: Record<string, string> = {
 
 const cyclicalHelp = [
   {
+    question: "How do I see Current Year (2026 YTD) vs Last 5 Years?",
+    answer: "By default, AquaPro fetches 5 years of daily prices and displays BOTH the 2026 Year-to-Date (YTD) breakdown card AND a '2026 Return' vs '5Y Avg' column in the Monthly Seasonality table.\n\nUse the horizon pills at the top (This Year 2026 YTD · 1Y · 3Y · 5Y) to isolate Monthly Returns and Day-of-Week patterns purely to 2026 YTD or any lookback window. Sector Rotation also defaults to 2026 YTD so you see which NSE sectors led this year.",
+  },
+  {
     question: "What is monthly seasonality?",
-    answer: "Stocks often follow repeating monthly patterns. For example, RELIANCE might historically rally in October-December (festive season, strong demand) and dip in March (financial year-end selling). By analyzing 5 years of monthly returns, you can see which months tend to be bullish or bearish for a stock.\n\nBULLISH = avg return >1% AND win rate >60%\nBEARISH = avg return <-1% AND win rate <40%\nNEUTRAL = everything else\n\nThis is completely FREE \u2014 just math on historical prices.",
+    answer: "Stocks often follow repeating monthly patterns. For example, RELIANCE might historically rally in October-December (festive season, strong demand) and dip in March (financial year-end selling). By analyzing multi-year monthly returns alongside current-year YTD returns, you can spot whether this year matches or diverges from seasonal norms.\n\nBULLISH = avg return >1% AND win rate >60%\nBEARISH = avg return <-1% AND win rate <40%\nNEUTRAL = everything else",
   },
   {
     question: "How to use the seasonal backtest?",
-    answer: "If the monthly analysis shows RELIANCE is bullish in Jan and bearish in Mar:\n  1. Set Buy Months = 1 (January)\n  2. Set Sell Months = 3 (March)\n  3. Click Backtest\n  4. See what would have happened if you followed this strategy for 5 years\n\nThis tells you if the seasonal pattern is actually tradeable or just noise. Look for:\n  \u2022 Win rate >60%\n  \u2022 Positive total return\n  \u2022 Consistent across years (not just one lucky year)",
-  },
-  {
-    question: "What is sector rotation?",
-    answer: "Different market sectors take turns leading the market:\n  \u2022 Rate cuts \u2192 Banks and Realty rally\n  \u2022 Weak rupee \u2192 IT exporters benefit (earn in USD)\n  \u2022 Rising crude oil \u2192 Energy stocks rally, but hurts overall market\n  \u2022 Festive season \u2192 FMCG and Auto see higher demand\n\nThe sector rotation analysis shows which sectors are currently outperforming and which are lagging. Focus your analysis on stocks in the top-performing sectors.",
+    answer: "If the monthly analysis shows RELIANCE is bullish in Jan and bearish in Mar:\n  1. Set Buy Months = 1 (January)\n  2. Set Sell Months = 3 (March)\n  3. Click Backtest Strategy\n  4. Inspect total return, win rate, and year-by-year trades over the last 5 years.",
   },
 ];
 
+const QUICK_CYCLICAL_TICKERS = ["RELIANCE", "TCS", "HDFCBANK", "INFY", "ICICIBANK", "SBIN"];
+
 export default function CyclicalPage() {
-  const [ticker, setTicker] = useState("");
+  const currentYear = new Date().getFullYear();
+  const [ticker, setTicker] = useState("RELIANCE");
+  const [stockHorizon, setStockHorizon] = useState<StockHorizon>("5y");
+  const [sectorHorizon, setSectorHorizon] = useState<SectorHorizon>("ytd");
   const [loading, setLoading] = useState(false);
   const [monthlyData, setMonthlyData] = useState<MonthlySeasonality | null>(null);
   const [monthlyError, setMonthlyError] = useState<string | null>(null);
@@ -355,28 +410,30 @@ export default function CyclicalPage() {
   const [buyMonths, setBuyMonths] = useState("");
   const [sellMonths, setSellMonths] = useState("");
 
-  const handleAnalyze = async () => {
-    if (!ticker.trim()) return;
+  const runAnalyze = useCallback(async (targetTicker: string, horizon: StockHorizon) => {
+    const clean = targetTicker.trim();
+    if (!clean) return;
     setLoading(true);
-    setMonthlyData(null);
     setMonthlyError(null);
-    setDowData(null);
     setDowError(null);
     setBacktestResult(null);
 
+    const isYtd = horizon === "ytd";
+    const yearsParam = horizon === "1y" ? 1 : horizon === "3y" ? 3 : 5;
+    const dowMonths = horizon === "1y" ? 12 : horizon === "3y" ? 36 : horizon === "5y" ? 60 : 6;
+
     const [monthlyRes, dowRes] = await Promise.allSettled([
-      getMonthlySeasonality(ticker.trim()),
-      getDayOfWeek(ticker.trim()),
+      getMonthlySeasonality(clean, yearsParam, isYtd),
+      getDayOfWeek(clean, dowMonths, isYtd),
     ]);
 
     if (monthlyRes.status === "fulfilled") {
       const monthly = monthlyRes.value as MonthlySeasonality;
       if (monthly?.error) {
+        setMonthlyData(null);
         setMonthlyError(monthly.error);
       } else {
         setMonthlyData(monthly);
-        // Auto-suggest buy/sell months, matching the insight's advice:
-        // buy in the historically weakest months, sell in the strongest
         if (monthly.worst_months?.length > 0) {
           setBuyMonths(monthly.worst_months.map((m) => m.month).join(","));
         }
@@ -386,6 +443,7 @@ export default function CyclicalPage() {
       }
     } else {
       const msg = errorMessage(monthlyRes.reason, "Failed to analyze monthly seasonality");
+      setMonthlyData(null);
       setMonthlyError(msg);
       toast.error(msg);
     }
@@ -393,24 +451,38 @@ export default function CyclicalPage() {
     if (dowRes.status === "fulfilled") {
       const dow = dowRes.value as DayOfWeekPattern;
       if (dow?.error) {
+        setDowData(null);
         setDowError(dow.error);
       } else {
         setDowData(dow);
       }
     } else {
       const msg = errorMessage(dowRes.reason, "Failed to analyze day-of-week pattern");
+      setDowData(null);
       setDowError(msg);
       toast.error(msg);
     }
 
     setLoading(false);
+  }, []);
+
+  const handleAnalyze = () => void runAnalyze(ticker, stockHorizon);
+
+  const handleHorizonChange = (next: StockHorizon) => {
+    setStockHorizon(next);
+    if (ticker.trim()) {
+      void runAnalyze(ticker, next);
+    }
   };
 
-  const handleSectorScan = async () => {
+  const handleSectorScan = useCallback(async (horizon: SectorHorizon) => {
+    setSectorHorizon(horizon);
     setSectorLoading(true);
     setSectorError(null);
+    const isYtd = horizon === "ytd";
+    const months = horizon === "1m" ? 1 : horizon === "6m" ? 6 : horizon === "1y" ? 12 : 3;
     try {
-      const data = (await getSectorRotation(3)) as SectorRotation;
+      const data = (await getSectorRotation(months, isYtd)) as SectorRotation;
       setSectorData(data);
     } catch (e) {
       const msg = errorMessage(e, "Failed to load sectors");
@@ -419,7 +491,12 @@ export default function CyclicalPage() {
     } finally {
       setSectorLoading(false);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    void runAnalyze("RELIANCE", "5y");
+    void handleSectorScan("ytd");
+  }, [runAnalyze, handleSectorScan]);
 
   const handleBacktest = async () => {
     if (!ticker.trim() || !buyMonths || !sellMonths) {
@@ -427,12 +504,14 @@ export default function CyclicalPage() {
       return;
     }
     try {
-      const result = (await backtestSeasonal(ticker.trim(), buyMonths, sellMonths)) as SeasonalBacktest;
+      const result = (await backtestSeasonal(ticker.trim(), buyMonths, sellMonths, 5)) as SeasonalBacktest;
       setBacktestResult(result);
     } catch (e) {
       toast.error(errorMessage(e, "Backtest failed"));
     }
   };
+
+  const cy = monthlyData?.current_year;
 
   return (
     <div className="p-6 space-y-6">
@@ -442,29 +521,79 @@ export default function CyclicalPage() {
         </Link>
         <div>
           <h1 className="text-2xl font-bold">Cyclical Patterns</h1>
-          <p className="text-sm text-muted-foreground">Monthly seasonality, day-of-week patterns, and sector rotation. All FREE.</p>
+          <p className="text-sm text-muted-foreground">
+            {currentYear} YTD performance vs multi-year monthly seasonality, day-of-week patterns, and sector rotation. All FREE.
+          </p>
         </div>
       </div>
 
       <Tabs defaultValue="stock">
         <TabsList>
           <TabsTrigger value="stock">Stock Seasonality</TabsTrigger>
-          <TabsTrigger value="sectors">Sector Rotation</TabsTrigger>
+          <TabsTrigger value="sectors">Sector Rotation ({currentYear} YTD)</TabsTrigger>
         </TabsList>
 
         {/* Stock Seasonality Tab */}
         <TabsContent value="stock" className="space-y-4">
           <Card className="overflow-visible">
-            <CardContent className="p-4 overflow-visible">
-              <div className="flex gap-3 items-end">
+            <CardContent className="p-4 overflow-visible space-y-3">
+              <div className="flex flex-wrap gap-3 items-end">
                 <div className="w-64">
                   <label className="text-xs text-muted-foreground mb-1 block">Ticker Symbol</label>
                   <TickerSearch value={ticker} onChange={setTicker} placeholder="Search stock (e.g., Infosys)" />
+                </div>
+                <div>
+                  <label className="text-xs text-muted-foreground mb-1 block">Lookback Window</label>
+                  <div className="inline-flex items-center rounded-lg border border-border bg-muted/40 p-0.5">
+                    {(
+                      [
+                        { id: "ytd", label: `This Year (${currentYear} YTD)` },
+                        { id: "1y", label: "1Y" },
+                        { id: "3y", label: "3Y" },
+                        { id: "5y", label: "5Y + Current Year" },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        disabled={loading}
+                        onClick={() => handleHorizonChange(opt.id)}
+                        className={`px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors ${
+                          stockHorizon === opt.id
+                            ? "bg-background text-foreground shadow-xs"
+                            : "text-muted-foreground hover:text-foreground"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
                 <Button onClick={handleAnalyze} disabled={loading || !ticker.trim()}>
                   {loading ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <BarChart3 className="h-4 w-4 mr-2" />}
                   Analyze Patterns
                 </Button>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] text-muted-foreground mr-1">Quick picks:</span>
+                {QUICK_CYCLICAL_TICKERS.map((sym) => (
+                  <button
+                    key={sym}
+                    type="button"
+                    disabled={loading}
+                    onClick={() => {
+                      setTicker(sym);
+                      void runAnalyze(sym, stockHorizon);
+                    }}
+                    className={`px-2 py-0.5 rounded-md text-xs border transition-colors ${
+                      ticker.trim().toUpperCase() === sym
+                        ? "border-primary bg-primary/10 text-primary font-medium"
+                        : "border-border text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    {sym}
+                  </button>
+                ))}
               </div>
             </CardContent>
           </Card>
@@ -483,21 +612,125 @@ export default function CyclicalPage() {
             </div>
           )}
 
+          {/* Current Year YTD Snapshot Card */}
+          {monthlyData && !monthlyData.error && cy && (
+            <Card className="border-emerald-500/30 bg-emerald-500/5">
+              <CardHeader className="pb-2">
+                <CardTitle className="text-sm flex flex-wrap items-center justify-between gap-2">
+                  <span className="flex items-center gap-2">
+                    <Calendar className="h-4 w-4 text-emerald-600" />
+                    Current Year ({cy.year} YTD) — {monthlyData.ticker}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <Badge variant="outline" className="text-xs">
+                      {cy.start_date} → {cy.latest_date} ({cy.trading_days} days)
+                    </Badge>
+                    <Badge
+                      variant="outline"
+                      className={cy.ytd_return_pct >= 0 ? statusColors.bullish : statusColors.bearish}
+                    >
+                      YTD: {signedPct(cy.ytd_return_pct)}
+                    </Badge>
+                  </div>
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div className="p-2.5 rounded-lg bg-background/80 border border-border">
+                    <p className="text-[11px] text-muted-foreground">{cy.year} YTD Return</p>
+                    <p className={`text-lg font-bold ${cy.ytd_return_pct >= 0 ? "text-green-600" : "text-red-600"}`}>
+                      {signedPct(cy.ytd_return_pct)}
+                    </p>
+                    <p className="text-[11px] text-muted-foreground">₹{cy.start_price} → ₹{cy.latest_price}</p>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-background/80 border border-border">
+                    <p className="text-[11px] text-muted-foreground">Green vs Red Months</p>
+                    <p className="text-lg font-bold">
+                      <span className="text-green-600">{cy.positive_months}</span>
+                      <span className="text-muted-foreground mx-1">/</span>
+                      <span className="text-red-600">{cy.negative_months}</span>
+                    </p>
+                    <p className="text-[11px] text-muted-foreground">in {cy.year}</p>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-background/80 border border-border">
+                    <p className="text-[11px] text-muted-foreground">Best Month ({cy.year})</p>
+                    <p className="text-lg font-bold text-green-600">
+                      {cy.best_month ? `${cy.best_month.month_name} ${signedPct(cy.best_month.return_pct)}` : "—"}
+                    </p>
+                    <p className="text-[11px] text-muted-foreground">
+                      {cy.best_month ? `${cy.best_month.trading_days} sessions` : ""}
+                    </p>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-background/80 border border-border">
+                    <p className="text-[11px] text-muted-foreground">Worst Month ({cy.year})</p>
+                    <p className="text-lg font-bold text-red-600">
+                      {cy.worst_month ? `${cy.worst_month.month_name} ${signedPct(cy.worst_month.return_pct)}` : "—"}
+                    </p>
+                    <p className="text-[11px] text-muted-foreground">
+                      {cy.worst_month ? `${cy.worst_month.trading_days} sessions` : ""}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Month-by-month pills for current year */}
+                {cy.months?.length > 0 && (
+                  <div className="grid grid-cols-3 sm:grid-cols-6 lg:grid-cols-12 gap-1.5">
+                    {cy.months.map((cm) => {
+                      const pos = cm.return_pct >= 0;
+                      const isCurMonth = cm.month === new Date().getMonth() + 1;
+                      return (
+                        <div
+                          key={cm.month}
+                          className={`rounded-md border px-2 py-1.5 text-center ${
+                            pos
+                              ? "border-green-500/30 bg-green-500/10"
+                              : "border-red-500/30 bg-red-500/10"
+                          } ${isCurMonth ? "ring-1 ring-blue-500" : ""}`}
+                          title={`${cm.month_name} ${cy.year}: ₹${cm.start_price} → ₹${cm.end_price} (${cm.trading_days} days)`}
+                        >
+                          <div className="text-[11px] font-medium flex items-center justify-center gap-1">
+                            <span>{cm.month_name}</span>
+                            {isCurMonth && <span className="h-1.5 w-1.5 rounded-full bg-blue-500" />}
+                          </div>
+                          <div className={`text-xs font-bold ${pos ? "text-green-600" : "text-red-600"}`}>
+                            {signedPct(cm.return_pct)}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          )}
+
           {/* Monthly Seasonality */}
           {monthlyData && !monthlyData.error && (
             <Card>
               <CardHeader className="pb-2">
-                <CardTitle className="text-sm flex items-center justify-between">
-                  Monthly Seasonality — {monthlyData.ticker}
-                  <Badge variant="outline">{monthlyData.years_analyzed} years of data</Badge>
+                <CardTitle className="text-sm flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    Monthly Seasonality — {monthlyData.ticker}
+                    {monthlyData.scope === "ytd" ? ` (${cy?.year || currentYear} YTD Only)` : ""}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    {monthlyData.data_as_of && (
+                      <Badge variant="outline" className="text-xs">As of {monthlyData.data_as_of}</Badge>
+                    )}
+                    <Badge variant="outline">
+                      {monthlyData.scope === "ytd"
+                        ? `${cy?.year || currentYear} YTD`
+                        : `${monthlyData.years_analyzed} year${monthlyData.years_analyzed === 1 ? "" : "s"} of data`}
+                    </Badge>
+                  </div>
                 </CardTitle>
               </CardHeader>
-              <CardContent>
+              <CardContent className="space-y-4">
                 {/* Bar chart style visualization */}
-                <div className="grid grid-cols-12 gap-1 mb-4">
+                <div className="grid grid-cols-12 gap-1 mb-2">
                   {(monthlyData.months || []).map((m) => {
                     const maxAbs = Math.max(...monthlyData.months.map((x) => Math.abs(x.avg_return_pct)), 1);
-                    const height = Math.max(20, Math.abs(m.avg_return_pct) / maxAbs * 80);
+                    const height = Math.max(20, (Math.abs(m.avg_return_pct) / maxAbs) * 80);
                     const isPositive = m.avg_return_pct >= 0;
                     return (
                       <div key={m.month} className="flex flex-col items-center">
@@ -505,12 +738,14 @@ export default function CyclicalPage() {
                           <div
                             className={`w-full rounded-t ${isPositive ? "bg-green-400" : "bg-red-400"}`}
                             style={{ height: `${height}%` }}
-                            title={`${m.month_name}: ${m.avg_return_pct}% avg, ${m.win_rate}% win rate`}
+                            title={`${m.month_name}: ${signedPct(m.avg_return_pct)} avg, ${m.win_rate}% win rate${
+                              m.current_year_return_pct != null ? ` · ${cy?.year || currentYear}: ${signedPct(m.current_year_return_pct)}` : ""
+                            }`}
                           />
                         </div>
                         <span className="text-xs mt-1 font-medium">{m.month_name}</span>
                         <span className={`text-xs ${isPositive ? "text-green-600" : "text-red-600"}`}>
-                          {isPositive ? "+" : ""}{m.avg_return_pct}%
+                          {signedPct(m.avg_return_pct)}
                         </span>
                       </div>
                     );
@@ -536,7 +771,6 @@ export default function CyclicalPage() {
                   const confColors = { High: "bg-green-100 text-green-800", Medium: "bg-yellow-100 text-yellow-800", Low: "bg-gray-100 text-gray-600" };
                   return (
                     <div className="space-y-3">
-                      {/* Current Action */}
                       {analysis.summary && (
                         <div className={`p-4 rounded-lg ${statusColors.amber}`}>
                           <p className="text-sm font-semibold text-amber-800 mb-2">What To Do Now</p>
@@ -546,7 +780,6 @@ export default function CyclicalPage() {
                         </div>
                       )}
 
-                      {/* Windows */}
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                         {analysis.windows.map((w, i) => (
                           <div key={i} className={`p-4 rounded-lg border ${w.type === "entry" ? statusColors.bullish : statusColors.bearish}`}>
@@ -578,7 +811,11 @@ export default function CyclicalPage() {
                   <TableHeader>
                     <TableRow>
                       <TableHead>Month</TableHead>
-                      <TableHead className="text-right">Avg Return</TableHead>
+                      <TableHead className="text-right">{cy?.year || currentYear} Actual</TableHead>
+                      <TableHead className="text-right">
+                        {monthlyData.scope === "ytd" ? "Return" : `${monthlyData.years_analyzed}Y Avg`}
+                      </TableHead>
+                      {monthlyData.scope !== "ytd" && <TableHead className="text-right">vs Avg</TableHead>}
                       <TableHead className="text-right">Win Rate</TableHead>
                       <TableHead className="text-right">Best</TableHead>
                       <TableHead className="text-right">Worst</TableHead>
@@ -592,12 +829,32 @@ export default function CyclicalPage() {
                           {m.month_name}
                           {m.month === new Date().getMonth() + 1 && <Badge className="ml-2 bg-blue-100 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300 text-xs">Current</Badge>}
                         </TableCell>
-                        <TableCell className={`text-right ${m.avg_return_pct >= 0 ? "text-green-600" : "text-red-600"}`}>
-                          {m.avg_return_pct >= 0 ? "+" : ""}{m.avg_return_pct}%
+                        <TableCell className={`text-right font-semibold ${
+                          m.current_year_return_pct == null
+                            ? "text-muted-foreground"
+                            : m.current_year_return_pct >= 0
+                              ? "text-green-600"
+                              : "text-red-600"
+                        }`}>
+                          {m.current_year_return_pct != null ? signedPct(m.current_year_return_pct) : "—"}
                         </TableCell>
+                        <TableCell className={`text-right ${m.avg_return_pct >= 0 ? "text-green-600" : "text-red-600"}`}>
+                          {signedPct(m.avg_return_pct)}
+                        </TableCell>
+                        {monthlyData.scope !== "ytd" && (
+                          <TableCell className={`text-right text-xs ${
+                            m.current_year_diff_pct == null
+                              ? "text-muted-foreground"
+                              : m.current_year_diff_pct >= 0
+                                ? "text-emerald-600"
+                                : "text-amber-600"
+                          }`}>
+                            {m.current_year_diff_pct != null ? signedPct(m.current_year_diff_pct) : "—"}
+                          </TableCell>
+                        )}
                         <TableCell className="text-right">{m.win_rate}%</TableCell>
-                        <TableCell className="text-right text-green-600">+{m.best_return}%</TableCell>
-                        <TableCell className="text-right text-red-600">{m.worst_return}%</TableCell>
+                        <TableCell className="text-right text-green-600">{signedPct(m.best_return)}</TableCell>
+                        <TableCell className="text-right text-red-600">{signedPct(m.worst_return)}</TableCell>
                         <TableCell>
                           <Badge variant="outline" className={signalColors[m.signal] || ""}>{m.signal}</Badge>
                         </TableCell>
@@ -613,10 +870,17 @@ export default function CyclicalPage() {
           {dowData && !dowData.error && (
             <Card>
               <CardHeader className="pb-2">
-                <CardTitle className="text-sm">Day-of-Week Pattern — {dowData.ticker}</CardTitle>
+                <CardTitle className="text-sm flex items-center justify-between gap-2">
+                  <span>Day-of-Week Pattern — {dowData.ticker}</span>
+                  <Badge variant="outline" className="text-xs">
+                    {dowData.scope === "ytd"
+                      ? `${dowData.current_year || currentYear} YTD (${dowData.start_date} → ${dowData.end_date})`
+                      : `Last ${dowData.period_months} month${dowData.period_months === 1 ? "" : "s"}`}
+                  </Badge>
+                </CardTitle>
               </CardHeader>
               <CardContent>
-                <div className="grid grid-cols-5 gap-3">
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
                   {(dowData.days || []).map((d) => (
                     <Card key={d.day} className={d.avg_return_pct >= 0 ? "border-green-200 bg-green-50/50 dark:border-green-800 dark:bg-green-950/20" : "border-red-200 bg-red-50/50 dark:border-red-800 dark:bg-red-950/20"}>
                       <CardContent className="p-3 text-center">
@@ -629,7 +893,6 @@ export default function CyclicalPage() {
                     </Card>
                   ))}
                 </div>
-                {/* Day-of-week insight */}
                 {generateDowInsight(dowData) && (
                   <div className={`mt-3 p-4 rounded-lg ${statusColors.info} space-y-2`}>
                     <p className="text-sm font-semibold text-blue-800">Day-of-Week Insight</p>
@@ -646,10 +909,10 @@ export default function CyclicalPage() {
           {monthlyData && !monthlyData.error && (
             <Card>
               <CardHeader className="pb-2">
-                <CardTitle className="text-sm">Seasonal Backtest (FREE)</CardTitle>
+                <CardTitle className="text-sm">Seasonal Backtest (5-Year FREE)</CardTitle>
               </CardHeader>
               <CardContent className="space-y-3">
-                <div className="flex gap-3 items-end">
+                <div className="flex flex-wrap gap-3 items-end">
                   <div>
                     <label className="text-xs text-muted-foreground mb-1 block">Buy Months (1-12, comma sep)</label>
                     <Input value={buyMonths} onChange={(e) => setBuyMonths(e.target.value)} placeholder="e.g., 1,10" className="w-40" />
@@ -663,7 +926,7 @@ export default function CyclicalPage() {
 
                 {backtestResult && !backtestResult.error && (
                   <div className="space-y-3">
-                    <div className="grid grid-cols-4 gap-3">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                       <div className="p-3 rounded-lg bg-muted/50 text-center">
                         <p className="text-xs text-muted-foreground">Total Return</p>
                         <p className={`text-xl font-bold ${backtestResult.total_return_pct >= 0 ? "text-green-600" : "text-red-600"}`}>
@@ -692,7 +955,7 @@ export default function CyclicalPage() {
                           <TableHead>Exit</TableHead>
                           <TableHead className="text-right">Entry Price</TableHead>
                           <TableHead className="text-right">Exit Price</TableHead>
-                          <TableHead className="text-right">P&L</TableHead>
+                          <TableHead className="text-right">P&amp;L</TableHead>
                           <TableHead>Result</TableHead>
                         </TableRow>
                       </TableHeader>
@@ -725,10 +988,43 @@ export default function CyclicalPage() {
         {/* Sector Rotation Tab */}
         <TabsContent value="sectors" className="space-y-4">
           <Card>
-            <CardContent className="p-4">
-              <Button onClick={handleSectorScan} disabled={sectorLoading}>
+            <CardContent className="p-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-medium text-muted-foreground">Period:</span>
+                <div className="inline-flex items-center rounded-lg border border-border bg-muted/40 p-0.5">
+                  {(
+                    [
+                      { id: "ytd", label: `This Year (${currentYear} YTD)` },
+                      { id: "1m", label: "1M" },
+                      { id: "3m", label: "3M" },
+                      { id: "6m", label: "6M" },
+                      { id: "1y", label: "1Y" },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      disabled={sectorLoading}
+                      onClick={() => void handleSectorScan(opt.id)}
+                      className={`px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors ${
+                        sectorHorizon === opt.id
+                          ? "bg-background text-foreground shadow-xs"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                {sectorData?.start_date && sectorData?.end_date && (
+                  <Badge variant="outline" className="text-xs">
+                    {sectorData.start_date} → {sectorData.end_date}
+                  </Badge>
+                )}
+              </div>
+              <Button onClick={() => void handleSectorScan(sectorHorizon)} disabled={sectorLoading}>
                 {sectorLoading ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <TrendingUp className="h-4 w-4 mr-2" />}
-                Scan Sector Performance (3 months)
+                {sectorHorizon === "ytd" ? `Scan ${currentYear} YTD Sectors` : `Scan Sectors (${sectorHorizon.toUpperCase()})`}
               </Button>
             </CardContent>
           </Card>

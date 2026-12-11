@@ -332,12 +332,12 @@ export const getSupportResistance = (ticker: string, period = "3mo", nLevels = 3
   fetchAPI(`/api/strategies/support-resistance/${ticker}?period=${period}&n_levels=${nLevels}`);
 export const getPivotPoints = (ticker: string) =>
   fetchAPI(`/api/strategies/pivot-points/${ticker}`);
-export const getMonthlySeasonality = (ticker: string, years = 5) =>
-  fetchAPI(`/api/strategies/cyclical/monthly/${ticker}?years=${years}`);
-export const getDayOfWeek = (ticker: string, months = 6) =>
-  fetchAPI(`/api/strategies/cyclical/day-of-week/${ticker}?months=${months}`);
-export const getSectorRotation = (months = 3) =>
-  fetchAPI(`/api/strategies/cyclical/sector-rotation?months=${months}`, { timeoutMs: 25000 });
+export const getMonthlySeasonality = (ticker: string, years = 5, ytd = false) =>
+  fetchAPI(`/api/strategies/cyclical/monthly/${ticker}?years=${years}&ytd=${ytd ? "true" : "false"}`);
+export const getDayOfWeek = (ticker: string, months = 6, ytd = false) =>
+  fetchAPI(`/api/strategies/cyclical/day-of-week/${ticker}?months=${months}&ytd=${ytd ? "true" : "false"}`);
+export const getSectorRotation = (months = 3, ytd = false) =>
+  fetchAPI(`/api/strategies/cyclical/sector-rotation?months=${months}&ytd=${ytd ? "true" : "false"}`, { timeoutMs: 25000 });
 export const backtestSeasonal = (ticker: string, buyMonths: string, sellMonths: string, years = 5) =>
   fetchAPI(`/api/strategies/cyclical/backtest-seasonal?ticker=${ticker}&buy_months=${buyMonths}&sell_months=${sellMonths}&years=${years}`, { method: "POST" });
 

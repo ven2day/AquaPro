@@ -24,7 +24,7 @@ interface SectorRotationResponse {
   bottom_sectors: Sector[];
 }
 
-// Months of performance shown when the heatmap first loads
+// Months of performance shown when the heatmap first loads (0 = YTD)
 const INITIAL_PERIOD = 3;
 
 // Convert return % to a color intensity
@@ -36,12 +36,12 @@ export function SectorHeatmap() {
   const [sectors, setSectors] = useState<Sector[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [period, setPeriod] = useState(INITIAL_PERIOD);
+  const [period, setPeriod] = useState<number>(INITIAL_PERIOD);
 
   // Fetches sectors; callers that need the spinner set `loading` first.
   const fetchSectors = (months: number) => {
     setError(null);
-    return getSectorRotation(months)
+    return getSectorRotation(months === 0 ? 12 : months, months === 0)
       .then((data) => {
         const list = (data as SectorRotationResponse).sectors || [];
         setSectors(list);
@@ -91,19 +91,26 @@ export function SectorHeatmap() {
           <div className="flex items-center gap-2">
             <LayoutGrid className="h-4 w-4 text-muted-foreground" />
             <h3 className="text-sm font-semibold">Sector Heatmap</h3>
-            <span className="text-xs text-muted-foreground">({period}-month performance)</span>
+            <span className="text-xs text-muted-foreground">
+              ({period === 0 ? `${new Date().getFullYear()} YTD` : `${period}-month performance`})
+            </span>
           </div>
           <div className="flex gap-1">
-            {[1, 3, 6].map((m) => (
+            {[
+              { val: 0, label: "YTD" },
+              { val: 1, label: "1M" },
+              { val: 3, label: "3M" },
+              { val: 6, label: "6M" },
+            ].map((opt) => (
               <Button
-                key={m}
+                key={opt.label}
                 size="sm"
-                variant={period === m ? "default" : "outline"}
+                variant={period === opt.val ? "default" : "outline"}
                 className="h-6 px-2 text-xs"
-                onClick={() => { setPeriod(m); load(m); }}
+                onClick={() => { setPeriod(opt.val); load(opt.val); }}
                 disabled={loading}
               >
-                {m}M
+                {opt.label}
               </Button>
             ))}
             <Button
