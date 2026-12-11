@@ -38,6 +38,10 @@ async def lifespan(app: FastAPI):
     ensure_dhan_token_on_startup()
     start_live_cache_refresher()
     start_auto_scanner_loop()
+    if not os.environ.get("PYTEST_CURRENT_TEST"):
+        import threading
+        from backend.cyclical import warm_cyclical_caches
+        threading.Thread(target=warm_cyclical_caches, name="warm-cyclical-caches", daemon=True).start()
     try:
         yield
     finally:

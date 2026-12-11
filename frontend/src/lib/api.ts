@@ -341,7 +341,7 @@ export const getSectorRotation = (months = 3, ytd = false) =>
 export const getSeasonalOpportunities = (universe = "nifty100_plus_csv", years = 5, month?: number) => {
   const q = new URLSearchParams({ universe, years: String(years) });
   if (month !== undefined) q.set("month", String(month));
-  return fetchAPI(`/api/strategies/cyclical/opportunities?${q.toString()}`, { timeoutMs: 60000 });
+  return fetchAPI(`/api/strategies/cyclical/opportunities?${q.toString()}`, { timeoutMs: 90000 });
 };
 export const backtestSeasonal = (ticker: string, buyMonths: string, sellMonths: string, years = 5) =>
   fetchAPI(`/api/strategies/cyclical/backtest-seasonal?ticker=${ticker}&buy_months=${buyMonths}&sell_months=${sellMonths}&years=${years}`, { method: "POST" });

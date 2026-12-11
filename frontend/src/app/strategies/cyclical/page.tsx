@@ -630,9 +630,25 @@ export default function CyclicalPage() {
   }, [runOpportunitiesScan, oppUniverse, oppYears, oppMonth]);
 
   useEffect(() => {
-    void runAnalyze("RELIANCE", "5y");
-    void handleSectorScan("ytd");
-  }, [runAnalyze, handleSectorScan]);
+    if (activeTab === "stock" && !monthlyData && !loading && !monthlyError) {
+      void runAnalyze(ticker || "RELIANCE", stockHorizon);
+    } else if (activeTab === "sectors" && !sectorData && !sectorLoading && !sectorError) {
+      void handleSectorScan(sectorHorizon);
+    }
+  }, [
+    activeTab,
+    monthlyData,
+    loading,
+    monthlyError,
+    ticker,
+    stockHorizon,
+    sectorData,
+    sectorLoading,
+    sectorError,
+    sectorHorizon,
+    runAnalyze,
+    handleSectorScan,
+  ]);
 
   const handleInspectStock = (sym: string) => {
     setTicker(sym);

@@ -149,3 +149,40 @@ def test_scan_seasonal_opportunities_classifies_buy_and_avoid():
     assert out["buy_now"][0]["win_rate"] == 100.0
     assert "2026" in out["buy_now"][0]["yearly_returns"]
     assert out["avoid"][0]["symbol"] == "BEARCO"
+
+
+def test_fast_sqlite_orjson_loader_and_tail_patching(tmp_path, monkeypatch):
+    import json
+    from backend.db import ensure_db, get_db
+    from backend.cyclical import _load_fast_ohlcv_rows
+
+    monkeypatch.setenv("TRADINGAGENTS_HOME", str(tmp_path))
+    monkeypatch.setenv("AQUAPRO_HOME", str(tmp_path))
+    ensure_db()
+
+    rows_5y = [
+        ["2024-12-02T00:00:00", 100.0, 102.0, 99.0, 101.0, 1000.0],
+        ["2025-12-01T00:00:00", 101.0, 104.0, 100.0, 103.0, 1200.0],
+    ]
+    rows_1y = [
+        ["2025-12-01T00:00:00", 101.0, 104.0, 100.0, 103.0, 1200.0],
+        ["2026-12-11T00:00:00", 104.0, 108.0, 103.0, 107.0, 1500.0],
+    ]
+    with get_db() as conn:
+        conn.execute(
+            """INSERT INTO market_ohlcv_cache (cache_key, symbol, period, interval, source, fetched_at, latest_bar, bars, ohlcv_json)
+               VALUES (?, ?, ?, '1d', 'test', '2026-12-11T00:00:00', ?, ?, ?)""",
+            ("TESTFAST.NS|5y|1d", "TESTFAST.NS", "5y", "2025-12-01", len(rows_5y), json.dumps(rows_5y)),
+        )
+        conn.execute(
+            """INSERT INTO market_ohlcv_cache (cache_key, symbol, period, interval, source, fetched_at, latest_bar, bars, ohlcv_json)
+               VALUES (?, ?, ?, '1d', 'test', '2026-12-11T00:00:00', ?, ?, ?)""",
+            ("TESTFAST.NS|1y|1d", "TESTFAST.NS", "1y", "2026-12-11", len(rows_1y), json.dumps(rows_1y)),
+        )
+
+    loaded = _load_fast_ohlcv_rows(["TESTFAST.NS"], period="5y")
+    assert "TESTFAST.NS" in loaded
+    assert len(loaded["TESTFAST.NS"]) == 3
+    assert loaded["TESTFAST.NS"][-1][0].startswith("2026-12-11")
+    assert loaded["TESTFAST.NS"][-1][4] == 107.0
+
