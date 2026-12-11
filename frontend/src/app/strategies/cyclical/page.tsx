@@ -10,7 +10,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { TickerSearch } from "@/components/TickerSearch";
 import { HelpSection } from "@/components/HelpSection";
-import { Loader2, BarChart3, TrendingUp, TrendingDown, ArrowLeft, AlertCircle, Calendar } from "lucide-react";
+import { Loader2, BarChart3, TrendingUp, TrendingDown, Target, ArrowLeft, AlertCircle, Calendar } from "lucide-react";
 import Link from "next/link";
 import { toast } from "sonner";
 import { statusColors, splitStatusColor } from "@/lib/status-colors";
@@ -252,7 +252,8 @@ function generateDowInsight(data: DayOfWeekPattern): string {
 }
 
 interface EntryExitWindow {
-  type: "entry" | "exit";
+  type: "entry" | "profit" | "avoid";
+  title: string;
   months: string[];
   reasoning: string;
   confidence: "High" | "Medium" | "Low";
@@ -282,6 +283,7 @@ function generateEntryExitWindows(data: MonthlySeasonality): { windows: EntryExi
 
     windows.push({
       type: "entry",
+      title: "ENTRY Window",
       months: uniqueEntryMonthNames,
       reasoning: `Enter positions in these months to capture the rally that historically follows in ${targetMonthNames}. Prices tend to be relatively lower before the bullish months begin.`,
       confidence: strongBull.length >= 2 ? "High" : "Medium",
@@ -295,7 +297,8 @@ function generateEntryExitWindows(data: MonthlySeasonality): { windows: EntryExi
     const lowReturn = Math.min(...bullReturns);
     const highReturn = Math.max(...bullReturns);
     windows.push({
-      type: "exit",
+      type: "profit",
+      title: "BOOK PROFITS Window",
       months: exitMonthNames,
       reasoning: data.scope === "ytd"
         ? `Strongest gain months in ${data.current_year_num || new Date().getFullYear()} YTD.`
@@ -309,12 +312,14 @@ function generateEntryExitWindows(data: MonthlySeasonality): { windows: EntryExi
 
   if (strongBear.length > 0) {
     const avoidMonths = strongBear.map((m) => m.month_name);
+    const combinedDrawdown = Math.abs(strongBear.reduce((s: number, m) => s + m.avg_return_pct, 0)).toFixed(1);
     windows.push({
-      type: "exit",
+      type: "avoid",
+      title: "AVOID / HEDGE Window",
       months: avoidMonths,
-      reasoning: `Weak months with negative returns. Reduce exposure or hedge positions.`,
+      reasoning: `Weak months with historically negative returns. Reduce exposure, tighten stop-losses, or hedge positions.`,
       confidence: strongBear.length >= 2 ? "High" : "Medium",
-      expectedReturn: `Avoid ${strongBear.reduce((s: number, m) => s + m.avg_return_pct, 0).toFixed(1)}% drawdown`,
+      expectedReturn: `Avoid ~${combinedDrawdown}% combined seasonal drawdown`,
     });
   }
 
@@ -322,6 +327,7 @@ function generateEntryExitWindows(data: MonthlySeasonality): { windows: EntryExi
   if (data.scope !== "ytd" && accumulate.length > 0 && accumulate.length <= 4) {
     windows.push({
       type: "entry",
+      title: "ACCUMULATE Window",
       months: accumulate.map((m) => m.month_name),
       reasoning: `Sideways/consolidation months. Good for gradual accumulation (SIP or staggered buying) as prices are neither strongly up nor down.`,
       confidence: "Low",
@@ -756,12 +762,12 @@ export default function CyclicalPage() {
 
                 {/* Insight */}
                 {generateInsight(monthlyData) && (
-                  <div className={`p-4 rounded-lg ${statusColors.info} space-y-2`}>
-                    <p className="text-sm font-semibold text-blue-800 flex items-center gap-2">
+                  <div className={`p-4 rounded-lg border ${statusColors.info} space-y-2`}>
+                    <p className="text-sm font-semibold text-sky-900 dark:text-sky-200 flex items-center gap-2">
                       <BarChart3 className="h-4 w-4" /> Pattern Insight
                     </p>
                     {generateInsight(monthlyData).split("\n\n").map((line, i) => (
-                      <p key={i} className="text-sm text-blue-700 leading-relaxed">{line}</p>
+                      <p key={i} className="text-sm text-sky-800 dark:text-sky-300/90 leading-relaxed">{line}</p>
                     ))}
                   </div>
                 )}
@@ -770,39 +776,76 @@ export default function CyclicalPage() {
                 {(() => {
                   const analysis = generateEntryExitWindows(monthlyData);
                   if (!analysis) return null;
-                  const confColors = { High: "bg-green-100 text-green-800", Medium: "bg-yellow-100 text-yellow-800", Low: "bg-gray-100 text-gray-600" };
+                  const confColors = {
+                    High: "bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950/70 dark:text-emerald-300 dark:border-emerald-700/80",
+                    Medium: "bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-950/70 dark:text-amber-300 dark:border-amber-700/80",
+                    Low: "bg-slate-100 text-slate-700 border-slate-300 dark:bg-muted dark:text-muted-foreground dark:border-border",
+                  };
+                  const windowStyles = {
+                    entry: {
+                      card: statusColors.bullish,
+                      title: "text-emerald-800 dark:text-emerald-300",
+                      icon: <TrendingUp className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />,
+                      footer: "text-emerald-700 dark:text-emerald-300",
+                    },
+                    profit: {
+                      card: statusColors.info,
+                      title: "text-sky-800 dark:text-sky-300",
+                      icon: <Target className="h-4 w-4 text-sky-600 dark:text-sky-400" />,
+                      footer: "text-sky-700 dark:text-sky-300",
+                    },
+                    avoid: {
+                      card: statusColors.bearish,
+                      title: "text-rose-800 dark:text-rose-300",
+                      icon: <TrendingDown className="h-4 w-4 text-rose-600 dark:text-rose-400" />,
+                      footer: "text-rose-700 dark:text-rose-300",
+                    },
+                  } as const;
+                  const gridColsClass =
+                    analysis.windows.length === 3
+                      ? "grid-cols-1 md:grid-cols-3"
+                      : analysis.windows.length === 1
+                        ? "grid-cols-1"
+                        : "grid-cols-1 md:grid-cols-2";
                   return (
                     <div className="space-y-3">
                       {analysis.summary && (
-                        <div className={`p-4 rounded-lg ${statusColors.amber}`}>
-                          <p className="text-sm font-semibold text-amber-800 mb-2">What To Do Now</p>
+                        <div className={`p-4 rounded-lg border ${statusColors.amber}`}>
+                          <p className="text-sm font-semibold text-amber-900 dark:text-amber-200 mb-2">What To Do Now</p>
                           {analysis.summary.split("\n\n").map((line, i) => (
-                            <p key={i} className="text-sm text-amber-700 leading-relaxed">{line}</p>
+                            <p key={i} className="text-sm text-amber-800 dark:text-amber-300/90 leading-relaxed">{line}</p>
                           ))}
                         </div>
                       )}
 
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                        {analysis.windows.map((w, i) => (
-                          <div key={i} className={`p-4 rounded-lg border ${w.type === "entry" ? statusColors.bullish : statusColors.bearish}`}>
-                            <div className="flex items-center justify-between mb-2">
-                              <div className="flex items-center gap-2">
-                                {w.type === "entry" ? <TrendingUp className="h-4 w-4 text-green-600" /> : <TrendingDown className="h-4 w-4 text-red-600" />}
-                                <span className={`text-sm font-semibold ${w.type === "entry" ? "text-green-800" : "text-red-800"}`}>
-                                  {w.type === "entry" ? "ENTRY Window" : "EXIT / AVOID Window"}
-                                </span>
+                      <div className={`grid ${gridColsClass} gap-3`}>
+                        {analysis.windows.map((w, i) => {
+                          const st = windowStyles[w.type];
+                          return (
+                            <div key={i} className={`p-4 rounded-lg border ${st.card} flex flex-col justify-between gap-2`}>
+                              <div>
+                                <div className="flex items-center justify-between gap-2 mb-2">
+                                  <div className="flex items-center gap-2">
+                                    {st.icon}
+                                    <span className={`text-sm font-semibold ${st.title}`}>{w.title}</span>
+                                  </div>
+                                  <Badge variant="outline" className={confColors[w.confidence]}>
+                                    {w.confidence} confidence
+                                  </Badge>
+                                </div>
+                                <div className="flex gap-1 mb-2 flex-wrap">
+                                  {w.months.map((m) => (
+                                    <Badge key={m} variant="outline" className="text-xs bg-background/40">
+                                      {m}
+                                    </Badge>
+                                  ))}
+                                </div>
+                                <p className="text-xs text-foreground/80 leading-relaxed">{w.reasoning}</p>
                               </div>
-                              <Badge className={confColors[w.confidence]}>{w.confidence} confidence</Badge>
+                              <p className={`text-xs font-semibold ${st.footer}`}>{w.expectedReturn}</p>
                             </div>
-                            <div className="flex gap-1 mb-2 flex-wrap">
-                              {w.months.map((m) => (
-                                <Badge key={m} variant="outline" className="text-xs">{m}</Badge>
-                              ))}
-                            </div>
-                            <p className="text-xs text-muted-foreground leading-relaxed">{w.reasoning}</p>
-                            <p className="text-xs font-medium mt-1">{w.expectedReturn}</p>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     </div>
                   );
@@ -946,10 +989,10 @@ export default function CyclicalPage() {
                   ))}
                 </div>
                 {generateDowInsight(dowData) && (
-                  <div className={`mt-3 p-4 rounded-lg ${statusColors.info} space-y-2`}>
-                    <p className="text-sm font-semibold text-blue-800">Day-of-Week Insight</p>
+                  <div className={`mt-3 p-4 rounded-lg border ${statusColors.info} space-y-2`}>
+                    <p className="text-sm font-semibold text-sky-900 dark:text-sky-200">Day-of-Week Insight</p>
                     {generateDowInsight(dowData).split("\n\n").map((line, i) => (
-                      <p key={i} className="text-sm text-blue-700 leading-relaxed">{line}</p>
+                      <p key={i} className="text-sm text-sky-800 dark:text-sky-300/90 leading-relaxed">{line}</p>
                     ))}
                   </div>
                 )}
