@@ -2,10 +2,13 @@
 
 import { Suspense, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import {
   authDhanTotp,
   createKiteSession,
   disconnectKiteSession,
+  getAquaProPortfolioProtection,
+  getAquaProSavings,
   getDhanStatus,
   getEquityPortfolioReviewHistory,
   getKiteLoginUrl,
@@ -18,6 +21,7 @@ import {
   saveTelegramSettings,
   sendLatestEquityPortfolioReviewTelegram,
   sendTelegramTest,
+  sweepAquaProSavings,
 } from "@/lib/api";
 import { PositionsPanel } from "@/components/portfolio/PositionsPanel";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -28,6 +32,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { toast } from "sonner";
 import {
+  Activity,
   AlertTriangle,
   CheckCircle2,
   ExternalLink,
@@ -35,6 +40,7 @@ import {
   Loader2,
   LogOut,
   PieChart,
+  PiggyBank,
   RefreshCw,
   ShieldCheck,
   Send,
@@ -397,12 +403,238 @@ function RiskPanel({ review }: { review: Review }) {
   );
 }
 
+const GUARD_LAYER_LABELS: Record<string, string> = {
+  L1_CIRCUIT_BREAKER: "L1 · Circuit Breaker",
+  L1_TRADE_CAP: "L1 · Daily Trade Cap",
+  L2_NO_TRADE_ZONE: "L2 · Index No-Trade Zone",
+  L3_DEEP_BEAR: "L3 · Deep Bear Caution",
+  L3_REVERSAL: "L3 · Bear Reversal Watch",
+  L4_SECTOR: "L4 · Sector Divergence Guard",
+  L5_REVERSAL: "L5 · Early Reversal Trim",
+  L6_TARGET: "L6 · Target Zone Profit-Take",
+  L6_PROTECT: "L6 · Profit Protection Trail",
+  L6_ACCUMULATE: "L6 · Dip Accumulation",
+  L6_HOLD: "L6 · Trend Hold",
+  L7_STRONG_BUY: "L7 · Strong Buy Confluence",
+  L7_STRONG_SELL: "L7 · Strong Sell Risk",
+  L8_DEFAULT: "L8 · Standard Guardrail",
+};
+
+function formatGuardLayerLabel(layer?: string): string {
+  if (!layer) return "Capital Guard";
+  if (GUARD_LAYER_LABELS[layer]) return GUARD_LAYER_LABELS[layer];
+  return layer
+    .replace(/^L(\d+)_/, "L$1 · ")
+    .toLowerCase()
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+type PortfolioEvaluationItem = {
+  position: { symbol: string; category?: string; pnl_pct: number };
+  decision: { layer: string; action: string; reason?: string; confidence?: number };
+};
+
+type PortfolioProtectionPayload = {
+  holdings_count?: number;
+  market?: { regime?: string };
+  evaluations?: PortfolioEvaluationItem[];
+};
+
+type SavingsPayload = {
+  total_profit_inr?: number;
+  total_saved_inr?: number;
+  total_reinvested_inr?: number;
+  sweep_count?: number;
+  entries?: Array<{
+    id: number;
+    symbol: string;
+    realized_profit_inr: number;
+    savings_transferred_inr: number;
+    trading_reinvested_inr: number;
+    notes?: string;
+    created_at?: string;
+  }>;
+};
+
+type PortfolioTab = "holdings" | "guard" | "risk" | "sectors" | "history";
+
+function normalizePortfolioTab(raw: string | null): PortfolioTab {
+  if (raw === "guard" || raw === "vault" || raw === "savings") return "guard";
+  if (raw === "risk") return "risk";
+  if (raw === "sectors") return "sectors";
+  if (raw === "history") return "history";
+  return "holdings";
+}
+
+function PortfolioGuardVaultPanel({
+  portfolioEval,
+  savings,
+  sweepSymbol,
+  setSweepSymbol,
+  sweepProfit,
+  setSweepProfit,
+  sweeping,
+  onSweep,
+}: {
+  portfolioEval: PortfolioProtectionPayload | null;
+  savings: SavingsPayload | null;
+  sweepSymbol: string;
+  setSweepSymbol: (v: string) => void;
+  sweepProfit: string;
+  setSweepProfit: (v: string) => void;
+  sweeping: boolean;
+  onSweep: () => void;
+}) {
+  return (
+    <div className="grid lg:grid-cols-12 gap-4">
+      <Card className="lg:col-span-7">
+        <CardHeader className="pb-3">
+          <CardTitle className="text-base flex flex-wrap items-center justify-between gap-2">
+            <span className="flex items-center gap-2">
+              <Activity className="h-4 w-4 text-cyan-500" />
+              Portfolio 8-Layer Capital Guard ({portfolioEval?.holdings_count ?? 0} active holdings)
+            </span>
+            {portfolioEval?.market?.regime && (
+              <Badge variant="outline" className="text-xs font-mono">
+                Regime: {portfolioEval.market.regime}
+              </Badge>
+            )}
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
+          {!portfolioEval || !portfolioEval.evaluations || portfolioEval.evaluations.length === 0 ? (
+            <p className="text-sm text-muted-foreground">
+              No active positions with quantity &gt; 0 found. Sync DhanHQ v2 / Zerodha Kite holdings or add manual positions above to evaluate L1–L8 guardrails.
+            </p>
+          ) : (
+            <div className="space-y-2 text-sm">
+              {portfolioEval.evaluations.map((item) => (
+                <div
+                  key={item.position.symbol}
+                  className="flex flex-col gap-1 p-2.5 rounded-lg border"
+                >
+                  <div className="flex flex-wrap justify-between items-center gap-2">
+                    <div>
+                      <Link
+                        href={`/technicals?symbol=${encodeURIComponent(item.position.symbol)}`}
+                        className="font-semibold hover:underline"
+                      >
+                        {item.position.symbol}
+                      </Link>{" "}
+                      <span className="text-xs text-muted-foreground">({item.position.category})</span> —{" "}
+                      <span className={item.position.pnl_pct >= 0 ? "text-emerald-600 dark:text-emerald-400 font-mono" : "text-rose-600 dark:text-rose-400 font-mono"}>
+                        {item.position.pnl_pct >= 0 ? "+" : ""}
+                        {item.position.pnl_pct}%
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Badge variant="outline" title={item.decision.layer}>
+                        {formatGuardLayerLabel(item.decision.layer)}
+                      </Badge>
+                      <Badge>{item.decision.action}</Badge>
+                    </div>
+                  </div>
+                  {item.decision.reason && (
+                    <p className="text-xs text-muted-foreground">{item.decision.reason}</p>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card className="lg:col-span-5">
+        <CardHeader className="pb-3">
+          <CardTitle className="text-base flex items-center gap-2">
+            <PiggyBank className="h-4 w-4 text-emerald-500" />
+            50/50 Profit-to-Savings Vault
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-4 text-sm">
+          <div className="grid grid-cols-2 gap-3">
+            <div className="rounded-lg border p-3 bg-muted/30">
+              <div className="text-xs text-muted-foreground">Total Protected Savings</div>
+              <div className="text-xl font-bold text-emerald-600 dark:text-emerald-400">
+                ₹{(savings?.total_saved_inr ?? 0).toLocaleString("en-IN")}
+              </div>
+            </div>
+            <div className="rounded-lg border p-3 bg-muted/30">
+              <div className="text-xs text-muted-foreground">Reinvested Capital</div>
+              <div className="text-xl font-bold font-mono">
+                ₹{(savings?.total_reinvested_inr ?? 0).toLocaleString("en-IN")}
+              </div>
+              <div className="text-[11px] text-muted-foreground">{savings?.sweep_count ?? 0} sweeps</div>
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <p className="text-xs text-muted-foreground">
+              Record a realized trade profit to lock 50% into permanent savings and allocate 50% back to trading capital.
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <Input
+                placeholder="Symbol (e.g. RELIANCE)"
+                value={sweepSymbol}
+                onChange={(e) => setSweepSymbol(e.target.value.toUpperCase())}
+              />
+              <Input
+                type="number"
+                placeholder="Realized profit ₹"
+                value={sweepProfit}
+                onChange={(e) => setSweepProfit(e.target.value)}
+              />
+              <Button variant="secondary" onClick={onSweep} disabled={sweeping}>
+                {sweeping ? <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" /> : null}
+                Sweep 50%
+              </Button>
+            </div>
+          </div>
+
+          {savings?.entries && savings.entries.length > 0 && (
+            <div className="space-y-1.5 border-t pt-3">
+              <div className="text-xs font-semibold text-muted-foreground">Recent Sweeps</div>
+              {savings.entries.slice(0, 5).map((entry) => (
+                <div key={entry.id} className="flex items-center justify-between text-xs border rounded px-2.5 py-1.5">
+                  <span className="font-mono font-semibold">{entry.symbol}</span>
+                  <span className="text-muted-foreground">
+                    Profit ₹{entry.realized_profit_inr.toLocaleString("en-IN")} → Saved{" "}
+                    <b className="text-emerald-600 dark:text-emerald-400">
+                      ₹{entry.savings_transferred_inr.toLocaleString("en-IN")}
+                    </b>
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
 function EquityPortfolioAnalysisContent() {
+  const searchParams = useSearchParams();
+  const urlTab = searchParams.get("tab");
+  const [manualTab, setManualTab] = useState<PortfolioTab | null>(
+    urlTab ? normalizePortfolioTab(urlTab) : null,
+  );
+  const [trackedUrlTab, setTrackedUrlTab] = useState(urlTab);
+  if (urlTab !== trackedUrlTab) {
+    setTrackedUrlTab(urlTab);
+    setManualTab(urlTab ? normalizePortfolioTab(urlTab) : null);
+  }
+
   const [status, setStatus] = useState<DhanStatus | null>(null);
   const [kiteStatus, setKiteStatus] = useState<KiteStatus | null>(null);
   const [latest, setLatest] = useState<LatestReviewResponse | null>(null);
   const [telegramStatus, setTelegramStatus] = useState<TelegramStatus | null>(null);
   const [history, setHistory] = useState<Review[]>([]);
+  const [portfolioEval, setPortfolioEval] = useState<PortfolioProtectionPayload | null>(null);
+  const [savings, setSavings] = useState<SavingsPayload | null>(null);
+  const [sweepSymbol, setSweepSymbol] = useState("PORTFOLIO");
+  const [sweepProfit, setSweepProfit] = useState("");
+  const [sweeping, setSweeping] = useState(false);
   const [loading, setLoading] = useState(true);
   const [running, setRunning] = useState(false);
   const [botToken, setBotToken] = useState("");
@@ -420,17 +652,20 @@ function EquityPortfolioAnalysisContent() {
   const [positionCount, setPositionCount] = useState(0);
 
   const latestReview = latest?.review || null;
+  const activeTab: PortfolioTab = manualTab ?? (urlTab ? normalizePortfolioTab(urlTab) : latestReview ? "holdings" : "guard");
 
   const load = async () => {
     setLoading(true);
     try {
-      const [dhanStatus, kiteStatusRes, telegramStatusRes, latestReviewRes, historyRes, positionsRes] = await Promise.all([
+      const [dhanStatus, kiteStatusRes, telegramStatusRes, latestReviewRes, historyRes, positionsRes, pfRes, svRes] = await Promise.all([
         getDhanStatus() as Promise<DhanStatus>,
         getKiteStatus().catch(() => null) as Promise<KiteStatus | null>,
         getTelegramStatus().catch(() => null),
         getLatestEquityPortfolioReview().catch(() => ({ found: false, review: null })),
         getEquityPortfolioReviewHistory(30).catch(() => ({ reviews: [] })),
         getPositions().catch(() => ({ count: 0 })),
+        getAquaProPortfolioProtection().catch(() => null) as Promise<PortfolioProtectionPayload | null>,
+        getAquaProSavings().catch(() => null) as Promise<SavingsPayload | null>,
       ]);
       setStatus(dhanStatus);
       setKiteStatus(kiteStatusRes);
@@ -438,6 +673,8 @@ function EquityPortfolioAnalysisContent() {
       setLatest(latestReviewRes as LatestReviewResponse);
       setHistory((historyRes as ReviewHistoryResponse).reviews || []);
       setPositionCount(Number((positionsRes as { count?: number }).count || 0));
+      setPortfolioEval(pfRes);
+      setSavings(svRes);
     } catch (e: unknown) {
       toast.error(errorMessage(e, "Failed to load equity portfolio analysis"));
     } finally {
@@ -610,6 +847,30 @@ function EquityPortfolioAnalysisContent() {
       toast.error(errorMessage(e, "Failed to send review to Telegram"));
     } finally {
       setSendingTelegram(false);
+    }
+  };
+
+  const handleSweep = async () => {
+    const val = Number(sweepProfit);
+    if (!val || val <= 0) {
+      toast.error("Enter a positive realized profit in ₹");
+      return;
+    }
+    setSweeping(true);
+    try {
+      await sweepAquaProSavings({
+        symbol: sweepSymbol.trim().toUpperCase() || "PORTFOLIO",
+        realized_profit_inr: val,
+        notes: "50/50 profit-to-savings sweep",
+      });
+      toast.success("50% locked into Protected Savings Vault!");
+      setSweepProfit("");
+      const svRes = (await getAquaProSavings().catch(() => null)) as SavingsPayload | null;
+      if (svRes) setSavings(svRes);
+    } catch (e: unknown) {
+      toast.error(errorMessage(e, "Failed to record savings sweep"));
+    } finally {
+      setSweeping(false);
     }
   };
 
@@ -879,7 +1140,7 @@ function EquityPortfolioAnalysisContent() {
         </CardContent>
       </Card>
 
-      {latestReview ? (
+      {latestReview && (
         <>
           <SummaryCards review={latestReview} />
           <Card>
@@ -887,92 +1148,135 @@ function EquityPortfolioAnalysisContent() {
               <p className="text-sm">{latestReview.insights?.plain_summary}</p>
             </CardContent>
           </Card>
-
-          <Tabs defaultValue="holdings">
-            <TabsList>
-              <TabsTrigger value="holdings">Holdings ({visibleHoldings.length})</TabsTrigger>
-              <TabsTrigger value="risk">Risk</TabsTrigger>
-              <TabsTrigger value="sectors">Sectors</TabsTrigger>
-              <TabsTrigger value="history">History ({history.length})</TabsTrigger>
-            </TabsList>
-
-            <TabsContent value="holdings">
-              <HoldingsTable holdings={visibleHoldings} />
-            </TabsContent>
-            <TabsContent value="risk">
-              <RiskPanel review={latestReview} />
-            </TabsContent>
-            <TabsContent value="sectors">
-              <Card>
-                <CardContent className="p-0">
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>Sector</TableHead>
-                        <TableHead className="text-right">Value</TableHead>
-                        <TableHead className="text-right">Allocation</TableHead>
-                        <TableHead>Holdings</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {(latestReview.summary?.sector_allocation || []).map((s) => (
-                        <TableRow key={s.sector}>
-                          <TableCell className="font-medium">{s.sector}</TableCell>
-                          <TableCell className="text-right">{money(s.value)}</TableCell>
-                          <TableCell className="text-right">{Number(s.allocation_pct || 0).toFixed(1)}%</TableCell>
-                          <TableCell className="text-sm text-muted-foreground">{(s.holdings || []).join(", ")}</TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                </CardContent>
-              </Card>
-            </TabsContent>
-            <TabsContent value="history">
-              <Card>
-                <CardContent className="p-0">
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>Date</TableHead>
-                        <TableHead>Status</TableHead>
-                        <TableHead className="text-right">Value</TableHead>
-                        <TableHead className="text-right">P&L</TableHead>
-                        <TableHead className="text-right">Review Flags</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {history.map((r) => (
-                        <TableRow key={r.review_id}>
-                          <TableCell>{r.review_date}</TableCell>
-                          <TableCell>{r.insights?.portfolio_status || "-"}</TableCell>
-                          <TableCell className="text-right">{money(r.summary?.total_current)}</TableCell>
-                          <TableCell className={`text-right ${pnlClass(r.summary?.total_pnl)}`}>
-                            {pct(r.summary?.total_pnl_pct)}
-                          </TableCell>
-                          <TableCell className="text-right">
-                            {(r.insights?.high_risk_holdings || []).length}
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                </CardContent>
-              </Card>
-            </TabsContent>
-          </Tabs>
         </>
-      ) : (
-        <Card>
-          <CardContent className="p-8 text-center">
-            <PieChart className="h-8 w-8 mx-auto text-muted-foreground mb-3" />
-            <p className="font-medium">No equity portfolio review saved yet</p>
-            <p className="text-sm text-muted-foreground mt-1">
-              Sync DhanHQ v2 / Zerodha Kite holdings or add positions above, then click Run Review in the header.
-            </p>
-          </CardContent>
-        </Card>
       )}
+
+      <Tabs value={activeTab} onValueChange={(v) => setManualTab(normalizePortfolioTab(v))}>
+        <TabsList className="flex-wrap h-auto">
+          <TabsTrigger value="holdings">Holdings ({visibleHoldings.length})</TabsTrigger>
+          <TabsTrigger value="guard">8-Layer Guard &amp; 50/50 Vault</TabsTrigger>
+          <TabsTrigger value="risk">Risk</TabsTrigger>
+          <TabsTrigger value="sectors">Sectors</TabsTrigger>
+          <TabsTrigger value="history">History ({history.length})</TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="holdings">
+          {latestReview ? (
+            <HoldingsTable holdings={visibleHoldings} />
+          ) : (
+            <Card>
+              <CardContent className="p-8 text-center">
+                <PieChart className="h-8 w-8 mx-auto text-muted-foreground mb-3" />
+                <p className="font-medium">No equity portfolio review saved yet</p>
+                <p className="text-sm text-muted-foreground mt-1">
+                  Sync DhanHQ v2 / Zerodha Kite holdings or add positions above, then click Run Review in the header.
+                </p>
+              </CardContent>
+            </Card>
+          )}
+        </TabsContent>
+
+        <TabsContent value="guard">
+          <PortfolioGuardVaultPanel
+            portfolioEval={portfolioEval}
+            savings={savings}
+            sweepSymbol={sweepSymbol}
+            setSweepSymbol={setSweepSymbol}
+            sweepProfit={sweepProfit}
+            setSweepProfit={setSweepProfit}
+            sweeping={sweeping}
+            onSweep={() => void handleSweep()}
+          />
+        </TabsContent>
+
+        <TabsContent value="risk">
+          {latestReview ? (
+            <RiskPanel review={latestReview} />
+          ) : (
+            <Card>
+              <CardContent className="p-8 text-center text-sm text-muted-foreground">
+                Run an Equity Portfolio Review to inspect risk flags and concentration warnings.
+              </CardContent>
+            </Card>
+          )}
+        </TabsContent>
+
+        <TabsContent value="sectors">
+          {latestReview ? (
+            <Card>
+              <CardContent className="p-0">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Sector</TableHead>
+                      <TableHead className="text-right">Value</TableHead>
+                      <TableHead className="text-right">Allocation</TableHead>
+                      <TableHead>Holdings</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {(latestReview.summary?.sector_allocation || []).map((s) => (
+                      <TableRow key={s.sector}>
+                        <TableCell className="font-medium">{s.sector}</TableCell>
+                        <TableCell className="text-right">{money(s.value)}</TableCell>
+                        <TableCell className="text-right">{Number(s.allocation_pct || 0).toFixed(1)}%</TableCell>
+                        <TableCell className="text-sm text-muted-foreground">{(s.holdings || []).join(", ")}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+          ) : (
+            <Card>
+              <CardContent className="p-8 text-center text-sm text-muted-foreground">
+                Run an Equity Portfolio Review to inspect sector allocation breakdown.
+              </CardContent>
+            </Card>
+          )}
+        </TabsContent>
+
+        <TabsContent value="history">
+          <Card>
+            <CardContent className="p-0">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Date</TableHead>
+                    <TableHead>Status</TableHead>
+                    <TableHead className="text-right">Value</TableHead>
+                    <TableHead className="text-right">P&L</TableHead>
+                    <TableHead className="text-right">Review Flags</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {history.length === 0 ? (
+                    <TableRow>
+                      <TableCell colSpan={5} className="text-center py-6 text-muted-foreground">
+                        No historical snapshots yet.
+                      </TableCell>
+                    </TableRow>
+                  ) : (
+                    history.map((r) => (
+                      <TableRow key={r.review_id}>
+                        <TableCell>{r.review_date}</TableCell>
+                        <TableCell>{r.insights?.portfolio_status || "-"}</TableCell>
+                        <TableCell className="text-right">{money(r.summary?.total_current)}</TableCell>
+                        <TableCell className={`text-right ${pnlClass(r.summary?.total_pnl)}`}>
+                          {pct(r.summary?.total_pnl_pct)}
+                        </TableCell>
+                        <TableCell className="text-right">
+                          {(r.insights?.high_risk_holdings || []).length}
+                        </TableCell>
+                      </TableRow>
+                    ))
+                  )}
+                </TableBody>
+              </Table>
+            </CardContent>
+          </Card>
+        </TabsContent>
+      </Tabs>
 
       {topWinners.length > 0 && (
         <div className="grid lg:grid-cols-2 gap-4">

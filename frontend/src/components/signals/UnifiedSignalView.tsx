@@ -873,8 +873,8 @@ export function UnifiedSignalTable({
                             Chart
                           </Button>
                           <Link
-                            href={`/technicals?symbol=${encodeURIComponent(rec.ticker)}`}
-                            title="Open 5D / 10D / 20D Cash Swing Move Predictor & 20+ Indicators"
+                            href={`/predictor?symbol=${encodeURIComponent(rec.ticker)}`}
+                            title="Open 5D / 10D / 20D Cash Swing Move Predictor"
                             className={buttonVariants({
                               variant: "outline",
                               size: "sm",
@@ -1141,7 +1141,7 @@ export function UnifiedSignalTable({
                                       )}
                                     </div>
                                     <Link
-                                      href={`/technicals?symbol=${encodeURIComponent(rec.ticker)}`}
+                                      href={`/predictor?symbol=${encodeURIComponent(rec.ticker)}`}
                                       className="text-[10px] font-semibold text-primary hover:underline"
                                       onClick={(e) => e.stopPropagation()}
                                     >

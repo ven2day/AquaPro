@@ -376,3 +376,80 @@ def test_swing_ml_v2_training_prediction_ledger_and_endpoints(tmp_path, monkeypa
             assert r_ts.status_code == 200
             assert r_ts.json()["model_version"] == "lgbm_v2"
 
+
+def test_aligned_universes_sectors_and_predictor_routes(tmp_path, monkeypatch):
+    from backend.concentration import get_sector_for_ticker
+    from backend.db import ensure_db
+    from backend.sector_catalog import NSE_CSV_SECTORS
+    from backend.universe_store import parse_csv_symbols
+
+    monkeypatch.setenv("AQUAPRO_HOME", str(tmp_path))
+    monkeypatch.setenv("TRADINGAGENTS_HOME", str(tmp_path))
+    monkeypatch.delenv("TRADINGAGENTS_AUTH_PASSWORD", raising=False)
+    monkeypatch.delenv("TRADINGAGENTS_LOCAL_AUTH_SECRET", raising=False)
+    monkeypatch.setenv("TRADINGAGENTS_ENV", "local")
+    monkeypatch.setenv("TRADINGAGENTS_AUTH_MODE", "local")
+    monkeypatch.setenv("TRADINGAGENTS_AUTH_SECRET", "test-auth-secret-not-for-production")
+    monkeypatch.setenv("TRADINGAGENTS_AUTH_USERNAME", "test-user")
+    ensure_db()
+
+    # 1. Verify all 15 sectors and exact 619 unique cash-equity symbols
+    assert len(NSE_CSV_SECTORS) == 15
+    all_syms = [s for meta in NSE_CSV_SECTORS.values() for s in meta["symbols"]]
+    assert len(all_syms) == 619
+    assert len(set(all_syms)) == 619
+
+    # 2. Verify alias normalization (BAJAJ_AUTO -> BAJAJ-AUTO) & sector lookup
+    assert parse_csv_symbols("BAJAJ_AUTO,SAILIFE,INFY") == ["BAJAJ-AUTO", "SAILIFE", "INFY"]
+    assert get_sector_for_ticker("SAILIFE") != "Other"
+    assert get_sector_for_ticker("BAJAJ-AUTO") != "Other"
+
+    # 3. Verify aligned /api/universes/* and /api/predictor/* endpoints
+    with fresh_test_client() as client:
+        login(client)
+        headers = csrf_headers(client)
+
+        r_uni = client.get("/api/universes/", headers=headers)
+        assert r_uni.status_code == 200
+        uni_body = r_uni.json()
+        assert len(uni_body.get("sector_items", [])) >= 15
+
+        r_sec = client.get("/api/universes/sectors", headers=headers)
+        assert r_sec.status_code == 200
+        sec_body = r_sec.json()
+        assert sec_body["total_sectors"] == 15
+        assert sec_body["total_symbols"] == 619
+
+        r_bank = client.get("/api/universes/sectors/sector_banking", headers=headers)
+        assert r_bank.status_code == 200
+        assert "HDFCBANK" in r_bank.json()["symbols"]
+
+        r_sc = client.get("/api/predictor/scorecard", headers=headers)
+        assert r_sc.status_code == 200
+        assert "live_ledger" in r_sc.json()
+
+        with patch(
+            "backend.swing_ml.get_top_conviction_setups",
+            return_value={
+                "universe": "sector_banking",
+                "total_scanned": 41,
+                "enriched_count": 41,
+                "model_version": "lgbm_v2",
+                "bullish_setups": [],
+                "bearish_setups": [],
+                "pre_move_coils": [],
+            },
+        ):
+            r_ts = client.get("/api/predictor/top-setups?universe=sector_banking&limit=8", headers=headers)
+            assert r_ts.status_code == 200
+            assert r_ts.json()["universe"] == "sector_banking"
+
+        with patch(
+            "backend.swing_predictor.predict_symbol_move",
+            return_value={"ticker": "RELIANCE", "forecast_bias": "NEUTRAL", "horizons": {}},
+        ):
+            r_sym = client.get("/api/predictor/symbol/RELIANCE", headers=headers)
+            assert r_sym.status_code == 200
+            assert r_sym.json()["ticker"] == "RELIANCE"
+
+

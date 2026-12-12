@@ -560,6 +560,9 @@ export interface UniverseOption {
   symbols?: string[];
   is_custom: boolean;
   is_combined?: boolean;
+  is_sector?: boolean;
+  sector_name?: string | null;
+  short_name?: string | null;
   nifty100_count?: number;
   csv_total_symbols?: number;
   csv_unique_added?: number;

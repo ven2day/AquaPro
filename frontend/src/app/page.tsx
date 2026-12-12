@@ -123,6 +123,16 @@ export default function DashboardPage() {
             type="button"
             variant="outline"
             size="sm"
+            className="h-8 gap-1.5 border-primary/40 text-primary hover:bg-primary/10"
+            onClick={() => router.push(`/predictor?symbol=${encodeURIComponent(targetTicker)}`)}
+          >
+            <Radar className="h-3.5 w-3.5" aria-hidden="true" />
+            Predict
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
             className="h-8 gap-1.5"
             onClick={() => router.push(`/charts?ticker=${encodeURIComponent(targetTicker)}`)}
           >

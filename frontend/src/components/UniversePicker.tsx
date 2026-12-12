@@ -65,7 +65,10 @@ export function UniversePicker({
   }, [fetchUniverses]);
 
   const customItems = items.filter((u) => u.is_custom);
+  const sectorItems = items.filter((u) => u.is_sector);
+  const coreAndCustomItems = items.filter((u) => !u.is_sector);
   const activeItem = items.find((u) => u.slug === value);
+  const activeIsSector = Boolean(activeItem?.is_sector);
 
   const runValidation = async (textToCheck: string) => {
     if (!textToCheck.trim()) {
@@ -199,13 +202,33 @@ export function UniversePicker({
             value={value}
             onChange={(e) => onChange(e.target.value)}
             disabled={disabled}
-            className="h-7 rounded border border-input bg-background px-2 text-xs text-foreground max-w-[215px]"
+            className="h-7 rounded border border-input bg-background px-2 text-xs text-foreground max-w-[235px]"
           >
-            {items.map((u) => (
-              <option key={u.slug} value={u.slug}>
-                {u.label} ({u.count})
-              </option>
-            ))}
+            <optgroup label="Core Universes">
+              {coreAndCustomItems.filter((u) => !u.is_custom).map((u) => (
+                <option key={u.slug} value={u.slug}>
+                  {u.label} ({u.count})
+                </option>
+              ))}
+            </optgroup>
+            {customItems.length > 0 && (
+              <optgroup label="My Custom CSVs">
+                {customItems.map((u) => (
+                  <option key={u.slug} value={u.slug}>
+                    {u.label} ({u.count})
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            {sectorItems.length > 0 && (
+              <optgroup label="NSE Sector CSVs (619 Stocks)">
+                {sectorItems.map((u) => (
+                  <option key={u.slug} value={u.slug}>
+                    {u.label} ({u.count})
+                  </option>
+                ))}
+              </optgroup>
+            )}
           </select>
           {showUploadButton && (
             <>
@@ -239,8 +262,8 @@ export function UniversePicker({
           )}
         </div>
       ) : (
-        <div className={`flex flex-wrap gap-1 items-center ${className}`}>
-          {items.map((u) => (
+        <div className={`flex flex-wrap gap-1.5 items-center ${className}`}>
+          {coreAndCustomItems.map((u) => (
             <Button
               key={u.slug}
               type="button"
@@ -259,6 +282,31 @@ export function UniversePicker({
               )}
             </Button>
           ))}
+          {sectorItems.length > 0 && (
+            <select
+              aria-label="Sector CSV Universe"
+              value={activeIsSector ? value : ""}
+              onChange={(e) => {
+                if (e.target.value) onChange(e.target.value);
+              }}
+              disabled={disabled}
+              className={`h-8 rounded-md border px-2.5 text-xs font-medium transition-colors max-w-[230px] ${
+                activeIsSector
+                  ? "border-primary bg-primary text-primary-foreground shadow-xs"
+                  : "border-input bg-background text-foreground hover:bg-accent/40"
+              }`}
+              title="Scan or predict by NSE Sector CSV (15 sectors · 619 cash stocks)"
+            >
+              <option value="" disabled className="bg-background text-foreground">
+                Sector CSV (15 · 619)…
+              </option>
+              {sectorItems.map((sec) => (
+                <option key={sec.slug} value={sec.slug} className="bg-background text-foreground">
+                  {sec.label} ({sec.count})
+                </option>
+              ))}
+            </select>
+          )}
           {showUploadButton && (
             <>
               {(activeItem?.is_custom || (activeItem?.is_combined && customItems.length > 0)) && (

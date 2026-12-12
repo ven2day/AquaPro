@@ -1154,6 +1154,12 @@ def get_top_conviction_setups(universe: str = "nifty100_plus_csv", limit: int = 
     from backend.universe_store import resolve_universe_tickers
 
     tickers = resolve_universe_tickers(universe, base_universes=UNIVERSES, default_key="nifty100")
+    if not os.environ.get("PYTEST_CURRENT_TEST") and len(tickers) <= 100:
+        try:
+            from backend.market_cache import prefetch_histories
+            prefetch_histories(tickers, period="1y", max_workers=8, force_refresh=False)
+        except Exception:
+            pass
     by_ticker = {t: {"ticker": t} for t in tickers}
     summary = enrich_universe_with_swing_predictions(by_ticker)
 

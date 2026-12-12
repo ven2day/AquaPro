@@ -1,6 +1,7 @@
 "use client";
 
 import { Suspense, useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import {
   getSignalPerformance,
@@ -15,9 +16,11 @@ import {
   applyRegimeWeights,
   resetRegimeWeights,
   listRecommenderBacktests,
+  getAquaProCouncilWeights,
+  getSwingScorecard,
 } from "@/lib/api";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { HelpSection } from "@/components/HelpSection";
@@ -38,6 +41,9 @@ import {
   Undo2,
   Brain,
   HelpCircle,
+  Cpu,
+  Radar,
+  ArrowRight,
 } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/utils";
@@ -189,13 +195,41 @@ type BackfillRegimesResult = {
   failed_dates: string[];
 };
 
-type SignalTab = "weights" | "shadow" | "verdict" | "confidence" | "memory";
+type CouncilWeightRow = {
+  model_id: string;
+  configured?: boolean;
+  weight: number;
+  win_rate_pct?: number | null;
+};
+
+type SwingScorecardSummary = {
+  model_trained?: boolean;
+  model_meta?: {
+    model_version?: string;
+    stock_count?: number;
+    feature_count?: number;
+    purge_gap_bars?: number;
+    oos_metrics?: {
+      d10?: { top_10_win_rate_pct?: number; bottom_10_down_rate_pct?: number; auc?: number; oos_samples?: number };
+      tb12?: { top_10_win_rate_pct?: number; top_10_expectancy_r?: number };
+    };
+  } | null;
+  live_ledger?: {
+    total_logged?: number;
+    graded_10d_count?: number;
+    hit_rate_10d_pct?: number | null;
+    tb_avg_r?: number | null;
+  };
+};
+
+type SignalTab = "weights" | "shadow" | "verdict" | "confidence" | "memory" | "council";
 
 function normalizeSignalsTab(raw: string | null): SignalTab {
   if (raw === "shadow") return "shadow";
   if (raw === "verdict") return "verdict";
   if (raw === "confidence") return "confidence";
   if (raw === "memory" || raw === "insights") return "memory";
+  if (raw === "council" || raw === "ml" || raw === "models") return "council";
   return "weights";
 }
 
@@ -226,6 +260,8 @@ function SignalsPageInner() {
   const [activeRegimeWeights, setActiveRegimeWeights] = useState<Record<string, Record<string, number>>>({});
   const [overrides, setOverrides] = useState<Record<string, number>>({});
   const [backtestRuns, setBacktestRuns] = useState<BacktestRunSummary[]>([]);
+  const [councilData, setCouncilData] = useState<{ available_models?: string[]; weights?: Record<string, CouncilWeightRow> } | null>(null);
+  const [swingScorecard, setSwingScorecard] = useState<SwingScorecardSummary | null>(null);
   const [source, setSource] = useState<CalibrationSource>("blended");
   const [selectedRunId, setSelectedRunId] = useState<string>("");
   const [loading, setLoading] = useState(true);
@@ -240,6 +276,12 @@ function SignalsPageInner() {
       .then((runs) => {
         if (Array.isArray(runs)) setBacktestRuns(runs as BacktestRunSummary[]);
       })
+      .catch(() => {});
+    getAquaProCouncilWeights()
+      .then((res) => setCouncilData(res as { available_models?: string[]; weights?: Record<string, CouncilWeightRow> }))
+      .catch(() => {});
+    getSwingScorecard()
+      .then((res) => setSwingScorecard(res as SwingScorecardSummary))
       .catch(() => {});
   }, []);
 
@@ -500,6 +542,7 @@ function SignalsPageInner() {
           <TabsTrigger value="verdict">3. Daily Verdict</TabsTrigger>
           <TabsTrigger value="confidence">4. Confidence Check</TabsTrigger>
           <TabsTrigger value="memory">5. Insights &amp; Memory</TabsTrigger>
+          <TabsTrigger value="council">6. AI Council &amp; ML Models</TabsTrigger>
         </TabsList>
 
         <TabsContent value="weights" className="space-y-5 mt-4">
@@ -1084,6 +1127,115 @@ function SignalsPageInner() {
           <LearningInsightsPanel />
           <div className="border-t border-border pt-6">
             <MemoryAdminPanel />
+          </div>
+        </TabsContent>
+
+        <TabsContent value="council" className="space-y-4 mt-4">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <Card>
+              <CardHeader className="pb-3">
+                <CardTitle className="text-base flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-2">
+                    <Cpu className="h-4 w-4 text-purple-500" />
+                    Self-Learning AI Council Weights
+                  </span>
+                  <Badge variant="outline" className="font-mono text-xs">
+                    {councilData?.available_models?.length ?? 0} Active Keys
+                  </Badge>
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-2.5 text-sm">
+                <p className="text-xs text-muted-foreground">
+                  Council members vote on single-stock 8-Layer Capital Guard evaluations and automatically adapt weights based on win rate.
+                </p>
+                {councilData?.weights ? (
+                  <div className="space-y-2">
+                    {Object.values(councilData.weights).map((w) => (
+                      <div key={w.model_id} className="flex items-center justify-between rounded-md border px-3 py-2 text-xs">
+                        <div className="flex items-center gap-2">
+                          <span className="font-semibold">{w.model_id}</span>
+                          <Badge
+                            variant="outline"
+                            className={`text-[10px] ${
+                              w.configured
+                                ? "border-emerald-500/40 text-emerald-700 dark:text-emerald-300"
+                                : "text-muted-foreground"
+                            }`}
+                          >
+                            {w.configured ? "Configured" : "Key Unset"}
+                          </Badge>
+                        </div>
+                        <span className="font-mono">
+                          weight <b>{w.weight.toFixed(2)}</b> · WR {w.win_rate_pct ?? "—"}%
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-xs text-muted-foreground">Loading AI Council weights...</p>
+                )}
+                <div className="pt-2">
+                  <Link
+                    href="/technicals"
+                    className={buttonVariants({ variant: "outline", size: "sm", className: "gap-1.5 text-xs" })}
+                  >
+                    Test Council in Technicals &amp; Guard <ArrowRight className="h-3 w-3" />
+                  </Link>
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader className="pb-3">
+                <CardTitle className="text-base flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-2">
+                    <Radar className="h-4 w-4 text-primary" />
+                    Hybrid LightGBM v2 Swing Model Summary
+                  </span>
+                  <Badge variant="secondary" className="font-mono text-xs">
+                    {swingScorecard?.model_meta?.model_version || (swingScorecard?.model_trained ? "lgbm_v2" : "Untrained")}
+                  </Badge>
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-3 text-xs">
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="rounded-lg border p-3 bg-muted/30">
+                    <div className="text-muted-foreground">Purged OOS 10D Top-10%</div>
+                    <div className="text-lg font-bold font-mono text-emerald-600 dark:text-emerald-400">
+                      {swingScorecard?.model_meta?.oos_metrics?.d10?.top_10_win_rate_pct ?? "—"}%
+                    </div>
+                    <div className="text-[11px] font-mono text-muted-foreground">
+                      AUC {swingScorecard?.model_meta?.oos_metrics?.d10?.auc ?? "—"}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border p-3 bg-muted/30">
+                    <div className="text-muted-foreground">Live Ledger Auto-Grader</div>
+                    <div className="text-lg font-bold font-mono">
+                      {swingScorecard?.live_ledger?.hit_rate_10d_pct != null
+                        ? `${swingScorecard.live_ledger.hit_rate_10d_pct}%`
+                        : `${swingScorecard?.live_ledger?.total_logged ?? 0} Logged`}
+                    </div>
+                    <div className="text-[11px] font-mono text-muted-foreground">
+                      {swingScorecard?.live_ledger?.graded_10d_count ?? 0} graded 10D
+                    </div>
+                  </div>
+                </div>
+                {swingScorecard?.model_meta && (
+                  <p className="text-muted-foreground font-mono">
+                    Trained on {swingScorecard.model_meta.stock_count} NSE stocks · {swingScorecard.model_meta.feature_count} features ·{" "}
+                    {swingScorecard.model_meta.purge_gap_bars}-bar purge gap.
+                  </p>
+                )}
+                <div className="pt-1">
+                  <Link
+                    href="/predictor?tab=scorecard"
+                    className={buttonVariants({ size: "sm", className: "gap-1.5 text-xs" })}
+                  >
+                    Open Full Model Scorecard &amp; Retrain <ArrowRight className="h-3 w-3" />
+                  </Link>
+                </div>
+              </CardContent>
+            </Card>
           </div>
         </TabsContent>
       </Tabs>

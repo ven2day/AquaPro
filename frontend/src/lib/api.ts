@@ -621,13 +621,18 @@ export const startScan = (data: {
 }) => fetchAPI(`/api/scanner/run`, { method: "POST", body: JSON.stringify(data) });
 
 export const getScanResult = (scanId: string) => fetchAPI(`/api/scanner/${scanId}`);
-export const getScannerUniverses = () => fetchAPI(`/api/scanner/universes/list`);
+
+// Universes & Sector CSV Catalog (/api/universes)
+export const getScannerUniverses = () => fetchAPI(`/api/universes/`);
+export const getSectorUniverses = () => fetchAPI(`/api/universes/sectors`);
+export const getSectorUniverseDetail = (slug: string) =>
+  fetchAPI(`/api/universes/sectors/${encodeURIComponent(slug)}`);
 export const validateCustomUniverseCsv = (csv_text: string) =>
-  fetchAPI(`/api/scanner/universes/validate`, { method: "POST", body: JSON.stringify({ csv_text }) });
+  fetchAPI(`/api/universes/validate`, { method: "POST", body: JSON.stringify({ csv_text }) });
 export const upsertCustomUniverse = (data: { name: string; csv_text?: string; symbols?: string[]; slug?: string }) =>
-  fetchAPI(`/api/scanner/universes/custom`, { method: "POST", body: JSON.stringify(data) });
+  fetchAPI(`/api/universes/custom`, { method: "POST", body: JSON.stringify(data) });
 export const deleteCustomUniverse = (slug: string) =>
-  fetchAPI(`/api/scanner/universes/custom/${encodeURIComponent(slug)}`, { method: "DELETE" });
+  fetchAPI(`/api/universes/custom/${encodeURIComponent(slug)}`, { method: "DELETE" });
 
 export function connectScannerWS<T = unknown>(scanId: string, onEvent: (event: T) => void): WebSocket {
   const wsBase = getWebSocketBase();
@@ -659,18 +664,15 @@ export function connectAnalysisWS<T = unknown>(taskId: string, onEvent: (event: 
   return ws;
 }
 
-// AquaPro Unified Endpoints (20+ Technicals, 8-Layer Guard, AI Council, Savings)
-export const getAquaProTechnicals = (symbol: string, period = "6mo") =>
-  fetchAPI(`/api/aquapro/technicals/${encodeURIComponent(symbol)}?period=${encodeURIComponent(period)}`);
-
+// Cash Equity Advance Move Predictor (/api/predictor)
 export const getSwingPrediction = (symbol: string, forceRefresh = false) =>
-  fetchAPI(`/api/aquapro/predict/${encodeURIComponent(symbol)}${forceRefresh ? "?force_refresh=true" : ""}`);
+  fetchAPI(`/api/predictor/symbol/${encodeURIComponent(symbol)}${forceRefresh ? "?force_refresh=true" : ""}`);
 
 export const getSwingScorecard = () =>
-  fetchAPI(`/api/aquapro/predict/scorecard`);
+  fetchAPI(`/api/predictor/scorecard`);
 
 export const trainSwingModel = () =>
-  fetchAPI(`/api/aquapro/predict/train`, {
+  fetchAPI(`/api/predictor/train`, {
     method: "POST",
     body: JSON.stringify({}),
     timeoutMs: 120000,
@@ -678,9 +680,13 @@ export const trainSwingModel = () =>
 
 export const getSwingTopSetups = (universe = "nifty100_plus_csv", limit = 10) =>
   fetchAPI(
-    `/api/aquapro/predict/top-setups?universe=${encodeURIComponent(universe)}&limit=${limit}`,
-    { timeoutMs: 30000 },
+    `/api/predictor/top-setups?universe=${encodeURIComponent(universe)}&limit=${limit}`,
+    { timeoutMs: 45000 },
   );
+
+// AquaPro Protection, Technicals, AI Council & Savings (/api/aquapro)
+export const getAquaProTechnicals = (symbol: string, period = "6mo") =>
+  fetchAPI(`/api/aquapro/technicals/${encodeURIComponent(symbol)}?period=${encodeURIComponent(period)}`);
 
 export const evaluateAquaProProtection = (data: {
   symbol: string;

@@ -19,10 +19,11 @@ from collections import defaultdict
 from typing import Optional
 from backend.cyclical import SECTOR_MAP
 from backend.db import list_paper_trades, get_analysis_history, list_positions
+from backend.sector_catalog import build_ticker_to_sector_map
 
 
-# Build reverse map: ticker -> sector for quick lookup
-TICKER_TO_SECTOR: dict[str, str] = {}
+# Build reverse map: ticker -> sector for quick lookup (619-stock catalog + core SECTOR_MAP)
+TICKER_TO_SECTOR: dict[str, str] = build_ticker_to_sector_map()
 for sector_name, tickers in SECTOR_MAP.items():
     for ticker in tickers:
         TICKER_TO_SECTOR[ticker.upper()] = sector_name

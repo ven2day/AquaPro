@@ -9,6 +9,12 @@ import re
 from typing import Any
 
 from backend.db import ensure_db, get_db
+from backend.sector_catalog import (
+    ALL_CSV_SECTORS_SLUG,
+    NSE_CSV_SECTORS,
+    TICKER_ALIASES,
+    get_sector_universes_map,
+)
 
 COMBINED_NIFTY100_CSV_SLUG = "nifty100_plus_csv"
 
@@ -16,8 +22,17 @@ BUILTIN_LABELS: dict[str, str] = {
     COMBINED_NIFTY100_CSV_SLUG: "NIFTY 100 + My CSV",
     "nifty100": "NIFTY 100",
     "nifty50": "NIFTY 50",
+    ALL_CSV_SECTORS_SLUG: "All 15 CSV Sectors",
+    **{slug: f"Sector: {meta['short_name']}" for slug, meta in NSE_CSV_SECTORS.items()},
 }
-_RESERVED_BUILTIN_SLUGS = {"nifty50", "nifty100", "bse250", COMBINED_NIFTY100_CSV_SLUG}
+_RESERVED_BUILTIN_SLUGS = {
+    "nifty50",
+    "nifty100",
+    "bse250",
+    COMBINED_NIFTY100_CSV_SLUG,
+    ALL_CSV_SECTORS_SLUG,
+    *NSE_CSV_SECTORS.keys(),
+}
 
 _SYMBOL_RE = re.compile(r"^[A-Z0-9&_-]{1,20}$")
 _SKIP_HEADER_WORDS = {
@@ -60,12 +75,13 @@ def _clean_symbol_token(raw: str) -> str | None:
     s = s.strip()
     if not s or s in _SKIP_HEADER_WORDS:
         return None
+    s = TICKER_ALIASES.get(s, s)
     if not _SYMBOL_RE.match(s):
         return None
     return s
 
 
-def parse_csv_symbols(csv_text: str, max_symbols: int = 500) -> list[str]:
+def parse_csv_symbols(csv_text: str, max_symbols: int = 1500) -> list[str]:
     """Parse NSE/BSE ticker symbols from CSV content or plain newline/comma lists.
 
     Supports Screener.in, NSE India, TradingView, Kite/Dhan exports, or simple
@@ -310,20 +326,28 @@ def get_all_universes(base_universes: dict[str, list[str]] | None = None) -> dic
     prov = get_symbol_provenance(base_universes=raw_base)
     combined_symbols = list(dict.fromkeys([*prov["nifty100_list"], *prov["custom_symbols_ordered"]]))
 
-    # Order cleanly: NIFTY 100 + My CSV first, then NIFTY 100, NIFTY 50, custom CSVs, and legacy keys
+    # Order cleanly: NIFTY 100 + My CSV first, then NIFTY 100, NIFTY 50, custom CSVs, sector CSVs, and legacy keys
     merged: dict[str, list[str]] = {
         COMBINED_NIFTY100_CSV_SLUG: combined_symbols,
     }
     for builtin_key in ("nifty100", "nifty50"):
         if builtin_key in raw_base:
             merged[builtin_key] = list(raw_base[builtin_key])
-    for k, v in raw_base.items():
-        if k not in merged:
-            merged[k] = list(v)
 
     for item in prov["custom_items"]:
         if item["symbols"]:
             merged[item["slug"]] = list(item["symbols"])
+
+    sector_map = get_sector_universes_map()
+    if ALL_CSV_SECTORS_SLUG in sector_map:
+        merged[ALL_CSV_SECTORS_SLUG] = list(sector_map[ALL_CSV_SECTORS_SLUG])
+    for sec_slug, sec_syms in sector_map.items():
+        if sec_slug != ALL_CSV_SECTORS_SLUG:
+            merged[sec_slug] = list(sec_syms)
+
+    for k, v in raw_base.items():
+        if k not in merged:
+            merged[k] = list(v)
     return merged
 
 
@@ -346,10 +370,16 @@ def list_universe_metadata(base_universes: dict[str, list[str]] | None = None) -
 
     legacy_dict: dict[str, Any] = {}
     items: list[dict[str, Any]] = []
+    builtin_items: list[dict[str, Any]] = []
+    custom_items_meta: list[dict[str, Any]] = []
+    sector_items_meta: list[dict[str, Any]] = []
+
     for slug, stocks in merged.items():
         if slug == "bse250":
             continue
         c = custom_map.get(slug)
+        sec_meta = NSE_CSV_SECTORS.get(slug)
+        is_sector = bool(sec_meta or slug == ALL_CSV_SECTORS_SLUG)
         label = c["label"] if c else BUILTIN_LABELS.get(slug, slug.upper())
         entry: dict[str, Any] = {
             "slug": slug,
@@ -358,6 +388,9 @@ def list_universe_metadata(base_universes: dict[str, list[str]] | None = None) -
             "sample": stocks[:5],
             "is_custom": bool(c),
             "is_combined": slug == COMBINED_NIFTY100_CSV_SLUG,
+            "is_sector": is_sector,
+            "sector_name": sec_meta["name"] if sec_meta else ("All 15 CSV Sectors" if slug == ALL_CSV_SECTORS_SLUG else None),
+            "short_name": sec_meta["short_name"] if sec_meta else ("All 619 CSV" if slug == ALL_CSV_SECTORS_SLUG else None),
             "updated_at": c.get("updated_at") if c else None,
         }
         if slug == COMBINED_NIFTY100_CSV_SLUG:
@@ -369,5 +402,17 @@ def list_universe_metadata(base_universes: dict[str, list[str]] | None = None) -
             entry["symbols"] = list(stocks)
         legacy_dict[slug] = entry
         items.append(entry)
+        if c:
+            custom_items_meta.append(entry)
+        elif is_sector:
+            sector_items_meta.append(entry)
+        else:
+            builtin_items.append(entry)
 
-    return {**legacy_dict, "items": items}
+    return {
+        **legacy_dict,
+        "items": items,
+        "builtin_items": builtin_items,
+        "custom_items": custom_items_meta,
+        "sector_items": sector_items_meta,
+    }

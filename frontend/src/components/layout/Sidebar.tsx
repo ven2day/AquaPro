@@ -53,46 +53,77 @@ type NavMenuGroup = {
 
 const PRIMARY_NAV_LINKS: NavItem[] = [
   { href: "/", label: "Today", icon: Home, hint: "Daily verdict & desk overview" },
-  { href: "/recommendations", label: "Live Signals", icon: Radio, hint: "NIFTY 100 + My CSV live screener" },
-  { href: "/strategies", label: "Strategies", icon: Target, hint: "6 unified strategy families & win rates" },
-  { href: "/simulation", label: "Simulation", icon: FlaskConical, hint: "Paper trades, auto-paper & 1Y backtest" },
+  { href: "/predictor", label: "Predict", icon: Radar, hint: "5D/10D/20D Hybrid LGBM v2 Move Predictor & Scorecard" },
 ];
 
-const RESEARCH_TOOLS_SECTIONS: NavSection[] = [
+const SIGNALS_SCAN_SECTION: NavSection[] = [
   {
-    heading: "Analyze & Portfolio",
+    heading: "Screener & Sector Watchlists",
     items: [
-      { href: "/orderblocks", label: "Order Blocks", icon: Layers, hint: "Volume-at-Price ladders, OB zones & Flow Confluence" },
-      { href: "/analysis", label: "Deep AI Analysis", icon: Search, hint: "10-agent AI debate & P&L journal" },
-      { href: "/technicals", label: "Move Predictor & Technicals", icon: ShieldCheck, hint: "5D/10D/20D swing predictor, 20+ indicators & guard" },
-      { href: "/equity-portfolio-analysis", label: "Equity Portfolio", icon: PieChart, hint: "Holdings & sector review" },
-      { href: "/charts", label: "Interactive Charts", icon: CandlestickChart, hint: "2H / 4H / 1D candlestick charts" },
+      { href: "/recommendations", label: "Live Signals", icon: Radio, hint: "NIFTY 100 + Sector/CSV unified live signals" },
+      { href: "/strategies", label: "Strategy Families", icon: Target, hint: "6 canonical strategy families & 60D win rates" },
+      { href: "/scanner", label: "Threshold Scanner", icon: Search, hint: "Custom Gap / Volume / Breakout rules" },
+      { href: "/universes", label: "Sector & CSV Lists", icon: Layers, hint: "15 NSE Sector CSVs (619 stocks) & custom watchlists" },
+    ],
+  },
+];
+
+const CHARTS_TECH_SECTION: NavSection[] = [
+  {
+    heading: "Deep Symbol Inspection",
+    items: [
+      { href: "/charts", label: "Interactive Charts", icon: CandlestickChart, hint: "2H / 4H / 1D TradingView charts & 40+ indicators" },
+      { href: "/technicals", label: "Technicals & Guard", icon: ShieldCheck, hint: "20+ indicator matrix & single-stock 8-layer guard" },
+      { href: "/orderblocks", label: "Order Blocks & Flow", icon: Layers, hint: "Volume-at-Price ladders, OB zones & Flow Confluence" },
+      { href: "/analysis", label: "Deep AI Analysis", icon: Brain, hint: "10-agent AI bull/bear debate & trade journal" },
+    ],
+  },
+];
+
+const PORTFOLIO_LAB_SECTION: NavSection[] = [
+  {
+    heading: "Capital & Simulation",
+    items: [
+      { href: "/equity-portfolio-analysis", label: "Portfolio, Guard & Vault", icon: PieChart, hint: "Broker holdings, 8-layer guard, sectors & 50/50 vault" },
+      { href: "/simulation", label: "Simulation & Backtest", icon: FlaskConical, hint: "Paper trades, auto-paper forward test & 1Y backtests" },
     ],
   },
   {
-    heading: "Data, Feeds & Calibration",
+    heading: "Calibration, Feeds & News",
     items: [
-      { href: "/dhan", label: "DhanHQ v2 Hub", icon: Zap, hint: "Broker sync & CAS live feed" },
-      { href: "/scanner", label: "Threshold Scanner", icon: Radar, hint: "Custom Gap / Volume / Breakout rules" },
-      { href: "/signals", label: "Signal Calibration", icon: Brain, hint: "Advanced weights, shadow trades & memory" },
-      { href: "/news", label: "Market News", icon: Newspaper, hint: "Indian market RSS & sentiment" },
+      { href: "/signals", label: "Calibration & Models", icon: Brain, hint: "Signal weights, AI Council weights, verdict & memory" },
+      { href: "/dhan", label: "DhanHQ v2 Hub", icon: Zap, hint: "Broker auth, CAS closing auction & NSE movers" },
+      { href: "/news", label: "Market News", icon: Newspaper, hint: "Indian market RSS & Dhan sentiment" },
     ],
   },
 ];
 
 const TOP_GROUPS: NavMenuGroup[] = [
   {
-    id: "tools",
-    label: "Research & Tools",
+    id: "signals-scan",
+    label: "Signals & Scan",
+    icon: Radio,
+    sections: SIGNALS_SCAN_SECTION,
+  },
+  {
+    id: "charts-tech",
+    label: "Charts & Tech",
+    icon: CandlestickChart,
+    sections: CHARTS_TECH_SECTION,
+  },
+  {
+    id: "portfolio-lab",
+    label: "Portfolio & Lab",
     icon: Compass,
-    sections: RESEARCH_TOOLS_SECTIONS,
+    sections: PORTFOLIO_LAB_SECTION,
   },
 ];
 
 const ALL_MOBILE_GROUPS: { title?: string; items: NavItem[] }[] = [
   { title: "CORE WORKFLOW", items: PRIMARY_NAV_LINKS },
-  { title: "ANALYZE & PORTFOLIO", items: RESEARCH_TOOLS_SECTIONS[0].items },
-  { title: "DATA & ADVANCED", items: RESEARCH_TOOLS_SECTIONS[1].items },
+  { title: "SIGNALS & SCAN", items: SIGNALS_SCAN_SECTION[0].items },
+  { title: "CHARTS & TECHNICALS", items: CHARTS_TECH_SECTION[0].items },
+  { title: "PORTFOLIO & LAB", items: [...PORTFOLIO_LAB_SECTION[0].items, ...PORTFOLIO_LAB_SECTION[1].items] },
   { items: [{ href: "/settings", label: "Settings", icon: Settings }] },
 ];
 
