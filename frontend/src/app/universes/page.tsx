@@ -14,6 +14,7 @@ import {
   CopyPlus,
   Download,
   FileSpreadsheet,
+  Flame,
   Layers,
   Radar,
   Radio,
@@ -132,6 +133,13 @@ export default function UniversesDirectoryPage() {
 
         {payload?.all_slug && (
           <div className="flex flex-wrap gap-2">
+            <Link
+              href="/universes/swingers"
+              className={buttonVariants({ variant: "outline", size: "sm", className: "gap-1.5 border-amber-500/40 text-amber-500 hover:bg-amber-500/10" })}
+            >
+              <Flame className="h-3.5 w-3.5" />
+              High-Swing Screener
+            </Link>
             <Button size="sm" onClick={() => jumpWithUniverse(payload.all_slug, "/recommendations")} className="gap-1.5">
               <Radio className="h-3.5 w-3.5" />
               Live Signals (All {payload.total_symbols})

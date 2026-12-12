@@ -1021,3 +1021,68 @@ def test_large_universe_cache_and_400_dhan_quote_batching():
     assert len(updated) == 150
     assert batch_sizes == [150]
 
+
+def test_swing_movers_endpoint(isolated_home, monkeypatch):
+    import numpy as np
+    import pandas as pd
+    from backend.market_cache import _persist_batch_to_db
+    from tests._support import csrf_headers, fresh_test_client, login
+
+    monkeypatch.delenv("TRADINGAGENTS_AUTH_PASSWORD", raising=False)
+    monkeypatch.delenv("TRADINGAGENTS_LOCAL_AUTH_SECRET", raising=False)
+    monkeypatch.setenv("TRADINGAGENTS_ENV", "local")
+    monkeypatch.setenv("TRADINGAGENTS_AUTH_MODE", "local")
+    monkeypatch.setenv("TRADINGAGENTS_AUTH_SECRET", "test-auth-secret-not-for-production")
+    monkeypatch.setenv("TRADINGAGENTS_AUTH_USERNAME", "test-user")
+
+    idx = pd.date_range("2026-01-01", periods=100, freq="B")
+    wild_close = 100.0 + np.cumsum(np.where(np.arange(100) % 2 == 0, 4.5, -4.0))
+    wild_df = pd.DataFrame(
+        {
+            "Open": wild_close * 0.99,
+            "High": wild_close * 1.04,
+            "Low": wild_close * 0.96,
+            "Close": wild_close,
+            "Volume": np.full(100, 1_500_000.0),
+        },
+        index=idx,
+    )
+    calm_close = 400.0 + np.linspace(0, 5, 100)
+    calm_df = pd.DataFrame(
+        {
+            "Open": calm_close * 0.999,
+            "High": calm_close * 1.004,
+            "Low": calm_close * 0.996,
+            "Close": calm_close,
+            "Volume": np.full(100, 2_000_000.0),
+        },
+        index=idx,
+    )
+    _persist_batch_to_db(
+        [
+            (("STLTECH.NS", "1y", "1d"), wild_df, {"source": "test", "bars": 100}),
+            (("ITC.NS", "1y", "1d"), calm_df, {"source": "test", "bars": 100}),
+        ]
+    )
+
+    with fresh_test_client() as client:
+        login(client)
+        headers = csrf_headers(client)
+
+        with patch(
+            "backend.universe_store.resolve_universe_tickers",
+            return_value=["STLTECH", "ITC"],
+        ), patch(
+            "backend.universe_store.canonicalize_universe_slug",
+            return_value="all_csv_sectors",
+        ):
+            res = client.get("/api/universes/swing-movers?universe=all_csv_sectors&limit=10", headers=headers)
+            assert res.status_code == 200
+            payload = res.json()
+            assert payload["total_universe_analyzed"] == 2
+            assert payload["items"][0]["symbol"] == "STLTECH"
+            assert payload["items"][0]["med_range_pct"] > payload["items"][1]["med_range_pct"]
+            assert payload["items"][0]["pct_days_2pct"] > 50.0
+            assert "STLTECH" in payload["csv_presets"]["top_50_csv"]
+
+

@@ -624,6 +624,30 @@ export const getScanResult = (scanId: string) => fetchAPI(`/api/scanner/${scanId
 
 // Universes & Sector CSV Catalog (/api/universes)
 export const getScannerUniverses = () => fetchAPI(`/api/universes/`);
+export const getSwingMovers = (params?: {
+  universe?: string;
+  preset?: "all" | "liquid" | "whipsaw";
+  sort_by?: string;
+  min_turnover_cr?: number;
+  min_days_2pct?: number;
+  min_atr_pct?: number;
+  min_flip_rate?: number;
+  limit?: number;
+  force_refresh?: boolean;
+}) => {
+  const qs = new URLSearchParams();
+  if (params?.universe) qs.set("universe", params.universe);
+  if (params?.preset) qs.set("preset", params.preset);
+  if (params?.sort_by) qs.set("sort_by", params.sort_by);
+  if (params?.min_turnover_cr !== undefined) qs.set("min_turnover_cr", String(params.min_turnover_cr));
+  if (params?.min_days_2pct !== undefined) qs.set("min_days_2pct", String(params.min_days_2pct));
+  if (params?.min_atr_pct !== undefined) qs.set("min_atr_pct", String(params.min_atr_pct));
+  if (params?.min_flip_rate !== undefined) qs.set("min_flip_rate", String(params.min_flip_rate));
+  if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+  if (params?.force_refresh) qs.set("force_refresh", "true");
+  const suffix = qs.toString();
+  return fetchAPI(`/api/universes/swing-movers${suffix ? `?${suffix}` : ""}`);
+};
 export const getSectorUniverses = () => fetchAPI(`/api/universes/sectors`);
 export const getSectorUniverseDetail = (slug: string) =>
   fetchAPI(`/api/universes/sectors/${encodeURIComponent(slug)}`);

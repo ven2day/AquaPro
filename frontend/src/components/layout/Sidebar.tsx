@@ -29,6 +29,7 @@ import {
   ChevronDown,
   Compass,
   Layers,
+  Flame,
   type LucideIcon,
 } from "lucide-react";
 
@@ -64,6 +65,7 @@ const SIGNALS_SCAN_SECTION: NavSection[] = [
       { href: "/strategies", label: "Strategy Families", icon: Target, hint: "6 canonical strategy families & 60D win rates" },
       { href: "/scanner", label: "Threshold Scanner", icon: Search, hint: "Custom Gap / Volume / Breakout rules" },
       { href: "/universes", label: "Sector & CSV Lists", icon: Layers, hint: "15 NSE Sector CSVs (619 stocks) & custom watchlists" },
+      { href: "/universes/swingers", label: "High-Swing Screener", icon: Flame, hint: "Most frequent big swingers & choppy stocks across 619 symbols" },
     ],
   },
 ];

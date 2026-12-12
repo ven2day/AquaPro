@@ -246,6 +246,7 @@ def save_custom_universe(
             fast_invalidate(f"recommend:{u_slug}")
             fast_invalidate(f"swing:top_setups:{u_slug}:")
             fast_invalidate(f"cyclical:opp:v2:{u_slug}:")
+            fast_invalidate(f"swing_movers:v1:{u_slug}")
         fast_invalidate("daily_verdict")
     except Exception:
         pass
@@ -290,6 +291,7 @@ def delete_custom_universe(slug: str) -> dict[str, Any]:
             fast_invalidate(f"recommend:{u_slug}")
             fast_invalidate(f"swing:top_setups:{u_slug}:")
             fast_invalidate(f"cyclical:opp:v2:{u_slug}:")
+            fast_invalidate(f"swing_movers:v1:{u_slug}")
         fast_invalidate("daily_verdict")
     except Exception:
         pass

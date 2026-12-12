@@ -8,6 +8,7 @@ from pydantic import BaseModel
 
 from backend.scanner import UNIVERSES
 from backend.sector_catalog import ALL_CSV_SECTORS_SLUG, NSE_CSV_SECTORS, get_sector_catalog_list, get_sector_universes_map
+from backend.swing_movers import analyze_swing_frequency
 from backend.universe_store import (
     delete_custom_universe,
     list_universe_metadata,
@@ -33,6 +34,32 @@ class ValidateCsvRequest(BaseModel):
 def list_universes():
     """List built-in, 15 NSE sector CSVs, and custom CSV universes."""
     return list_universe_metadata(base_universes=UNIVERSES)
+
+
+@router.get("/swing-movers")
+def list_swing_movers(
+    universe: str = ALL_CSV_SECTORS_SLUG,
+    preset: str = "all",
+    sort_by: str = "swing_score",
+    min_turnover_cr: float = 0.0,
+    min_days_2pct: float = 0.0,
+    min_atr_pct: float = 0.0,
+    min_flip_rate: float = 0.0,
+    limit: int = 150,
+    force_refresh: bool = False,
+):
+    """Rank symbols in a universe (default all 619 NSE CSV symbols) by daily/5D swing frequency & whipsaws."""
+    return analyze_swing_frequency(
+        universe=universe,
+        sort_by=sort_by,
+        min_turnover_cr=min_turnover_cr,
+        min_days_2pct=min_days_2pct,
+        min_atr_pct=min_atr_pct,
+        min_flip_rate=min_flip_rate,
+        preset=preset,
+        limit=limit,
+        force_refresh=force_refresh,
+    )
 
 
 @router.get("/sectors")

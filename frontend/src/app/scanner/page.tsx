@@ -11,7 +11,7 @@ import { Badge } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Loader2, Radar, TrendingUp, TrendingDown, Volume2, ArrowUpRight, FlaskConical, Radio } from "lucide-react";
+import { Loader2, Radar, TrendingUp, TrendingDown, Volume2, ArrowUpRight, FlaskConical, Radio, Flame } from "lucide-react";
 import { HelpSection } from "@/components/HelpSection";
 import { scannerHelp } from "@/lib/help-content";
 import { NextStep } from "@/components/NextStep";
@@ -133,13 +133,22 @@ export default function ScannerPage() {
             Fine-tune raw Gap %, Volume multiplier, or Breakout lookback days across NIFTY 100 + your CSV list
           </p>
         </div>
-        <Link
-          href="/recommendations"
-          className={buttonVariants({ variant: "outline", size: "sm", className: "gap-1.5 text-xs" })}
-        >
-          <Radio className="h-3.5 w-3.5 text-emerald-500" />
-          Unified Live Signals
-        </Link>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href="/universes/swingers"
+            className={buttonVariants({ variant: "outline", size: "sm", className: "gap-1.5 text-xs border-amber-500/40 text-amber-500 hover:bg-amber-500/10" })}
+          >
+            <Flame className="h-3.5 w-3.5" />
+            High-Swing Screener
+          </Link>
+          <Link
+            href="/recommendations"
+            className={buttonVariants({ variant: "outline", size: "sm", className: "gap-1.5 text-xs" })}
+          >
+            <Radio className="h-3.5 w-3.5 text-emerald-500" />
+            Unified Live Signals
+          </Link>
+        </div>
       </div>
 
       {/* Config */}
