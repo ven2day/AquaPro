@@ -224,14 +224,23 @@ def get_earnings_in_range(start_date: date, end_date: date,
     _ensure_table()
     with get_db() as conn:
         if tickers:
-            placeholders = ",".join("?" * len(tickers))
-            rows = conn.execute(
-                f"""SELECT * FROM earnings_calendar
-                    WHERE event_date >= ? AND event_date <= ?
-                    AND ticker IN ({placeholders})
-                    ORDER BY event_date""",
-                (start_date.strftime("%Y-%m-%d"), end_date.strftime("%Y-%m-%d"), *[t.upper() for t in tickers]),
-            ).fetchall()
+            start_s = start_date.strftime("%Y-%m-%d")
+            end_s = end_date.strftime("%Y-%m-%d")
+            clean_tkrs = [t.upper() for t in tickers if t]
+            out: list[dict] = []
+            for i in range(0, len(clean_tkrs), 400):
+                chunk = clean_tkrs[i : i + 400]
+                placeholders = ",".join("?" * len(chunk))
+                rows = conn.execute(
+                    f"""SELECT * FROM earnings_calendar
+                        WHERE event_date >= ? AND event_date <= ?
+                        AND ticker IN ({placeholders})
+                        ORDER BY event_date""",
+                    (start_s, end_s, *chunk),
+                ).fetchall()
+                out.extend(dict(r) for r in rows)
+            out.sort(key=lambda r: r.get("event_date") or "")
+            return out
         else:
             rows = conn.execute(
                 """SELECT * FROM earnings_calendar

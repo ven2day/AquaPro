@@ -9,15 +9,16 @@ from __future__ import annotations
 
 from collections import OrderedDict
 import hashlib
-import json
 import os
 import threading
 import time
 from typing import Any, Optional
 
+import orjson
+
 _L1_LOCK = threading.Lock()
 _L1_STORE: OrderedDict[tuple[str, str], tuple[float, Any]] = OrderedDict()
-_MAX_L1 = 256
+_MAX_L1 = 512
 
 
 def _l1_set_locked(cache_key: tuple[str, str], exp: float, val: Any, now_wall: float) -> None:
@@ -33,12 +34,14 @@ def _l1_set_locked(cache_key: tuple[str, str], exp: float, val: Any, now_wall: f
             _L1_STORE.popitem(last=False)
     _L1_STORE[cache_key] = (exp, val)
 
-_REDIS_CHECKED = False
+
+_REDIS_CHECKED_AT = 0.0
 _REDIS_CLIENT: Any = None
 _REDIS_LOCK = threading.Lock()
+_REDIS_RETRY_SECONDS = 30.0
 
 
-def _db_scope() -> str:
+def fast_db_scope() -> str:
     try:
         from backend.db import get_db_path
 
@@ -48,17 +51,26 @@ def _db_scope() -> str:
     return hashlib.sha1(p.encode("utf-8")).hexdigest()[:10]
 
 
-def _get_redis() -> Any:
-    """Return a connected Redis client if configured/reachable, else None (never blocks)."""
-    global _REDIS_CHECKED, _REDIS_CLIENT
+def _db_scope() -> str:
+    return fast_db_scope()
+
+
+def get_redis_client() -> Any:
+    """Return a connected Redis/Valkey client if reachable, else None (never blocks)."""
+    global _REDIS_CHECKED_AT, _REDIS_CLIENT
     if os.environ.get("PYTEST_CURRENT_TEST"):
         return None
-    if _REDIS_CHECKED:
+    now = time.monotonic()
+    if _REDIS_CLIENT is not None:
         return _REDIS_CLIENT
+    if _REDIS_CHECKED_AT > 0 and (now - _REDIS_CHECKED_AT) < _REDIS_RETRY_SECONDS:
+        return None
     with _REDIS_LOCK:
-        if _REDIS_CHECKED:
+        if _REDIS_CLIENT is not None:
             return _REDIS_CLIENT
-        _REDIS_CHECKED = True
+        if _REDIS_CHECKED_AT > 0 and (now - _REDIS_CHECKED_AT) < _REDIS_RETRY_SECONDS:
+            return None
+        _REDIS_CHECKED_AT = now
         url = (os.getenv("AQUAPRO_REDIS_URL") or os.getenv("REDIS_URL") or "").strip()
         try:
             import redis  # type: ignore
@@ -66,18 +78,18 @@ def _get_redis() -> Any:
             client = (
                 redis.Redis.from_url(
                     url,
-                    socket_connect_timeout=0.05,
-                    socket_timeout=0.1,
-                    decode_responses=True,
+                    socket_connect_timeout=0.1,
+                    socket_timeout=0.5,
+                    decode_responses=False,
                 )
                 if url
                 else redis.Redis(
                     host="127.0.0.1",
                     port=6379,
                     db=0,
-                    socket_connect_timeout=0.05,
-                    socket_timeout=0.1,
-                    decode_responses=True,
+                    socket_connect_timeout=0.1,
+                    socket_timeout=0.5,
+                    decode_responses=False,
                 )
             )
             client.ping()
@@ -87,8 +99,12 @@ def _get_redis() -> Any:
         return _REDIS_CLIENT
 
 
+def _get_redis() -> Any:
+    return get_redis_client()
+
+
 def fast_get(key: str) -> Optional[Any]:
-    """Read cached value from L1 RAM (<0.1ms) -> Redis L2 -> SQLite L3 (<3ms)."""
+    """Read cached value from L1 RAM (<0.1ms) -> Redis/Valkey L2 -> SQLite L3 (<3ms)."""
     scope = _db_scope()
     now_wall = time.time()
 
@@ -105,7 +121,7 @@ def fast_get(key: str) -> Optional[Any]:
         try:
             raw = r.get(f"aquapro:{scope}:{key}")
             if raw:
-                val = json.loads(raw)
+                val = orjson.loads(raw)
                 with _L1_LOCK:
                     _l1_set_locked((scope, key), now_wall + 60.0, val, now_wall)
                 return val
@@ -122,7 +138,7 @@ def fast_get(key: str) -> Optional[Any]:
                 (key,),
             ).fetchone()
         if row and float(row["expires_at"]) > now_wall:
-            val = json.loads(row["value_json"])
+            val = orjson.loads(row["value_json"])
             with _L1_LOCK:
                 _l1_set_locked((scope, key), float(row["expires_at"]), val, now_wall)
             return val
@@ -132,14 +148,15 @@ def fast_get(key: str) -> Optional[Any]:
 
 
 def fast_set(key: str, value: Any, ttl_seconds: int = 300) -> None:
-    """Write JSON-safe computed payload to L1 RAM, optional Redis, and SQLite L3."""
+    """Write JSON-safe computed payload to L1 RAM, optional Redis/Valkey, and SQLite L3."""
     ttl = max(5, int(ttl_seconds))
     now_wall = time.time()
     exp = now_wall + ttl
     scope = _db_scope()
 
-    payload_json = json.dumps(value, allow_nan=False, default=str)
-    clean_val = json.loads(payload_json)
+    payload_bytes = orjson.dumps(value, option=orjson.OPT_SERIALIZE_NUMPY, default=str)
+    clean_val = orjson.loads(payload_bytes)
+    payload_str = payload_bytes.decode("utf-8")
 
     with _L1_LOCK:
         _l1_set_locked((scope, key), exp, clean_val, now_wall)
@@ -147,7 +164,7 @@ def fast_set(key: str, value: Any, ttl_seconds: int = 300) -> None:
     r = _get_redis()
     if r is not None:
         try:
-            r.setex(f"aquapro:{scope}:{key}", ttl, payload_json)
+            r.setex(f"aquapro:{scope}:{key}", ttl, payload_bytes)
         except Exception:
             pass
 
@@ -163,14 +180,14 @@ def fast_set(key: str, value: Any, ttl_seconds: int = 300) -> None:
                        value_json = excluded.value_json,
                        expires_at = excluded.expires_at,
                        updated_at = datetime('now')""",
-                (key, payload_json, exp),
+                (key, payload_str, exp),
             )
     except Exception:
         pass
 
 
 def fast_invalidate(prefix: str = "") -> None:
-    """Invalidate matching keys across L1, Redis, and SQLite."""
+    """Invalidate matching keys across L1, Redis/Valkey, and SQLite."""
     scope = _db_scope()
     with _L1_LOCK:
         if not prefix:
@@ -184,7 +201,7 @@ def fast_invalidate(prefix: str = "") -> None:
     if r is not None:
         try:
             pattern = f"aquapro:{scope}:{prefix}*"
-            keys = list(r.scan_iter(match=pattern, count=100))
+            keys = list(r.scan_iter(match=pattern, count=200))
             if keys:
                 r.delete(*keys)
         except Exception:
@@ -205,8 +222,16 @@ def fast_invalidate(prefix: str = "") -> None:
 
 def fast_backend_info() -> dict[str, Any]:
     r = _get_redis()
+    redis_mem = None
+    if r is not None:
+        try:
+            info = r.info(section="memory")
+            redis_mem = info.get("used_memory_human")
+        except Exception:
+            pass
     return {
         "l1_entries": len(_L1_STORE),
         "redis_connected": bool(r is not None),
+        "redis_memory": redis_mem,
         "engine": "redis+ram+sqlite" if r is not None else "ram+sqlite",
     }

@@ -133,9 +133,11 @@ def test_protection_8_layers_and_savings(isolated_home):
     assert ledger.summary()["total_saved_inr"] == 750.0
 
 
-def test_ai_council_learning(isolated_home):
+def test_ai_council_learning(isolated_home, monkeypatch):
     from aquapro.ai_council import AICouncil
 
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     council = AICouncil()
     # Fallback when no keys set
     res = council.get_consensus("TCS", {"score": 78, "recommendation": "STRONG_BUY"}, {}, {"regime": "BULL"})
@@ -260,7 +262,7 @@ def test_backend_architecture_hardening_and_wal(isolated_home):
     st = cache_stats()
     assert st["hits"] >= 1
     assert st["misses"] >= 1
-    assert st["max_entries"] == 512
+    assert st["max_entries"] >= 3072
 
     with fresh_test_client() as client:
         res = client.get("/api/health?deep=true", headers={"Host": "localhost:8000", "X-Request-ID": "arch-check-1"})
@@ -950,3 +952,55 @@ def test_df_to_json_vectorized_equivalence():
     df_partial = df[["Open", "Close"]].copy()
     assert _df_to_json(df_partial) == _legacy_df_to_json(df_partial)
     assert _df_to_json(df.iloc[0:0]) == _legacy_df_to_json(df.iloc[0:0])
+
+
+def test_large_universe_cache_and_400_dhan_quote_batching():
+    from types import SimpleNamespace
+    import pandas as pd
+    from backend.market_cache import MAX_CACHE_ENTRIES, normalize_yf_symbol, overlay_dhan_live_quotes
+    from backend.sector_catalog import NSE_CSV_SECTORS, TICKER_ALIASES
+
+    assert MAX_CACHE_ENTRIES >= 3072
+    assert TICKER_ALIASES.get("SUDEEPHRM") == "SUDEEPPHRM"
+    assert "SUDEEPPHRM" in NSE_CSV_SECTORS["sector_pharma"]["symbols"]
+    assert "SUDEEPHRM" not in NSE_CSV_SECTORS["sector_pharma"]["symbols"]
+    assert normalize_yf_symbol("SUDEEPHRM") == "SUDEEPPHRM.NS"
+
+    idx = pd.date_range("2026-12-09", periods=2, freq="B")
+    frames = {
+        f"STK{i:03d}.NS": pd.DataFrame(
+            {"Open": [100.0, 100.0], "High": [102.0, 102.0], "Low": [99.0, 99.0], "Close": [100.0, 100.0], "Volume": [1000.0, 1000.0]},
+            index=idx,
+        )
+        for i in range(150)
+    }
+
+    batch_sizes = []
+
+    class FakeDhan:
+        def _resolve(self, sym):
+            num = sym.split(".")[0].replace("STK", "")
+            return SimpleNamespace(exchange_segment="NSE_EQ", security_id=str(1000 + int(num)))
+
+        def get_quote(self, syms):
+            batch_sizes.append(len(syms))
+            nse_eq = {
+                str(1000 + int(s.split(".")[0].replace("STK", ""))): {
+                    "last_price": 103.5,
+                    "last_trade_time": "11/12/2026 15:59:56",
+                    "ohlc": {"open": 100.5, "high": 104.0, "low": 100.0, "close": 103.5},
+                    "volume": 5000,
+                }
+                for s in syms
+            }
+            return {"data": {"NSE_EQ": nse_eq}}
+
+    with (
+        patch("backend.brokers.dhan.dhan_ready", return_value=True),
+        patch("backend.brokers.dhan.get_dhan_client", return_value=FakeDhan()),
+    ):
+        updated = overlay_dhan_live_quotes(frames)
+
+    assert len(updated) == 150
+    assert batch_sizes == [150]
+

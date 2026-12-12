@@ -7,6 +7,7 @@ from collections import OrderedDict
 # Normalized ticker aliases (e.g. CSV underscore variants -> official NSE hyphenated symbols)
 TICKER_ALIASES: dict[str, str] = {
     "BAJAJ_AUTO": "BAJAJ-AUTO",
+    "SUDEEPHRM": "SUDEEPPHRM",
 }
 
 ALL_CSV_SECTORS_SLUG = "all_csv_sectors"
@@ -111,7 +112,7 @@ NSE_CSV_SECTORS: "OrderedDict[str, dict]" = OrderedDict(
                     "ALIVUS", "AKUMS", "BLUEJET", "ONESOURCE", "RUBICON",
                     "ANTHEM", "SPARC", "VIYASH", "COHANCE", "INDGN",
                     "SUPRIYA", "STAR", "MARKSANS", "AARTIDRUGS", "SHILPAMED",
-                    "AARTIPHARM", "ACUTAAS", "ANURAS", "CORONA", "SUDEEPHRM",
+                    "AARTIPHARM", "ACUTAAS", "ANURAS", "CORONA", "SUDEEPPHRM",
                     "CUPID",
                 ],
             },

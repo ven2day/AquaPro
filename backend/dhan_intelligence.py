@@ -772,7 +772,7 @@ def fetch_quote_depth_map(
                 uncached.append(clean)
 
     # Pre-filter using resolve_instrument because DhanClient.get_quote raises on any unresolved symbol
-    resolvable = [s for s in uncached[:45] if resolve_instrument(s) is not None]
+    resolvable = [s for s in uncached[:250] if resolve_instrument(s) is not None]
     if not resolvable:
         return result_map
 

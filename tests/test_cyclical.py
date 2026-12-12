@@ -186,3 +186,38 @@ def test_fast_sqlite_orjson_loader_and_tail_patching(tmp_path, monkeypatch):
     assert loaded["TESTFAST.NS"][-1][0].startswith("2026-12-11")
     assert loaded["TESTFAST.NS"][-1][4] == 107.0
 
+
+def test_load_fast_ohlcv_rows_large_universe_chunked_fallback(tmp_path, monkeypatch):
+    """Reproduce 521-vs-520 SQLite binding mismatch when >400 symbols fall through 5y -> 2y -> 1y."""
+    import json
+    from backend.db import ensure_db, get_db
+    from backend.cyclical import _load_fast_ohlcv_rows
+
+    monkeypatch.setenv("TRADINGAGENTS_HOME", str(tmp_path))
+    monkeypatch.setenv("AQUAPRO_HOME", str(tmp_path))
+    ensure_db()
+
+    syms = [f"SYM{i:03d}.NS" for i in range(525)]
+    sample_2y = [["2025-12-01T00:00:00", 100.0, 102.0, 99.0, 101.0, 1000.0]]
+    sample_1y = [["2026-12-11T00:00:00", 102.0, 105.0, 101.0, 104.0, 1500.0]]
+
+    rows_to_insert = []
+    for idx, s in enumerate(syms):
+        per = "2y" if idx < 5 else "1y"
+        payload = sample_2y if idx < 5 else sample_1y
+        last_dt = "2025-12-01" if idx < 5 else "2026-12-11"
+        rows_to_insert.append((f"{s}|{per}|1d", s, per, "1d", "test", "2026-12-11T00:00:00", last_dt, 1, json.dumps(payload)))
+
+    with get_db() as conn:
+        conn.executemany(
+            """INSERT INTO market_ohlcv_cache
+               (cache_key, symbol, period, interval, source, fetched_at, latest_bar, bars, ohlcv_json)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            rows_to_insert,
+        )
+
+    with patch("yfinance.download", return_value=pd.DataFrame()):
+        loaded = _load_fast_ohlcv_rows(syms, period="5y")
+    assert len(loaded) == 525
+    assert loaded["SYM000.NS"][-1][4] == 101.0
+    assert loaded["SYM524.NS"][-1][4] == 104.0

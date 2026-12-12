@@ -44,7 +44,7 @@ def _safe_float(v: Any, default: float = 0.0) -> float:
 # ---------------------------------------------------------------------------
 
 def _load_cached_ohlcv_batch(symbols: list[str], interval: str = "1d") -> dict[str, list]:
-    """Load cached OHLCV JSON rows for symbols + ^NSEI benchmark in minimal SQLite queries."""
+    """Load cached OHLCV JSON rows for symbols + ^NSEI benchmark from Redis L2 + chunked SQLite queries."""
     ensure_db()
     req_syms = list(dict.fromkeys([normalize_ticker(s) for s in symbols if s] + ["^NSEI"]))
     if not req_syms:
@@ -52,26 +52,59 @@ def _load_cached_ohlcv_batch(symbols: list[str], interval: str = "1d") -> dict[s
 
     rows_by_sym: dict[str, list] = {}
     remaining = list(req_syms)
+
+    # 1. Try Redis/Valkey L2 first
+    try:
+        from backend.fast_store import fast_db_scope, get_redis_client
+
+        r = get_redis_client()
+        if r is not None:
+            scope = fast_db_scope()
+            for period in ("2y", "1y", "5y"):
+                if not remaining:
+                    break
+                for i in range(0, len(remaining), 400):
+                    chunk = remaining[i : i + 400]
+                    rkeys = [f"aquapro:ohlcv:{scope}:{s}|{period}|{interval}" for s in chunk]
+                    raws = r.mget(rkeys)
+                    for sym, raw in zip(chunk, raws):
+                        if sym in rows_by_sym or not raw:
+                            continue
+                        try:
+                            parsed = orjson.loads(raw)
+                            if parsed and len(parsed) >= 35:
+                                rows_by_sym[sym] = parsed
+                        except Exception:
+                            continue
+                remaining = [s for s in remaining if s not in rows_by_sym]
+    except Exception:
+        pass
+
+    if not remaining:
+        return rows_by_sym
+
     with get_db() as conn:
         for period in ("2y", "1y", "5y"):
             if not remaining:
                 break
-            ph = ",".join("?" for _ in remaining)
-            db_rows = conn.execute(
-                f"""SELECT symbol, ohlcv_json FROM market_ohlcv_cache
-                    WHERE period = ? AND interval = ? AND symbol IN ({ph})""",
-                [period, interval, *remaining],
-            ).fetchall()
-            for r in db_rows:
-                sym = str(r["symbol"])
-                if sym in rows_by_sym or not r["ohlcv_json"]:
-                    continue
-                try:
-                    parsed = orjson.loads(r["ohlcv_json"])
-                    if parsed and len(parsed) >= 35:
-                        rows_by_sym[sym] = parsed
-                except Exception:
-                    continue
+            for i in range(0, len(remaining), 400):
+                chunk = remaining[i : i + 400]
+                ph = ",".join("?" for _ in chunk)
+                db_rows = conn.execute(
+                    f"""SELECT symbol, ohlcv_json FROM market_ohlcv_cache
+                        WHERE period = ? AND interval = ? AND symbol IN ({ph})""",
+                    [period, interval, *chunk],
+                ).fetchall()
+                for r in db_rows:
+                    sym = str(r["symbol"])
+                    if sym in rows_by_sym or not r["ohlcv_json"]:
+                        continue
+                    try:
+                        parsed = orjson.loads(r["ohlcv_json"])
+                        if parsed and len(parsed) >= 35:
+                            rows_by_sym[sym] = parsed
+                    except Exception:
+                        continue
             remaining = [s for s in remaining if s not in rows_by_sym]
     return rows_by_sym
 

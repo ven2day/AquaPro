@@ -983,22 +983,24 @@ def refresh_swing_prediction_outcomes() -> dict[str, int]:
             rem = [s for s in syms if s not in series_map]
             if not rem:
                 break
-            ph = ",".join("?" for _ in rem)
-            db_rows = conn.execute(
-                f"SELECT symbol, ohlcv_json FROM market_ohlcv_cache WHERE period = ? AND interval = '1d' AND symbol IN ({ph})",
-                [period, *rem],
-            ).fetchall()
-            for r in db_rows:
-                sym = str(r["symbol"]).upper()
-                if sym in series_map or not r["ohlcv_json"]:
-                    continue
-                try:
-                    parsed = orjson.loads(r["ohlcv_json"])
-                    _, h, l, c, _, dts = _rows_to_arrays(parsed)
-                    if len(c) >= 10:
-                        series_map[sym] = (h, l, c, dts)
-                except Exception:
-                    continue
+            for i in range(0, len(rem), 400):
+                chunk = rem[i : i + 400]
+                ph = ",".join("?" for _ in chunk)
+                db_rows = conn.execute(
+                    f"SELECT symbol, ohlcv_json FROM market_ohlcv_cache WHERE period = ? AND interval = '1d' AND symbol IN ({ph})",
+                    [period, *chunk],
+                ).fetchall()
+                for r in db_rows:
+                    sym = str(r["symbol"]).upper()
+                    if sym in series_map or not r["ohlcv_json"]:
+                        continue
+                    try:
+                        parsed = orjson.loads(r["ohlcv_json"])
+                        _, h, l, c, _, dts = _rows_to_arrays(parsed)
+                        if len(c) >= 10:
+                            series_map[sym] = (h, l, c, dts)
+                    except Exception:
+                        continue
 
     updated = 0
     with get_db() as conn:
@@ -1154,7 +1156,7 @@ def get_top_conviction_setups(universe: str = "nifty100_plus_csv", limit: int = 
     from backend.universe_store import resolve_universe_tickers
 
     tickers = resolve_universe_tickers(universe, base_universes=UNIVERSES, default_key="nifty100")
-    if not os.environ.get("PYTEST_CURRENT_TEST") and len(tickers) <= 100:
+    if not os.environ.get("PYTEST_CURRENT_TEST") and tickers:
         try:
             from backend.market_cache import prefetch_histories
             prefetch_histories(tickers, period="1y", max_workers=8, force_refresh=False)

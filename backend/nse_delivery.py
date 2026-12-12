@@ -184,27 +184,28 @@ def get_delivery_metrics_batch(symbols: list[str]) -> dict[str, dict[str, Any]]:
         return {}
 
     ensure_db()
-    placeholders = ",".join("?" for _ in clean_syms)
     by_sym: dict[str, list[tuple[str, float, float, float, float]]] = {}
 
     with get_db() as conn:
-        rows = conn.execute(
-            f"""SELECT symbol, trade_date, close_price, ttl_trd_qty, deliv_qty, deliv_pct
-                FROM nse_delivery_cache
-                WHERE symbol IN ({placeholders})
-                ORDER BY symbol ASC, trade_date ASC""",
-            clean_syms,
-        ).fetchall()
-
-    for r in rows:
-        sym = str(r["symbol"]).upper()
-        by_sym.setdefault(sym, []).append((
-            str(r["trade_date"]),
-            float(r["close_price"] or 0.0),
-            float(r["ttl_trd_qty"] or 0.0),
-            float(r["deliv_qty"] or 0.0),
-            float(r["deliv_pct"] or 0.0),
-        ))
+        for i in range(0, len(clean_syms), 400):
+            chunk = clean_syms[i : i + 400]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = conn.execute(
+                f"""SELECT symbol, trade_date, close_price, ttl_trd_qty, deliv_qty, deliv_pct
+                    FROM nse_delivery_cache
+                    WHERE symbol IN ({placeholders})
+                    ORDER BY symbol ASC, trade_date ASC""",
+                chunk,
+            ).fetchall()
+            for r in rows:
+                sym = str(r["symbol"]).upper()
+                by_sym.setdefault(sym, []).append((
+                    str(r["trade_date"]),
+                    float(r["close_price"] or 0.0),
+                    float(r["ttl_trd_qty"] or 0.0),
+                    float(r["deliv_qty"] or 0.0),
+                    float(r["deliv_pct"] or 0.0),
+                ))
 
     out: dict[str, dict[str, Any]] = {}
     for sym, pts in by_sym.items():

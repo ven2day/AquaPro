@@ -681,7 +681,7 @@ export const trainSwingModel = () =>
 export const getSwingTopSetups = (universe = "nifty100_plus_csv", limit = 10) =>
   fetchAPI(
     `/api/predictor/top-setups?universe=${encodeURIComponent(universe)}&limit=${limit}`,
-    { timeoutMs: 45000 },
+    { timeoutMs: 90000 },
   );
 
 // AquaPro Protection, Technicals, AI Council & Savings (/api/aquapro)
@@ -866,7 +866,7 @@ export const getOrderBlockTerminal = (params: OrderBlockTerminalParams = {}) => 
   if (params.force_refresh) qs.set("force_refresh", "true");
   if (params.use_tredye === false) qs.set("use_tredye", "false");
   const q = qs.toString();
-  return fetchAPI(`/api/orderblocks/terminal${q ? `?${q}` : ""}`, { timeoutMs: 30000 });
+  return fetchAPI(`/api/orderblocks/terminal${q ? `?${q}` : ""}`, { timeoutMs: 90000 });
 };
 
 export const getTredyeStatus = () => fetchAPI(`/api/orderblocks/tredye-status`);

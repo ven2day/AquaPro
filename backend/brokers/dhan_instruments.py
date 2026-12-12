@@ -47,6 +47,7 @@ BUILTIN_INSTRUMENTS: dict[str, DhanInstrument] = {
 }
 
 _CACHE_LOCK = threading.Lock()
+_SEGMENT_LOAD_LOCK = threading.Lock()
 _SEGMENT_MAP: dict[str, dict[str, DhanInstrument]] = {}
 _SEGMENT_LOADED_AT: dict[str, float] = {}
 _CSV_TTL_SECONDS = 24 * 3600
@@ -110,30 +111,38 @@ def _load_segment(exchange_segment: str, force_refresh: bool = False) -> dict[st
         if cached and not force_refresh and (now - loaded_at) < _CSV_TTL_SECONDS:
             return cached
 
-    csv_path = os.path.join(_cache_dir(), f"{exchange_segment}.csv")
-    need_download = force_refresh or not os.path.exists(csv_path) or (now - os.path.getmtime(csv_path)) >= _CSV_TTL_SECONDS
-    if need_download:
-        cfg = load_dhan_config()
-        url = f"{cfg.api_base_url}/instrument/{exchange_segment}"
-        try:
-            resp = requests.get(url, timeout=max(15.0, cfg.timeout_seconds))
-            if resp.status_code == 200 and len(resp.content) > 100:
-                with open(csv_path, "wb") as f:
-                    f.write(resp.content)
-        except Exception:
-            pass
+    with _SEGMENT_LOAD_LOCK:
+        now = time.time()
+        with _CACHE_LOCK:
+            cached = _SEGMENT_MAP.get(exchange_segment)
+            loaded_at = _SEGMENT_LOADED_AT.get(exchange_segment, 0.0)
+            if cached and not force_refresh and (now - loaded_at) < _CSV_TTL_SECONDS:
+                return cached
 
-    parsed: dict[str, DhanInstrument] = {}
-    if os.path.exists(csv_path):
-        try:
-            parsed = _parse_segment_csv(csv_path, exchange_segment)
-        except Exception:
-            parsed = {}
+        csv_path = os.path.join(_cache_dir(), f"{exchange_segment}.csv")
+        need_download = force_refresh or not os.path.exists(csv_path) or (now - os.path.getmtime(csv_path)) >= _CSV_TTL_SECONDS
+        if need_download:
+            cfg = load_dhan_config()
+            url = f"{cfg.api_base_url}/instrument/{exchange_segment}"
+            try:
+                resp = requests.get(url, timeout=max(15.0, cfg.timeout_seconds))
+                if resp.status_code == 200 and len(resp.content) > 100:
+                    with open(csv_path, "wb") as f:
+                        f.write(resp.content)
+            except Exception:
+                pass
 
-    with _CACHE_LOCK:
-        _SEGMENT_MAP[exchange_segment] = parsed
-        _SEGMENT_LOADED_AT[exchange_segment] = now
-    return parsed
+        parsed: dict[str, DhanInstrument] = {}
+        if os.path.exists(csv_path):
+            try:
+                parsed = _parse_segment_csv(csv_path, exchange_segment)
+            except Exception:
+                parsed = {}
+
+        with _CACHE_LOCK:
+            _SEGMENT_MAP[exchange_segment] = parsed
+            _SEGMENT_LOADED_AT[exchange_segment] = now
+        return parsed
 
 
 def register_instruments(items: list[DhanInstrument]) -> None:
@@ -150,6 +159,7 @@ _SYMBOL_ALIASES: dict[str, str] = {
     "ICICIPRULI": "ICICILIFE",
     "ZOMATO": "ETERNAL",
     "MCDOWELL-N": "UNITDSPR",
+    "SUDEEPHRM": "SUDEEPPHRM",
 }
 
 

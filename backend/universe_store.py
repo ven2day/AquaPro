@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import os
 import re
 from typing import Any
 
@@ -245,6 +246,13 @@ def save_custom_universe(
         fast_invalidate(f"recommend:{COMBINED_NIFTY100_CSV_SLUG}")
     except Exception:
         pass
+    if not os.environ.get("PYTEST_CURRENT_TEST"):
+        try:
+            from backend.market_cache import record_active_watch
+
+            record_active_watch(target_slug, interval="1d", period="1y", wake_if_needed=True)
+        except Exception:
+            pass
     return {
         "ok": True,
         "slug": target_slug,

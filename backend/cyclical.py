@@ -489,54 +489,95 @@ def backtest_seasonal_strategy(ticker: str, buy_months: list[int], sell_months: 
     }
 
 
+def _chunked(seq: list[str], size: int = 400):
+    for i in range(0, len(seq), size):
+        yield seq[i : i + size]
+
+
 def _load_fast_ohlcv_rows(symbols: list[str], period: str) -> dict[str, list]:
-    """Load compact [ts_str, open, high, low, close, vol] rows from SQLite via orjson, fetching only cold misses via batch yf.download."""
+    """Load compact [ts_str, open, high, low, close, vol] rows from Redis L2 + SQLite via orjson, fetching only cold misses via chunked batch yf.download."""
     from backend.db import ensure_db, get_db
 
     ensure_db()
     rows_by_sym: dict[str, list] = {}
-    placeholders = ",".join("?" for _ in symbols)
 
+    # 0. Try Redis/Valkey L2 OHLCV cache first (<15ms pipeline MGET for 619 symbols)
+    try:
+        from backend.fast_store import fast_db_scope, get_redis_client
+        r = get_redis_client()
+        if r is not None and symbols:
+            scope = fast_db_scope()
+            rkeys = [f"aquapro:ohlcv:{scope}:{s}|{period}|1d" for s in symbols]
+            raw_list = r.mget(rkeys)
+            for sym, raw in zip(symbols, raw_list):
+                if raw:
+                    try:
+                        parsed = orjson.loads(raw)
+                        if parsed:
+                            rows_by_sym[sym] = parsed
+                    except Exception:
+                        continue
+    except Exception:
+        pass
+
+    sql_missing = [s for s in symbols if s not in rows_by_sym]
     with get_db() as conn:
-        db_rows = conn.execute(
-            f"SELECT symbol, ohlcv_json FROM market_ohlcv_cache WHERE period = ? AND interval = '1d' AND symbol IN ({placeholders})",
-            [period, *symbols],
-        ).fetchall()
-        for r in db_rows:
-            try:
-                parsed = orjson.loads(r["ohlcv_json"])
-                if parsed:
-                    rows_by_sym[r["symbol"]] = parsed
-            except Exception:
-                continue
+        if sql_missing:
+            for chunk in _chunked(sql_missing, 400):
+                placeholders = ",".join("?" for _ in chunk)
+                db_rows = conn.execute(
+                    f"SELECT symbol, ohlcv_json FROM market_ohlcv_cache WHERE period = ? AND interval = '1d' AND symbol IN ({placeholders})",
+                    [period, *chunk],
+                ).fetchall()
+                for r in db_rows:
+                    try:
+                        parsed = orjson.loads(r["ohlcv_json"])
+                        if parsed:
+                            rows_by_sym[r["symbol"]] = parsed
+                    except Exception:
+                        continue
 
         # Patch tail from fresher 1y daily rows already in SQLite (zero network calls)
         if period != "1y" and rows_by_sym:
-            tail_rows = conn.execute(
-                f"SELECT symbol, ohlcv_json FROM market_ohlcv_cache WHERE period = '1y' AND interval = '1d' AND symbol IN ({placeholders})",
-                symbols,
-            ).fetchall()
-            for r in tail_rows:
-                sym = r["symbol"]
-                base = rows_by_sym.get(sym)
-                if not base:
-                    continue
-                try:
-                    t_parsed = orjson.loads(r["ohlcv_json"])
-                    last_dt = str(base[-1][0])[:10]
-                    newer = [row for row in t_parsed if str(row[0])[:10] > last_dt]
-                    if newer:
-                        base.extend(newer)
-                except Exception:
-                    continue
+            have_syms = list(rows_by_sym.keys())
+            for chunk in _chunked(have_syms, 400):
+                placeholders = ",".join("?" for _ in chunk)
+                tail_rows = conn.execute(
+                    f"SELECT symbol, ohlcv_json FROM market_ohlcv_cache WHERE period = '1y' AND interval = '1d' AND symbol IN ({placeholders})",
+                    chunk,
+                ).fetchall()
+                for r in tail_rows:
+                    sym = r["symbol"]
+                    base = rows_by_sym.get(sym)
+                    if not base:
+                        continue
+                    try:
+                        t_parsed = orjson.loads(r["ohlcv_json"])
+                        last_dt = str(base[-1][0])[:10]
+                        newer = [row for row in t_parsed if str(row[0])[:10] > last_dt]
+                        if newer:
+                            base.extend(newer)
+                    except Exception:
+                        continue
 
     missing = [s for s in symbols if s not in rows_by_sym]
     if missing:
-        # Fast bounded batch yf.download for truly cold symbols (e.g. brand-new custom CSV symbols)
-        def _batch_yf():
+        try:
+            from backend.market_cache import _is_unavailable_cooled
+
+            missing = [s for s in missing if not _is_unavailable_cooled(s)]
+        except Exception:
+            pass
+
+    if missing:
+        # Parallel chunked yf.download for cold symbols (handles 619+ symbols reliably without 15s timeout)
+        from concurrent.futures import as_completed
+        from backend.market_cache import _persist_batch_to_db, _sanitize_ohlcv_df, _store_cached
+
+        def _dl_chunk(chunk_syms: list[str]):
             import yfinance as yf
             return yf.download(
-                tickers=missing,
+                tickers=chunk_syms,
                 period=period,
                 interval="1d",
                 group_by="ticker",
@@ -544,56 +585,70 @@ def _load_fast_ohlcv_rows(symbols: list[str], period: str) -> dict[str, list]:
                 progress=False,
             )
 
+        chunks = list(_chunked(missing, 120))
+        pending_db: list[tuple] = []
+        ts_now = time.monotonic()
         try:
-            with ThreadPoolExecutor(max_workers=1) as ex:
-                fut = ex.submit(_batch_yf)
-                dl = fut.result(timeout=15.0)
-            if dl is not None and not dl.empty:
-                from backend.market_cache import _sanitize_ohlcv_df, _store_cached
-                ts_now = time.monotonic()
-                if len(missing) == 1:
-                    sym = missing[0]
-                    sub = _sanitize_ohlcv_df(dl.dropna(how="all"))
-                    if not sub.empty:
-                        _store_cached((sym, period, "1d"), ts_now, sub, source="yfinance_batch", persist=True)
-                        rows_by_sym[sym] = [
-                            [idx.isoformat(), float(o), float(h), float(l), float(c), float(v)]
-                            for idx, o, h, l, c, v in zip(sub.index, sub["Open"], sub["High"], sub["Low"], sub["Close"], sub["Volume"])
-                        ]
-                else:
-                    lvl0 = set(dl.columns.get_level_values(0)) if hasattr(dl.columns, "get_level_values") else set()
-                    for sym in missing:
-                        if sym in lvl0:
-                            sub = _sanitize_ohlcv_df(dl[sym].dropna(how="all"))
-                            if not sub.empty:
-                                _store_cached((sym, period, "1d"), ts_now, sub, source="yfinance_batch", persist=True)
-                                rows_by_sym[sym] = [
-                                    [idx.isoformat(), float(o), float(h), float(l), float(c), float(v)]
-                                    for idx, o, h, l, c, v in zip(sub.index, sub["Open"], sub["High"], sub["Low"], sub["Close"], sub["Volume"])
-                                ]
+            with ThreadPoolExecutor(max_workers=min(4, len(chunks))) as ex:
+                fut_map = {ex.submit(_dl_chunk, ch): ch for ch in chunks}
+                for fut in as_completed(fut_map, timeout=35.0):
+                    ch_syms = fut_map[fut]
+                    try:
+                        dl = fut.result(timeout=30.0)
+                    except Exception:
+                        continue
+                    if dl is None or dl.empty:
+                        continue
+                    if len(ch_syms) == 1:
+                        sym = ch_syms[0]
+                        sub = _sanitize_ohlcv_df(dl.dropna(how="all"))
+                        if not sub.empty:
+                            k = (sym, period, "1d")
+                            m = _store_cached(k, ts_now, sub, source="yfinance_batch", persist=False)
+                            pending_db.append((k, sub, m))
+                            rows_by_sym[sym] = [
+                                [idx.isoformat(), float(o), float(h), float(l), float(c), float(v)]
+                                for idx, o, h, l, c, v in zip(sub.index, sub["Open"], sub["High"], sub["Low"], sub["Close"], sub["Volume"])
+                            ]
+                    else:
+                        lvl0 = set(dl.columns.get_level_values(0)) if hasattr(dl.columns, "get_level_values") else set()
+                        for sym in ch_syms:
+                            if sym in lvl0:
+                                sub = _sanitize_ohlcv_df(dl[sym].dropna(how="all"))
+                                if not sub.empty:
+                                    k = (sym, period, "1d")
+                                    m = _store_cached(k, ts_now, sub, source="yfinance_batch", persist=False)
+                                    pending_db.append((k, sub, m))
+                                    rows_by_sym[sym] = [
+                                        [idx.isoformat(), float(o), float(h), float(l), float(c), float(v)]
+                                        for idx, o, h, l, c, v in zip(sub.index, sub["Open"], sub["High"], sub["Low"], sub["Close"], sub["Volume"])
+                                    ]
         except Exception:
             pass
+        if pending_db:
+            _persist_batch_to_db(pending_db)
 
     # Fallback to locally cached 2y / 1y if any symbol still wasn't fetched
     still_missing = [s for s in symbols if s not in rows_by_sym]
     if still_missing and period != "1y":
-        ph2 = ",".join("?" for _ in still_missing)
         with get_db() as conn:
             for fb_period in ("2y", "1y"):
                 if not still_missing:
                     break
-                fb_rows = conn.execute(
-                    f"SELECT symbol, ohlcv_json FROM market_ohlcv_cache WHERE period = ? AND interval = '1d' AND symbol IN ({ph2})",
-                    [fb_period, *still_missing],
-                ).fetchall()
-                for r in fb_rows:
-                    if r["symbol"] not in rows_by_sym:
-                        try:
-                            parsed = orjson.loads(r["ohlcv_json"])
-                            if parsed:
-                                rows_by_sym[r["symbol"]] = parsed
-                        except Exception:
-                            continue
+                for chunk in _chunked(still_missing, 400):
+                    ph2 = ",".join("?" for _ in chunk)
+                    fb_rows = conn.execute(
+                        f"SELECT symbol, ohlcv_json FROM market_ohlcv_cache WHERE period = ? AND interval = '1d' AND symbol IN ({ph2})",
+                        [fb_period, *chunk],
+                    ).fetchall()
+                    for r in fb_rows:
+                        if r["symbol"] not in rows_by_sym:
+                            try:
+                                parsed = orjson.loads(r["ohlcv_json"])
+                                if parsed:
+                                    rows_by_sym[r["symbol"]] = parsed
+                            except Exception:
+                                continue
                 still_missing = [s for s in still_missing if s not in rows_by_sym]
 
     return rows_by_sym

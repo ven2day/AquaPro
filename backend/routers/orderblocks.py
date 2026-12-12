@@ -449,8 +449,8 @@ def get_orderblock_terminal(
             if dhan_ready():
                 client = get_dhan_client()
                 sym_set, sec_to_sym, _ = _build_universe_lookup(tickers)
-                for i in range(0, len(tickers), 45):
-                    chunk = tickers[i : i + 45]
+                for i in range(0, len(tickers), 250):
+                    chunk = tickers[i : i + 250]
                     try:
                         dhan_depth_map.update(
                             fetch_quote_depth_map(

@@ -16,6 +16,7 @@ import threading
 import time
 from typing import Any, Dict, Iterable, Optional
 
+import orjson
 import pandas as pd
 import yfinance as yf
 
@@ -48,7 +49,7 @@ except Exception:
         return cand
 
 
-MAX_CACHE_ENTRIES = 512
+MAX_CACHE_ENTRIES = 3072
 _CACHE_LOCK = threading.Lock()
 _HYDRATE_LOCK = threading.Lock()
 _KEY_LOCKS: Dict[tuple, threading.Lock] = {}
@@ -115,6 +116,60 @@ def get_active_watch_targets() -> list[tuple[str, str, str]]:
     return [k for k, _ in active]
 
 
+_OHLCV_REDIS_TTL_SECONDS = 86400 * 7
+_SQL_CHUNK_SIZE = 400
+
+
+def _redis_ohlcv_key(scope: str, key: tuple) -> str:
+    symbol, period, interval = key
+    return f"aquapro:ohlcv:{scope}:{symbol}|{period}|{interval}"
+
+
+def _redis_get_ohlcv_batch(keys: list[tuple]) -> dict[tuple, bytes]:
+    """Read raw OHLCV JSON bytes from Redis/Valkey L2 in one MGET call."""
+    if not keys or os.environ.get("PYTEST_CURRENT_TEST"):
+        return {}
+    try:
+        from backend.fast_store import fast_db_scope, get_redis_client
+
+        r = get_redis_client()
+        if r is None:
+            return {}
+        scope = fast_db_scope()
+        out: dict[tuple, bytes] = {}
+        for i in range(0, len(keys), _SQL_CHUNK_SIZE):
+            chunk_keys = keys[i : i + _SQL_CHUNK_SIZE]
+            rkeys = [_redis_ohlcv_key(scope, k) for k in chunk_keys]
+            raws = r.mget(rkeys)
+            for k, raw in zip(chunk_keys, raws):
+                if raw:
+                    out[k] = raw
+        return out
+    except Exception:
+        return {}
+
+
+def _redis_set_ohlcv_batch(encoded_items: list[tuple[tuple, str]]) -> None:
+    """Pipeline OHLCV JSON payloads to Redis/Valkey L2 with 7-day TTL."""
+    if not encoded_items or os.environ.get("PYTEST_CURRENT_TEST"):
+        return
+    try:
+        from backend.fast_store import fast_db_scope, get_redis_client
+
+        r = get_redis_client()
+        if r is None:
+            return
+        scope = fast_db_scope()
+        for i in range(0, len(encoded_items), _SQL_CHUNK_SIZE):
+            chunk = encoded_items[i : i + _SQL_CHUNK_SIZE]
+            pipe = r.pipeline(transaction=False)
+            for k, payload in chunk:
+                pipe.setex(_redis_ohlcv_key(scope, k), _OHLCV_REDIS_TTL_SECONDS, payload)
+            pipe.execute()
+    except Exception:
+        pass
+
+
 def _df_to_json(df: pd.DataFrame) -> str:
     n = len(df)
     if n == 0:
@@ -132,11 +187,11 @@ def _df_to_json(df: pd.DataFrame) -> str:
     l = _col_float_or_none("Low")
     c = _col_float_or_none("Close")
     v = df["Volume"].fillna(0.0).astype(float).tolist() if "Volume" in df.columns else [0.0] * n
-    return json.dumps(list(map(list, zip(ts, o, h, l, c, v))), separators=(",", ":"))
+    return orjson.dumps(list(map(list, zip(ts, o, h, l, c, v))), option=orjson.OPT_SERIALIZE_NUMPY).decode("utf-8")
 
 
-def _json_to_df(raw: str) -> pd.DataFrame:
-    rows = json.loads(raw)
+def _json_to_df(raw: str | bytes) -> pd.DataFrame:
+    rows = orjson.loads(raw)
     if not rows:
         return pd.DataFrame()
     idx = pd.to_datetime([r[0] for r in rows], errors="coerce")
@@ -157,7 +212,7 @@ def _json_to_df(raw: str) -> pd.DataFrame:
 
 
 def _persist_batch_to_db(items: list[tuple[tuple, pd.DataFrame, Dict[str, Any]]]) -> None:
-    """Persist multiple cached OHLCV frames in a single SQLite transaction."""
+    """Persist multiple cached OHLCV frames in a single SQLite transaction + Redis L2 pipeline."""
     if not items:
         return
     try:
@@ -165,8 +220,11 @@ def _persist_batch_to_db(items: list[tuple[tuple, pd.DataFrame, Dict[str, Any]]]
 
         ensure_db()
         rows = []
+        redis_items: list[tuple[tuple, str]] = []
         for key, df, meta in items:
             symbol, period, interval = key
+            payload_json = _df_to_json(df)
+            redis_items.append((key, payload_json))
             rows.append(
                 (
                     f"{symbol}|{period}|{interval}",
@@ -178,9 +236,10 @@ def _persist_batch_to_db(items: list[tuple[tuple, pd.DataFrame, Dict[str, Any]]]
                     meta.get("fetched_at_ist"),
                     meta.get("latest_bar"),
                     int(meta.get("bars") or len(df)),
-                    _df_to_json(df),
+                    payload_json,
                 )
             )
+        _redis_set_ohlcv_batch(redis_items)
         with get_db() as conn:
             conn.executemany(
                 """INSERT INTO market_ohlcv_cache
@@ -329,7 +388,7 @@ def _parse_dhan_quote_date(raw_time: Any) -> pd.Timestamp:
 
 
 def overlay_dhan_live_quotes(frames: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
-    """Batch-patch latest session candle via DhanHQ /marketfeed/quote (<=50 syms/call).
+    """Batch-patch latest session candle via DhanHQ /marketfeed/quote (<=400 syms/call).
 
     Works during market hours and post-close (includes IDX_I indices such as ^NSEI/^NSEBANK).
     Returns dict of symbols successfully updated with Dhan quote bars.
@@ -361,8 +420,8 @@ def overlay_dhan_live_quotes(frames: dict[str, pd.DataFrame]) -> dict[str, pd.Da
     updated: dict[str, pd.DataFrame] = {}
     syms_list = list(resolved.keys())
 
-    for idx_start in range(0, len(syms_list), 50):
-        batch_syms = syms_list[idx_start : idx_start + 50]
+    for idx_start in range(0, len(syms_list), 400):
+        batch_syms = syms_list[idx_start : idx_start + 400]
         try:
             resp = client.get_quote(batch_syms)
         except Exception:
@@ -530,8 +589,8 @@ def overlay_dhan_live_quotes_intraday(frames: dict[str, pd.DataFrame]) -> dict[s
 
     updated: dict[str, pd.DataFrame] = {}
     syms_list = list(resolved.keys())
-    for idx_start in range(0, len(syms_list), 50):
-        batch_syms = syms_list[idx_start : idx_start + 50]
+    for idx_start in range(0, len(syms_list), 400):
+        batch_syms = syms_list[idx_start : idx_start + 400]
         try:
             resp = client.get_quote(batch_syms)
         except Exception:
@@ -683,8 +742,16 @@ def _ensure_hydrated() -> None:
 
 
 def _load_df_from_db(key: tuple) -> Optional[pd.DataFrame]:
-    """Lazily decode a single symbol's cached OHLCV frame from SQLite."""
+    """Lazily decode a single symbol's cached OHLCV frame from Redis L2 or SQLite."""
     symbol, period, interval = key
+    try:
+        redis_hits = _redis_get_ohlcv_batch([key])
+        if key in redis_hits:
+            df_r = _sanitize_ohlcv_df(_json_to_df(redis_hits[key]))
+            if not df_r.empty:
+                return df_r
+    except Exception:
+        pass
     try:
         from backend.db import get_db
 
@@ -693,36 +760,64 @@ def _load_df_from_db(key: tuple) -> Optional[pd.DataFrame]:
                 "SELECT ohlcv_json FROM market_ohlcv_cache WHERE cache_key = ?",
                 (f"{symbol}|{period}|{interval}",),
             ).fetchone()
-        if not row:
+        if not row or not row["ohlcv_json"]:
             return None
-        df = _sanitize_ohlcv_df(_json_to_df(row["ohlcv_json"]))
-        return df if not df.empty else None
+        raw_json = row["ohlcv_json"]
+        df = _sanitize_ohlcv_df(_json_to_df(raw_json))
+        if not df.empty:
+            _redis_set_ohlcv_batch([(key, str(raw_json))])
+            return df
+        return None
     except Exception:
         return None
 
 
 def _load_batch_from_db(keys: list[tuple]) -> dict[tuple, pd.DataFrame]:
-    """Decode a batch of SQLite-cached OHLCV frames in a single query."""
+    """Decode a batch of cached OHLCV frames from Redis L2 + chunked SQLite queries."""
     if not keys:
         return {}
     out: dict[tuple, pd.DataFrame] = {}
+
+    redis_hits = _redis_get_ohlcv_batch(keys)
+    for k, raw in redis_hits.items():
+        try:
+            df = _sanitize_ohlcv_df(_json_to_df(raw))
+            if not df.empty:
+                out[k] = df
+        except Exception:
+            continue
+
+    missing_keys = [k for k in keys if k not in out]
+    if not missing_keys:
+        return out
+
     try:
         from backend.db import get_db
 
-        cache_keys = [f"{s}|{p}|{i}" for (s, p, i) in keys]
-        placeholders = ",".join("?" for _ in cache_keys)
+        cache_keys = [f"{s}|{p}|{i}" for (s, p, i) in missing_keys]
+        to_backfill: list[tuple[tuple, str]] = []
         with get_db() as conn:
-            rows = conn.execute(
-                f"SELECT symbol, period, interval, ohlcv_json FROM market_ohlcv_cache WHERE cache_key IN ({placeholders})",
-                cache_keys,
-            ).fetchall()
-        for r in rows:
-            try:
-                df = _sanitize_ohlcv_df(_json_to_df(r["ohlcv_json"]))
-                if not df.empty:
-                    out[(r["symbol"], r["period"], r["interval"])] = df
-            except Exception:
-                continue
+            for start in range(0, len(cache_keys), _SQL_CHUNK_SIZE):
+                chunk_ck = cache_keys[start : start + _SQL_CHUNK_SIZE]
+                placeholders = ",".join("?" for _ in chunk_ck)
+                rows = conn.execute(
+                    f"SELECT symbol, period, interval, ohlcv_json FROM market_ohlcv_cache WHERE cache_key IN ({placeholders})",
+                    chunk_ck,
+                ).fetchall()
+                for r in rows:
+                    try:
+                        raw_json = r["ohlcv_json"]
+                        if not raw_json:
+                            continue
+                        df = _sanitize_ohlcv_df(_json_to_df(raw_json))
+                        if not df.empty:
+                            k = (r["symbol"], r["period"], r["interval"])
+                            out[k] = df
+                            to_backfill.append((k, str(raw_json)))
+                    except Exception:
+                        continue
+        if to_backfill:
+            _redis_set_ohlcv_batch(to_backfill)
     except Exception:
         pass
     return out
@@ -856,17 +951,31 @@ def _get_key_lock(key: tuple) -> threading.Lock:
         return lock
 
 
+_YF_SYMBOL_ALIASES = {
+    "BAJAJ_AUTO": "BAJAJ-AUTO",
+    "SUDEEPHRM": "SUDEEPPHRM",
+}
+
+
 def normalize_yf_symbol(ticker: str) -> str:
     """Normalize plain NSE symbols or prefixed symbols to Yahoo Finance format."""
     s = (ticker or "").strip().upper()
     if not s:
         return s
-    if s.startswith("^") or "." in s:
+    if s.startswith("^"):
+        return s
+    if s.endswith(".NS") or s.endswith(".BO"):
+        base, ext = s[:-3], s[-3:]
+        base = _YF_SYMBOL_ALIASES.get(base, base)
+        return f"{base}{ext}"
+    if "." in s:
         return s
     if s.startswith("NSE:") or s.startswith("NSE/"):
         s = s[4:]
     elif s.startswith("BSE:") or s.startswith("BSE/"):
-        return f"{s[4:]}.BO"
+        base = _YF_SYMBOL_ALIASES.get(s[4:], s[4:])
+        return f"{base}.BO"
+    s = _YF_SYMBOL_ALIASES.get(s, s)
     return f"{s}.NS"
 
 
@@ -1399,6 +1508,73 @@ def prefetch_histories(
     pending_db: list[tuple[tuple, pd.DataFrame, Dict[str, Any]]] = []
     ts = time.monotonic()
 
+    def _extract_yf_subframes(dl_df: Any, chunk_syms: list[str]) -> dict[str, pd.DataFrame]:
+        out_frames: dict[str, pd.DataFrame] = {}
+        if dl_df is None or getattr(dl_df, "empty", True):
+            return out_frames
+        if len(chunk_syms) == 1:
+            sym = chunk_syms[0]
+            sub = _sanitize_ohlcv_df(dl_df.dropna(how="all"))
+            if not sub.empty:
+                out_frames[sym] = sub
+        else:
+            lvl0 = set(dl_df.columns.get_level_values(0)) if hasattr(dl_df.columns, "get_level_values") else set()
+            for sym in chunk_syms:
+                if sym in lvl0:
+                    sub = _sanitize_ohlcv_df(dl_df[sym].dropna(how="all"))
+                    if not sub.empty:
+                        out_frames[sym] = sub
+        return out_frames
+
+    def _yf_download_chunked(
+        syms_list: list[str],
+        dl_period: str,
+        dl_interval: str,
+        chunk_size: int = 120,
+    ) -> dict[str, pd.DataFrame]:
+        extracted: dict[str, pd.DataFrame] = {}
+        if not syms_list:
+            return extracted
+        threads_opt: Any = int(max_workers) if max_workers and max_workers > 0 else True
+        chunks = [syms_list[i : i + chunk_size] for i in range(0, len(syms_list), chunk_size)]
+        if len(chunks) == 1:
+            try:
+                dl = yf.download(
+                    tickers=chunks[0],
+                    period=dl_period,
+                    interval=dl_interval,
+                    group_by="ticker",
+                    threads=threads_opt,
+                    progress=False,
+                )
+                extracted.update(_extract_yf_subframes(dl, chunks[0]))
+            except Exception:
+                pass
+            return extracted
+
+        def _fetch_chunk(ch: list[str]) -> dict[str, pd.DataFrame]:
+            dl = yf.download(
+                tickers=ch,
+                period=dl_period,
+                interval=dl_interval,
+                group_by="ticker",
+                threads=threads_opt,
+                progress=False,
+            )
+            return _extract_yf_subframes(dl, ch)
+
+        try:
+            with ThreadPoolExecutor(max_workers=min(4, len(chunks))) as ex:
+                fut_map = {ex.submit(_fetch_chunk, ch): ch for ch in chunks}
+                for fut in as_completed(fut_map, timeout=45.0):
+                    try:
+                        extracted.update(fut.result(timeout=40.0))
+                    except Exception:
+                        continue
+        except Exception:
+            pass
+        return extracted
+
     # Step 1: Ultra-fast incremental update for cached >=180-bar daily or >=100-bar 1h symbols
     if incremental_syms:
         unpatched_inc = list(incremental_syms)
@@ -1418,55 +1594,27 @@ def prefetch_histories(
             unpatched_inc = [s for s in incremental_syms if s not in results]
 
         if unpatched_inc:
-            try:
-                threads_opt: Any = int(max_workers) if max_workers and max_workers > 0 else True
-                delta_dl = yf.download(
-                    tickers=unpatched_inc,
-                    period="5d",
-                    interval=interval,
-                    group_by="ticker",
-                    threads=threads_opt,
-                    progress=False,
-                )
-                if delta_dl is not None and not delta_dl.empty:
-                    merge_fn = _merge_intraday_incremental_tail if interval == "1h" else _merge_incremental_tail
-                    if len(unpatched_inc) == 1:
-                        sym = unpatched_inc[0]
-                        sub = _sanitize_ohlcv_df(delta_dl.dropna(how="all"))
-                        if not sub.empty:
-                            merged = merge_fn(base_frames[sym], sub)
-                            if merged is None:
-                                full_syms.append(sym)
-                            elif not merged.empty:
-                                k = (sym, period, interval)
-                                m = _store_cached(k, ts, merged, source="yfinance_incremental", persist=False)
-                                pending_db.append((k, merged, m))
-                                results[sym] = merged
-                                _clear_unavailable(sym)
-                    else:
-                        lvl0 = set(delta_dl.columns.get_level_values(0)) if hasattr(delta_dl.columns, "get_level_values") else set()
-                        for sym in unpatched_inc:
-                            if sym in lvl0:
-                                sub = _sanitize_ohlcv_df(delta_dl[sym].dropna(how="all"))
-                                if not sub.empty:
-                                    merged = merge_fn(base_frames[sym], sub)
-                                    if merged is None:
-                                        full_syms.append(sym)
-                                    elif not merged.empty:
-                                        k = (sym, period, interval)
-                                        m = _store_cached(k, ts, merged, source="yfinance_incremental", persist=False)
-                                        pending_db.append((k, merged, m))
-                                        results[sym] = merged
-                                        _clear_unavailable(sym)
-            except Exception:
-                pass
+            delta_map = _yf_download_chunked(unpatched_inc, "5d", interval, chunk_size=120)
+            merge_fn = _merge_intraday_incremental_tail if interval == "1h" else _merge_incremental_tail
+            for sym, sub in delta_map.items():
+                merged = merge_fn(base_frames[sym], sub)
+                if merged is None:
+                    full_syms.append(sym)
+                elif not merged.empty:
+                    k = (sym, period, interval)
+                    m = _store_cached(k, ts, merged, source="yfinance_incremental", persist=False)
+                    pending_db.append((k, merged, m))
+                    results[sym] = merged
+                    _clear_unavailable(sym)
 
     # Step 2: Full-period download for cold symbols or symbols flagged for >25% split divergence
+    dhan_tried: set[str] = set()
     if full_syms:
         remaining_yf_syms = list(full_syms)
-        if dhan_enabled:
-            # Probe first symbol when Dhan is enabled so a dead/invalid token doesn't waste 45 calls
+        if dhan_enabled and len(remaining_yf_syms) <= 25:
+            # Small batches: probe first symbol via DhanHQ directly and fan out across 4 workers
             first_sym = remaining_yf_syms[0]
+            dhan_tried.add(first_sym)
             try:
                 df_first = get_history(
                     first_sym,
@@ -1481,6 +1629,7 @@ def prefetch_histories(
                 pass
             if dhan_ready():
                 workers = min(4, max(1, int(max_workers or 4)))
+                dhan_tried.update(remaining_yf_syms[1:])
                 with ThreadPoolExecutor(max_workers=workers) as ex:
                     futs = {
                         ex.submit(
@@ -1507,42 +1656,43 @@ def prefetch_histories(
                 remaining_yf_syms = [s for s in remaining_yf_syms if s not in results]
 
         if remaining_yf_syms:
-            try:
-                threads_opt_full: Any = int(max_workers) if max_workers and max_workers > 0 else True
-                downloaded = yf.download(
-                    tickers=remaining_yf_syms,
-                    period=period,
-                    interval=interval,
-                    group_by="ticker",
-                    threads=threads_opt_full,
-                    progress=False,
-                )
-                ts_full = time.monotonic()
-                if downloaded is not None and not downloaded.empty:
-                    if len(remaining_yf_syms) == 1:
-                        sym = remaining_yf_syms[0]
-                        sub = _sanitize_ohlcv_df(downloaded.dropna(how="all"))
-                        if not sub.empty:
-                            k = (sym, period, interval)
-                            m = _store_cached(k, ts_full, sub, source="yfinance", persist=False)
-                            pending_db.append((k, sub, m))
-                            results[sym] = sub
-                            _clear_unavailable(sym)
-                    else:
-                        lvl0 = set(downloaded.columns.get_level_values(0)) if hasattr(downloaded.columns, "get_level_values") else set()
-                        for sym in remaining_yf_syms:
-                            if sym in lvl0:
-                                sub = _sanitize_ohlcv_df(downloaded[sym].dropna(how="all"))
-                                if not sub.empty:
-                                    k = (sym, period, interval)
-                                    m = _store_cached(k, ts_full, sub, source="yfinance", persist=False)
-                                    pending_db.append((k, sub, m))
-                                    results[sym] = sub
-                                    _clear_unavailable(sym)
-            except Exception:
-                pass
+            downloaded_map = _yf_download_chunked(remaining_yf_syms, period, interval, chunk_size=120)
+            ts_full = time.monotonic()
+            for sym, sub in downloaded_map.items():
+                k = (sym, period, interval)
+                m = _store_cached(k, ts_full, sub, source="yfinance", persist=False)
+                pending_db.append((k, sub, m))
+                results[sym] = sub
+                _clear_unavailable(sym)
 
-    # Overlay latest Dhan quotes on newly fetched/merged frames whenever Dhan is configured
+            # Large universes (>25 syms): use Dhan historical backfill selectively for Yahoo misses (<=40)
+            missed_after_yf = [s for s in remaining_yf_syms if s not in results and s not in dhan_tried]
+            if dhan_enabled and missed_after_yf and dhan_ready():
+                backfill_syms = missed_after_yf[:40]
+                dhan_tried.update(backfill_syms)
+                workers = min(4, max(1, int(max_workers or 4)))
+                with ThreadPoolExecutor(max_workers=workers) as ex:
+                    futs = {
+                        ex.submit(
+                            get_history,
+                            sym,
+                            period=period,
+                            interval=interval,
+                            ttl_seconds=ttl,
+                            force_refresh=True,
+                        ): sym
+                        for sym in backfill_syms
+                    }
+                    for fut in as_completed(futs):
+                        sym = futs[fut]
+                        try:
+                            df = fut.result()
+                            if df is not None and not df.empty:
+                                results[sym] = df
+                        except Exception:
+                            pass
+
+    # Overlay latest Dhan quotes on newly fetched/merged frames whenever Dhan is configured (400/batch)
     if dhan_enabled and results and interval in ("1d", "1h"):
         need_live_overlay = {
             sym: df
@@ -1564,32 +1714,38 @@ def prefetch_histories(
 
     _persist_batch_to_db(pending_db)
 
-    # Fallback individual fetch for any symbols still missing (skipping persisted unavailable ones unless forced)
+    # Fallback individual fetch for remaining missing symbols (bounded & skipping already tried/cooled symbols)
     still_missing = [sym for sym in missing if sym not in results]
     if still_missing:
-        with ThreadPoolExecutor(max_workers=min(8, len(still_missing))) as ex:
-            futs = {
-                ex.submit(
-                    get_history,
-                    sym,
-                    period=period,
-                    interval=interval,
-                    ttl_seconds=ttl,
-                    force_refresh=True,
-                ): sym
-                for sym in still_missing
-            }
-            for fut in as_completed(futs):
-                sym = futs[fut]
-                try:
-                    df = fut.result()
-                    if df is not None and not df.empty:
-                        results[sym] = df
-                    elif sym in base_frames and not base_frames[sym].empty:
-                        # Preserve last known valid historical frame if incremental delta failed transiently
-                        results[sym] = base_frames[sym]
-                except Exception:
-                    pass
+        for sym in list(still_missing):
+            if sym in base_frames and not base_frames[sym].empty:
+                results[sym] = base_frames[sym]
+        retry_syms = [
+            sym
+            for sym in still_missing
+            if sym not in results and sym not in dhan_tried and not _is_unavailable_cooled(sym, now)
+        ][:40]
+        if retry_syms:
+            with ThreadPoolExecutor(max_workers=min(8, len(retry_syms))) as ex:
+                futs = {
+                    ex.submit(
+                        get_history,
+                        sym,
+                        period=period,
+                        interval=interval,
+                        ttl_seconds=ttl,
+                        force_refresh=True,
+                    ): sym
+                    for sym in retry_syms
+                }
+                for fut in as_completed(futs):
+                    sym = futs[fut]
+                    try:
+                        df = fut.result()
+                        if df is not None and not df.empty:
+                            results[sym] = df
+                    except Exception:
+                        pass
 
     return results
 
