@@ -722,7 +722,7 @@ export function UnifiedSignalTable({
                           </div>
                           {rec.swing_forecast?.prob_up_10d != null && (
                             <div
-                              className={`text-[10px] font-mono font-semibold ${
+                              className={`text-[10px] font-mono font-semibold flex items-center gap-1 flex-wrap ${
                                 rec.swing_forecast.prob_up_10d >= 56
                                   ? "text-emerald-600 dark:text-emerald-400"
                                   : rec.swing_forecast.prob_up_10d <= 44
@@ -731,8 +731,21 @@ export function UnifiedSignalTable({
                               }`}
                               title={rec.swing_forecast.advance_signal || "Walk-forward 10D move probability"}
                             >
-                              10D {rec.swing_forecast.prob_up_10d >= 50 ? `UP ${rec.swing_forecast.prob_up_10d}%` : `DN ${100 - rec.swing_forecast.prob_up_10d}%`}
-                              {rec.swing_forecast.hmm_state ? ` · ${rec.swing_forecast.hmm_state.slice(0, 5)}` : ""}
+                              <span>
+                                10D {rec.swing_forecast.prob_up_10d >= 50 ? `UP ${rec.swing_forecast.prob_up_10d}%` : `DN ${100 - rec.swing_forecast.prob_up_10d}%`}
+                                {rec.swing_forecast.hmm_state ? ` · ${rec.swing_forecast.hmm_state.slice(0, 5)}` : ""}
+                              </span>
+                              {rec.swing_forecast.conviction_tier?.includes("HIGH CONVICTION") && (
+                                <span
+                                  className={`rounded px-1 py-0 text-[9px] font-bold border ${
+                                    rec.swing_forecast.conviction_tier.includes("UP")
+                                      ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                      : "border-rose-500/40 bg-rose-500/15 text-rose-700 dark:text-rose-300"
+                                  }`}
+                                >
+                                  {rec.swing_forecast.conviction_tier.includes("UP") ? "HIGH CONV" : "HIGH RISK"}
+                                </span>
+                              )}
                             </div>
                           )}
                         </div>
@@ -1101,9 +1114,32 @@ export function UnifiedSignalTable({
                               {rec.swing_forecast && (
                                 <div className="rounded-lg border border-primary/25 bg-primary/5 p-2.5 space-y-1.5">
                                   <div className="flex items-center justify-between gap-2 flex-wrap">
-                                    <span className="font-semibold text-[11px] text-primary">
-                                      Cash Equity Advance Predictor (5D / 10D / 20D)
-                                    </span>
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                      <span className="font-semibold text-[11px] text-primary">
+                                        Cash Equity Advance Predictor (5D / 10D / 20D)
+                                      </span>
+                                      {rec.swing_forecast.conviction_tier && (
+                                        <Badge
+                                          variant="outline"
+                                          className={`text-[9px] h-4 px-1.5 font-semibold ${
+                                            rec.swing_forecast.conviction_tier.includes("HIGH CONVICTION UP")
+                                              ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                              : rec.swing_forecast.conviction_tier.includes("HIGH CONVICTION DOWN")
+                                                ? "border-rose-500/50 bg-rose-500/15 text-rose-700 dark:text-rose-300"
+                                                : rec.swing_forecast.conviction_tier.includes("SKIP")
+                                                  ? "border-muted-foreground/30 text-muted-foreground"
+                                                  : "border-primary/40 text-primary"
+                                          }`}
+                                        >
+                                          {rec.swing_forecast.conviction_tier}
+                                        </Badge>
+                                      )}
+                                      {rec.swing_forecast.model_version === "lgbm_v2" && (
+                                        <Badge variant="secondary" className="text-[9px] h-4 px-1.5 font-mono">
+                                          Hybrid LGBM v2
+                                        </Badge>
+                                      )}
+                                    </div>
                                     <Link
                                       href={`/technicals?symbol=${encodeURIComponent(rec.ticker)}`}
                                       className="text-[10px] font-semibold text-primary hover:underline"
@@ -1131,15 +1167,37 @@ export function UnifiedSignalTable({
                                         20D Up: {rec.swing_forecast.prob_up_20d}%
                                       </Badge>
                                     )}
+                                    {rec.swing_forecast.triple_barrier?.target_price != null && (
+                                      <Badge
+                                        variant="outline"
+                                        className={`text-[10px] h-5 ${
+                                          (rec.swing_forecast.triple_barrier.expected_r ?? 0) >= 0.15
+                                            ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                                            : ""
+                                        }`}
+                                        title="+2.0 ATR target vs -1.2 ATR stop within 12 trading days"
+                                      >
+                                        TB12: {rec.swing_forecast.triple_barrier.prob_target_first}% · T ₹{rec.swing_forecast.triple_barrier.target_price} / S ₹{rec.swing_forecast.triple_barrier.stop_price}
+                                        {rec.swing_forecast.triple_barrier.expected_r != null
+                                          ? ` · ${rec.swing_forecast.triple_barrier.expected_r >= 0 ? "+" : ""}${rec.swing_forecast.triple_barrier.expected_r}R`
+                                          : ""}
+                                      </Badge>
+                                    )}
                                     {rec.swing_forecast.hmm_state && (
                                       <Badge variant="outline" className="text-[10px] h-5">
                                         HMM: {rec.swing_forecast.hmm_state} ({rec.swing_forecast.hmm_confidence_pct ?? 50}%)
                                       </Badge>
                                     )}
-                                    {rec.swing_forecast.wf_accuracy_10d_pct != null && (
-                                      <Badge variant="outline" className="text-[10px] h-5">
-                                        WF Hit: {rec.swing_forecast.wf_accuracy_10d_pct}%
+                                    {rec.swing_forecast.oos_top10_win_pct != null ? (
+                                      <Badge variant="outline" className="text-[10px] h-5" title="Purged Walk-Forward Cross-Sectional Top-Decile Hit Rate">
+                                        OOS Top-10%: {rec.swing_forecast.oos_top10_win_pct}%
                                       </Badge>
+                                    ) : (
+                                      rec.swing_forecast.wf_accuracy_10d_pct != null && (
+                                        <Badge variant="outline" className="text-[10px] h-5">
+                                          WF Hit: {rec.swing_forecast.wf_accuracy_10d_pct}%
+                                        </Badge>
+                                      )
                                     )}
                                     {rec.swing_forecast.deliv_pct != null && (
                                       <Badge variant="outline" className="text-[10px] h-5">

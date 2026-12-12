@@ -12,10 +12,13 @@ import {
   getAquaProPortfolioProtection,
   getAquaProSavings,
   getSwingPrediction,
+  getSwingScorecard,
+  getSwingTopSetups,
   sweepAquaProSavings,
+  trainSwingModel,
 } from "@/lib/api";
 import { toast } from "sonner";
-import { ShieldCheck, Cpu, PiggyBank, Activity, Radar, TrendingUp, TrendingDown } from "lucide-react";
+import { ShieldCheck, Cpu, PiggyBank, Activity, Radar, TrendingUp, TrendingDown, Trophy, RefreshCw, Target } from "lucide-react";
 
 const InteractiveStockChart = dynamic(
   () => import("@/components/charts/InteractiveStockChart").then((m) => m.InteractiveStockChart),
@@ -99,12 +102,26 @@ type HorizonPrediction = {
   expected_median_pct: number;
   range_p25_pct: number;
   range_p75_pct: number;
+  v2_lgbm_prob_up?: number;
+};
+
+type TripleBarrierPlan = {
+  prob_target_first: number;
+  target_price: number;
+  stop_price: number;
+  target_pct: number;
+  stop_pct: number;
+  atr_14: number;
+  expected_r: number;
+  horizon_days: number;
 };
 
 type SwingPredictionPayload = {
   ticker: string;
   as_of_date?: string;
   price: number;
+  model_version?: string;
+  conviction_tier?: string;
   forecast_bias: string;
   is_pre_move: boolean;
   advance_signal: string;
@@ -115,7 +132,19 @@ type SwingPredictionPayload = {
     d10: HorizonPrediction;
     d20: HorizonPrediction;
   };
-  walk_forward: { accuracy_10d_pct?: number | null; sample_count?: number };
+  triple_barrier?: TripleBarrierPlan;
+  walk_forward: {
+    accuracy_10d_pct?: number | null;
+    sample_count?: number;
+    model_version?: string;
+    cross_sectional_oos_all_pct?: number | null;
+    cross_sectional_oos_top10_pct?: number | null;
+    cross_sectional_oos_bot10_down_pct?: number | null;
+    tb_top10_win_rate_pct?: number | null;
+    tb_top10_expectancy_r?: number | null;
+    brier_score?: number | null;
+    oos_samples?: number | null;
+  };
   hmm_regime: { state: string; confidence_pct: number; description?: string };
   delivery: {
     available?: boolean;
@@ -159,14 +188,103 @@ type SwingPredictionPayload = {
   };
 };
 
+type OosHorizonMetric = {
+  oos_samples: number;
+  base_rate_pct: number;
+  auc: number;
+  brier_score: number;
+  all_bar_accuracy_pct: number;
+  top_20_win_rate_pct: number;
+  top_10_win_rate_pct: number;
+  top_5_win_rate_pct?: number;
+  top_10_avg_10d_ret_pct: number;
+  bottom_10_down_rate_pct: number;
+  bottom_10_avg_10d_ret_pct: number;
+  long_short_spread_10d_pct: number;
+  top_10_expectancy_r?: number;
+};
+
+type SwingScorecardPayload = {
+  model_trained: boolean;
+  model_meta?: {
+    model_version: string;
+    trained_at: string;
+    train_seconds: number;
+    stock_count: number;
+    date_span: [string, string];
+    purge_gap_bars: number;
+    feature_count: number;
+    oos_metrics: Record<string, OosHorizonMetric>;
+    top_features: Array<{ feature: string; importance_pct: number }>;
+  } | null;
+  live_ledger: {
+    total_logged: number;
+    graded_5d_count: number;
+    hit_rate_5d_pct?: number | null;
+    graded_10d_count: number;
+    hit_rate_10d_pct?: number | null;
+    avg_ret_10d_pct?: number | null;
+    high_conviction_10d_count: number;
+    high_conviction_10d_hit_pct?: number | null;
+    graded_20d_count: number;
+    hit_rate_20d_pct?: number | null;
+    tb_graded_count: number;
+    tb_win_rate_pct?: number | null;
+    tb_avg_r?: number | null;
+    recent_predictions: Array<{
+      ticker: string;
+      prediction_date: string;
+      price_at_pred: number;
+      forecast_bias: string;
+      conviction_tier: string;
+      prob_up_10d: number;
+      prob_triple_barrier?: number | null;
+      target_price?: number | null;
+      stop_price?: number | null;
+      actual_10d_ret_pct?: number | null;
+      hit_10d?: number | null;
+      tb_outcome?: string | null;
+      tb_r_multiple?: number | null;
+    }>;
+  };
+};
+
+type TopSetupItem = {
+  ticker: string;
+  conviction_tier?: string;
+  forecast_bias?: string;
+  prob_up_10d: number;
+  prob_triple_barrier?: number | null;
+  expected_r?: number | null;
+  target_price?: number | null;
+  stop_price?: number | null;
+  hmm_state?: string | null;
+  vcp_score?: number | null;
+  mansfield_rs_pct?: number | null;
+  deliv_zscore?: number | null;
+};
+
+type SwingTopSetupsPayload = {
+  universe: string;
+  total_scanned: number;
+  enriched_count: number;
+  model_version: string;
+  bullish_setups: TopSetupItem[];
+  bearish_setups: TopSetupItem[];
+  pre_move_coils: TopSetupItem[];
+};
+
 export default function TechnicalsGuardPage() {
   const [symbol, setSymbol] = useState("RELIANCE");
   const [avgBuy, setAvgBuy] = useState("");
   const [qty, setQty] = useState("");
   const [useCouncil, setUseCouncil] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [trainingModel, setTrainingModel] = useState(false);
   const [result, setResult] = useState<EvalResult | null>(null);
   const [swingPred, setSwingPred] = useState<SwingPredictionPayload | null>(null);
+  const [scorecard, setScorecard] = useState<SwingScorecardPayload | null>(null);
+  const [topSetups, setTopSetups] = useState<SwingTopSetupsPayload | null>(null);
   const [portfolioEval, setPortfolioEval] = useState<{
     holdings_count?: number;
     evaluations?: PortfolioEvaluationItem[];
@@ -176,10 +294,12 @@ export default function TechnicalsGuardPage() {
   const [sweepProfit, setSweepProfit] = useState("");
 
   async function loadSideData() {
-    const [cwRes, svRes, pfRes] = await Promise.allSettled([
+    const [cwRes, svRes, pfRes, scRes, tsRes] = await Promise.allSettled([
       getAquaProCouncilWeights(),
       getAquaProSavings(),
       getAquaProPortfolioProtection(),
+      getSwingScorecard(),
+      getSwingTopSetups("nifty100_plus_csv", 8),
     ]);
     if (cwRes.status === "fulfilled") {
       setCouncilWeights(cwRes.value as { weights?: Record<string, CouncilWeightRow> });
@@ -189,6 +309,31 @@ export default function TechnicalsGuardPage() {
     }
     if (pfRes.status === "fulfilled") {
       setPortfolioEval(pfRes.value as { holdings_count?: number; evaluations?: PortfolioEvaluationItem[] });
+    }
+    if (scRes.status === "fulfilled") {
+      setScorecard(scRes.value as SwingScorecardPayload);
+    }
+    if (tsRes.status === "fulfilled") {
+      setTopSetups(tsRes.value as SwingTopSetupsPayload);
+    }
+  }
+
+  async function handleRetrainModel() {
+    setTrainingModel(true);
+    try {
+      await trainSwingModel();
+      toast.success("Hybrid LightGBM v2 retrained on latest 5Y NSE history!");
+      const [sc, ts] = await Promise.allSettled([
+        getSwingScorecard(),
+        getSwingTopSetups("nifty100_plus_csv", 8),
+      ]);
+      if (sc.status === "fulfilled") setScorecard(sc.value as SwingScorecardPayload);
+      if (ts.status === "fulfilled") setTopSetups(ts.value as SwingTopSetupsPayload);
+      if (symbol) void handleAnalyze(symbol);
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Retrain failed");
+    } finally {
+      setTrainingModel(false);
     }
   }
 
@@ -348,6 +493,22 @@ export default function TechnicalsGuardPage() {
                 Cash Swing Move Predictor (5D / 10D / 20D Advance Engine) — {swingPred.ticker}
               </span>
               <div className="flex flex-wrap items-center gap-2 text-xs">
+                {swingPred.conviction_tier && (
+                  <Badge
+                    variant="outline"
+                    className={
+                      swingPred.conviction_tier.includes("HIGH CONVICTION UP")
+                        ? "border-emerald-500/60 bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 font-semibold"
+                        : swingPred.conviction_tier.includes("HIGH CONVICTION DOWN")
+                          ? "border-rose-500/60 bg-rose-500/20 text-rose-700 dark:text-rose-300 font-semibold"
+                          : swingPred.conviction_tier.includes("SKIP")
+                            ? "border-muted-foreground/40 text-muted-foreground"
+                            : "border-primary/40 bg-primary/10 text-primary"
+                    }
+                  >
+                    {swingPred.conviction_tier}
+                  </Badge>
+                )}
                 <Badge
                   variant="outline"
                   className={
@@ -365,13 +526,24 @@ export default function TechnicalsGuardPage() {
                   ) : null}
                   {swingPred.forecast_bias}
                 </Badge>
+                {swingPred.model_version === "lgbm_v2" && (
+                  <Badge variant="secondary" className="font-mono">
+                    Hybrid LGBM v2
+                  </Badge>
+                )}
                 <Badge variant="outline" className="font-mono">
                   HMM: {swingPred.hmm_regime.state} ({swingPred.hmm_regime.confidence_pct}%)
                 </Badge>
-                {swingPred.walk_forward?.accuracy_10d_pct != null && (
-                  <Badge variant="secondary" className="font-mono">
-                    Walk-Forward 10D Hit Rate: {swingPred.walk_forward.accuracy_10d_pct}% (n={swingPred.walk_forward.sample_count})
+                {swingPred.walk_forward?.cross_sectional_oos_top10_pct != null ? (
+                  <Badge variant="secondary" className="font-mono" title="Purged Walk-Forward Cross-Sectional Top-Decile vs Bottom-Decile Accuracy">
+                    OOS Top-10%: {swingPred.walk_forward.cross_sectional_oos_top10_pct}% · Bot-10% Dn: {swingPred.walk_forward.cross_sectional_oos_bot10_down_pct ?? "—"}%
                   </Badge>
+                ) : (
+                  swingPred.walk_forward?.accuracy_10d_pct != null && (
+                    <Badge variant="secondary" className="font-mono">
+                      Walk-Forward 10D Hit Rate: {swingPred.walk_forward.accuracy_10d_pct}% (n={swingPred.walk_forward.sample_count})
+                    </Badge>
+                  )
                 )}
               </div>
             </CardTitle>
@@ -418,6 +590,39 @@ export default function TechnicalsGuardPage() {
                 </div>
               ))}
             </div>
+
+            {/* Triple-Barrier Execution Setup (+2.0 ATR vs -1.2 ATR within 12D) */}
+            {swingPred.triple_barrier && (
+              <div className="rounded-lg border border-primary/20 bg-primary/5 p-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="flex items-center gap-2 font-semibold">
+                  <Target className="h-4 w-4 text-primary" />
+                  <span>Triple-Barrier Setup (+2.0 ATR before -1.2 ATR · 12 Trading Days)</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-4 font-mono">
+                  <span className="text-emerald-600 dark:text-emerald-400">
+                    Target: <b>₹{swingPred.triple_barrier.target_price}</b> (+{swingPred.triple_barrier.target_pct}%)
+                  </span>
+                  <span className="text-rose-600 dark:text-rose-400">
+                    Stop: <b>₹{swingPred.triple_barrier.stop_price}</b> ({swingPred.triple_barrier.stop_pct}%)
+                  </span>
+                  <span>
+                    Hit Target First: <b>{swingPred.triple_barrier.prob_target_first}%</b>
+                  </span>
+                  <span
+                    className={
+                      swingPred.triple_barrier.expected_r >= 0.15
+                        ? "text-emerald-600 dark:text-emerald-400 font-bold"
+                        : swingPred.triple_barrier.expected_r < 0
+                          ? "text-rose-600 dark:text-rose-400 font-bold"
+                          : "font-bold"
+                    }
+                  >
+                    Exp: {swingPred.triple_barrier.expected_r >= 0 ? "+" : ""}
+                    {swingPred.triple_barrier.expected_r}R
+                  </span>
+                </div>
+              </div>
+            )}
 
             {/* 4 Edge Module Breakdown */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
@@ -552,6 +757,186 @@ export default function TechnicalsGuardPage() {
                 </div>
               </div>
             </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Top High-Conviction Setups & Purged OOS / Live Model Scorecard */}
+      {(topSetups || scorecard) && (
+        <Card className="border-border">
+          <CardHeader className="pb-3">
+            <CardTitle className="flex flex-wrap items-center justify-between gap-2 text-base">
+              <span className="flex items-center gap-2">
+                <Trophy className="h-5 w-5 text-amber-500" />
+                Top High-Conviction Setups &amp; Hybrid v2 Model Scorecard
+              </span>
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                {scorecard?.model_meta && (
+                  <Badge variant="outline" className="font-mono">
+                    {scorecard.model_meta.stock_count} Stocks · {scorecard.model_meta.feature_count} Feats · Purge {scorecard.model_meta.purge_gap_bars}d
+                  </Badge>
+                )}
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 text-xs gap-1"
+                  onClick={() => void handleRetrainModel()}
+                  disabled={trainingModel}
+                >
+                  <RefreshCw className={`h-3 w-3 ${trainingModel ? "animate-spin" : ""}`} />
+                  {trainingModel ? "Retraining v2..." : "Retrain v2 Model"}
+                </Button>
+              </div>
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {/* OOS & Live Ledger KPI Summary */}
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
+              <div className="rounded-lg border p-3 bg-muted/30">
+                <div className="text-muted-foreground">Purged OOS 10D Top-10%</div>
+                <div className="text-lg font-bold font-mono text-emerald-600 dark:text-emerald-400">
+                  {scorecard?.model_meta?.oos_metrics?.d10?.top_10_win_rate_pct ?? "—"}%
+                </div>
+                <div className="text-[11px] font-mono text-muted-foreground">
+                  Top-5%: {scorecard?.model_meta?.oos_metrics?.d10?.top_5_win_rate_pct ?? "—"}% · Spread{" "}
+                  {scorecard?.model_meta?.oos_metrics?.d10?.long_short_spread_10d_pct != null
+                    ? `+${scorecard.model_meta.oos_metrics.d10.long_short_spread_10d_pct}%`
+                    : "—"}
+                </div>
+              </div>
+              <div className="rounded-lg border p-3 bg-muted/30">
+                <div className="text-muted-foreground">Purged OOS 10D Bot-10% Dn</div>
+                <div className="text-lg font-bold font-mono text-rose-600 dark:text-rose-400">
+                  {scorecard?.model_meta?.oos_metrics?.d10?.bottom_10_down_rate_pct ?? "—"}%
+                </div>
+                <div className="text-[11px] font-mono text-muted-foreground">
+                  OOS n={scorecard?.model_meta?.oos_metrics?.d10?.oos_samples?.toLocaleString() ?? "—"} · AUC{" "}
+                  {scorecard?.model_meta?.oos_metrics?.d10?.auc ?? "—"}
+                </div>
+              </div>
+              <div className="rounded-lg border p-3 bg-muted/30">
+                <div className="text-muted-foreground">Triple-Barrier Top-10%</div>
+                <div className="text-lg font-bold font-mono">
+                  {scorecard?.model_meta?.oos_metrics?.tb12?.top_10_win_rate_pct ?? "—"}%
+                </div>
+                <div className="text-[11px] font-mono text-muted-foreground">
+                  Exp R: {scorecard?.model_meta?.oos_metrics?.tb12?.top_10_expectancy_r != null
+                    ? `${scorecard.model_meta.oos_metrics.tb12.top_10_expectancy_r >= 0 ? "+" : ""}${scorecard.model_meta.oos_metrics.tb12.top_10_expectancy_r}R`
+                    : "—"} (+2 / -1.2 ATR)
+                </div>
+              </div>
+              <div className="rounded-lg border p-3 bg-muted/30">
+                <div className="text-muted-foreground">Live Ledger Auto-Grader</div>
+                <div className="text-lg font-bold font-mono">
+                  {scorecard?.live_ledger?.hit_rate_10d_pct != null
+                    ? `${scorecard.live_ledger.hit_rate_10d_pct}%`
+                    : `${scorecard?.live_ledger?.total_logged ?? 0} Logged`}
+                </div>
+                <div className="text-[11px] font-mono text-muted-foreground">
+                  {scorecard?.live_ledger?.graded_10d_count
+                    ? `${scorecard.live_ledger.graded_10d_count} graded 10D · TB Avg ${scorecard.live_ledger.tb_avg_r ?? "—"}R`
+                    : `${scorecard?.live_ledger?.total_logged ?? 0} live forecasts queued for +5/10/20D grading`}
+                </div>
+              </div>
+            </div>
+
+            {/* Bullish & Bearish High-Conviction Setup Lists */}
+            {topSetups && (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
+                <div className="rounded-lg border p-3 space-y-2">
+                  <div className="flex items-center justify-between font-semibold text-emerald-700 dark:text-emerald-300">
+                    <span>Top Bullish High-Conviction Setups ({topSetups.bullish_setups?.length ?? 0})</span>
+                    <span className="font-mono text-[10px] text-muted-foreground">Click ticker to analyze</span>
+                  </div>
+                  {topSetups.bullish_setups && topSetups.bullish_setups.length > 0 ? (
+                    <div className="space-y-1.5">
+                      {topSetups.bullish_setups.slice(0, 6).map((st) => (
+                        <button
+                          key={`bull-${st.ticker}`}
+                          type="button"
+                          onClick={() => {
+                            setSymbol(st.ticker);
+                            void handleAnalyze(st.ticker);
+                          }}
+                          className="w-full text-left flex flex-wrap items-center justify-between gap-2 rounded border px-2.5 py-1.5 hover:bg-emerald-500/10 transition-colors"
+                        >
+                          <div className="flex items-center gap-1.5">
+                            <b className="font-mono">{st.ticker}</b>
+                            <Badge variant="outline" className="text-[9px] h-4 px-1 border-emerald-500/40 text-emerald-700 dark:text-emerald-300">
+                              {st.conviction_tier || st.forecast_bias}
+                            </Badge>
+                          </div>
+                          <div className="font-mono text-[11px] flex items-center gap-2">
+                            <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                              10D UP {st.prob_up_10d}%
+                            </span>
+                            {st.expected_r != null && (
+                              <span className="text-muted-foreground">
+                                {st.expected_r >= 0 ? "+" : ""}{st.expected_r}R
+                              </span>
+                            )}
+                            {st.target_price != null && (
+                              <span className="text-muted-foreground">T ₹{st.target_price}</span>
+                            )}
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-muted-foreground">No high-conviction bullish setups in current chop regime.</p>
+                  )}
+                </div>
+
+                <div className="rounded-lg border p-3 space-y-2">
+                  <div className="flex items-center justify-between font-semibold text-rose-700 dark:text-rose-300">
+                    <span>Top Bearish / Distribution Warnings ({topSetups.bearish_setups?.length ?? 0})</span>
+                    <span className="font-mono text-[10px] text-muted-foreground">Click ticker to inspect</span>
+                  </div>
+                  {topSetups.bearish_setups && topSetups.bearish_setups.length > 0 ? (
+                    <div className="space-y-1.5">
+                      {topSetups.bearish_setups.slice(0, 6).map((st) => (
+                        <button
+                          key={`bear-${st.ticker}`}
+                          type="button"
+                          onClick={() => {
+                            setSymbol(st.ticker);
+                            void handleAnalyze(st.ticker);
+                          }}
+                          className="w-full text-left flex flex-wrap items-center justify-between gap-2 rounded border px-2.5 py-1.5 hover:bg-rose-500/10 transition-colors"
+                        >
+                          <div className="flex items-center gap-1.5">
+                            <b className="font-mono">{st.ticker}</b>
+                            <Badge variant="outline" className="text-[9px] h-4 px-1 border-rose-500/40 text-rose-700 dark:text-rose-300">
+                              {st.conviction_tier || st.forecast_bias}
+                            </Badge>
+                          </div>
+                          <div className="font-mono text-[11px] flex items-center gap-2">
+                            <span className="text-rose-600 dark:text-rose-400 font-semibold">
+                              10D DN {(100 - st.prob_up_10d).toFixed(1)}%
+                            </span>
+                            {st.hmm_state && <span className="text-muted-foreground">{st.hmm_state}</span>}
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-muted-foreground">No strong bearish warnings across cached universe.</p>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Top Feature Importances */}
+            {scorecard?.model_meta?.top_features && scorecard.model_meta.top_features.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span className="font-semibold text-muted-foreground mr-1">Top Predictive Features:</span>
+                {scorecard.model_meta.top_features.slice(0, 8).map((f) => (
+                  <Badge key={f.feature} variant="outline" className="font-mono text-[10px] h-5">
+                    {f.feature}: {f.importance_pct}%
+                  </Badge>
+                ))}
+              </div>
+            )}
           </CardContent>
         </Card>
       )}

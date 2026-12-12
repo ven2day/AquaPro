@@ -28,6 +28,12 @@ def get_db_path() -> str:
     return os.path.join(os.path.abspath(os.path.expanduser(home)), "trading_agent.db")
 
 
+def get_models_dir() -> str:
+    """Return directory for persisted ML artifacts, honoring runtime home overrides."""
+    home = os.getenv("AQUAPRO_HOME") or os.getenv("TRADINGAGENTS_HOME") or DEFAULT_HOME
+    return os.path.join(os.path.abspath(os.path.expanduser(home)), "models")
+
+
 # Compatibility for callers that display the default path. Database I/O uses
 # get_db_path() so temporary test homes work even when env is set after import.
 DB_PATH = get_db_path()
@@ -472,6 +478,43 @@ def ensure_db():
                 created_at TEXT DEFAULT (datetime('now'))
             );
 
+            -- Swing Predictor v2 live ledger & auto-graded 5D/10D/20D/Triple-Barrier outcomes
+            CREATE TABLE IF NOT EXISTS swing_predictions (
+                ticker TEXT NOT NULL,
+                prediction_date TEXT NOT NULL,
+                price_at_pred REAL NOT NULL,
+                forecast_bias TEXT NOT NULL,
+                conviction_tier TEXT NOT NULL,
+                model_version TEXT NOT NULL DEFAULT 'lgbm_v2',
+                prob_up_5d REAL,
+                prob_up_10d REAL,
+                prob_up_20d REAL,
+                prob_triple_barrier REAL,
+                expected_10d_median_pct REAL,
+                atr_14 REAL,
+                target_price REAL,
+                stop_price REAL,
+                hmm_state TEXT,
+                vcp_score REAL,
+                deliv_zscore REAL,
+                mansfield_rs_pct REAL,
+                drivers_json TEXT,
+                actual_5d_price REAL,
+                actual_5d_ret_pct REAL,
+                hit_5d INTEGER,
+                actual_10d_price REAL,
+                actual_10d_ret_pct REAL,
+                hit_10d INTEGER,
+                actual_20d_price REAL,
+                actual_20d_ret_pct REAL,
+                hit_20d INTEGER,
+                tb_outcome TEXT,
+                tb_r_multiple REAL,
+                created_at TEXT DEFAULT (datetime('now')),
+                updated_at TEXT DEFAULT (datetime('now')),
+                PRIMARY KEY (ticker, prediction_date)
+            );
+
             -- Relational & hot-query indexes
             CREATE INDEX IF NOT EXISTS idx_analysis_history_ticker_created
                 ON analysis_history(ticker, created_at DESC);
@@ -505,6 +548,8 @@ def ensure_db():
                 ON forward_test_trades(strategy, ticker, signal_date);
             CREATE INDEX IF NOT EXISTS idx_ai_ops_created
                 ON ai_ops_calls(created_at DESC, id DESC);
+            CREATE INDEX IF NOT EXISTS idx_swing_predictions_date_conv
+                ON swing_predictions(prediction_date DESC, conviction_tier);
         """)
     _migrate_paper_trades_columns()
     _migrate_recommender_backtests_columns()

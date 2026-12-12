@@ -815,6 +815,7 @@ def evaluate_swing_arrays(
     bench_closes: Optional[np.ndarray] = None,
     bench_dates: Optional[list[str]] = None,
     delivery_data: Optional[dict[str, Any]] = None,
+    ml_v2_override: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     clean = _clean_sym(symbol)
     n = len(closes)
@@ -919,6 +920,75 @@ def evaluate_swing_arrays(
     d20 = _predict_horizon(X, closes, 20, extra_log_odds=edge_odds * 0.85)
     wf = _compute_walk_forward_accuracy(X, closes, horizon=10)
 
+    # Blend Cross-Sectional LightGBM v2 + Isotonic calibration when trained & available
+    ml_v2 = ml_v2_override
+    if ml_v2 is None and n >= 65:
+        try:
+            from backend.swing_ml import predict_batch_ml_v2
+            ml_v2 = predict_batch_ml_v2({clean: (highs, lows, closes, volumes, dates)}).get(clean)
+        except Exception:
+            ml_v2 = None
+
+    model_version = "logistic_v1"
+    if isinstance(ml_v2, dict) and ml_v2.get("prob_up_10d") is not None:
+        model_version = "lgbm_v2"
+        # Institutional delivery / SMC / divergence edge adjustment on top of LightGBM v2
+        edge_pts = max(-6.0, min(6.0, edge_odds * 6.0))
+        for hk, mk in (("d5", "prob_up_5d"), ("d10", "prob_up_10d"), ("d20", "prob_up_20d")):
+            hz = locals()[hk]
+            v2_p = float(ml_v2[mk])
+            v1_p = float(hz["prob_up"])
+            blended = round(max(16.0, min(84.0, 0.72 * v2_p + 0.28 * v1_p + edge_pts * 0.35)))
+            hz["prob_up"] = int(blended)
+            hz["prob_down"] = int(100 - blended)
+            hz["v2_lgbm_prob_up"] = round(v2_p, 1)
+
+        oos_bm = ml_v2.get("oos_benchmark") or {}
+        wf["model_version"] = "lgbm_v2"
+        wf["cross_sectional_oos_all_pct"] = oos_bm.get("all_bar_accuracy_pct")
+        wf["cross_sectional_oos_top10_pct"] = oos_bm.get("top_10_win_rate_pct")
+        wf["cross_sectional_oos_bot10_down_pct"] = oos_bm.get("bottom_10_down_rate_pct")
+        wf["tb_top10_win_rate_pct"] = oos_bm.get("tb_top_10_win_rate_pct")
+        wf["tb_top10_expectancy_r"] = oos_bm.get("tb_top_10_expectancy_r")
+        wf["brier_score"] = oos_bm.get("brier_score")
+        wf["oos_samples"] = oos_bm.get("oos_samples")
+
+        triple_barrier = {
+            "prob_target_first": ml_v2["prob_triple_barrier"],
+            "target_price": ml_v2["target_price"],
+            "stop_price": ml_v2["stop_price"],
+            "target_pct": ml_v2["target_pct"],
+            "stop_pct": ml_v2["stop_pct"],
+            "atr_14": ml_v2["atr_14"],
+            "expected_r": ml_v2["expected_r"],
+            "horizon_days": 12,
+        }
+    else:
+        # Clean ATR fallback for Triple-Barrier levels when v2 artifact isn't present
+        if n >= 15:
+            tr_a = np.maximum(
+                highs[-14:] - lows[-14:],
+                np.maximum(np.abs(highs[-14:] - closes[-15:-1]), np.abs(lows[-14:] - closes[-15:-1])),
+            )
+            atr_val = float(np.mean(tr_a))
+        else:
+            atr_val = cur_price * 0.015
+        atr_val = max(atr_val, cur_price * 0.008)
+        tgt_px = round(cur_price + 2.0 * atr_val, 2)
+        stp_px = round(max(0.05, cur_price - 1.2 * atr_val), 2)
+        tb_p = max(20.0, min(70.0, round(float(d10["prob_up"]) * 0.78, 1)))
+        exp_r = round((tb_p / 100.0) * (2.0 / 1.2) - (1.0 - tb_p / 100.0), 2)
+        triple_barrier = {
+            "prob_target_first": tb_p,
+            "target_price": tgt_px,
+            "stop_price": stp_px,
+            "target_pct": round((tgt_px / cur_price - 1.0) * 100.0, 2) if cur_price > 0 else 0.0,
+            "stop_pct": round((stp_px / cur_price - 1.0) * 100.0, 2) if cur_price > 0 else 0.0,
+            "atr_14": round(atr_val, 2),
+            "expected_r": exp_r,
+            "horizon_days": 12,
+        }
+
     if d10["prob_down"] >= 62:
         warnings.append(f"10D Downside probability elevated ({d10['prob_down']}%)")
 
@@ -944,24 +1014,38 @@ def evaluate_swing_arrays(
         or (sweep is not None and int(sweep.get("age_bars") or 99) <= 4)
     )
 
+    try:
+        from backend.swing_ml import classify_conviction_tier
+        conviction_tier = classify_conviction_tier(
+            float(p10),
+            prob_triple_barrier=float(triple_barrier["prob_target_first"]),
+            is_pre_move=is_pre_move,
+            expected_r=float(triple_barrier["expected_r"]),
+        )
+    except Exception:
+        conviction_tier = "MODERATE UP" if p10 >= 54 else ("MODERATE DOWN" if p10 <= 46 else "NO EDGE / SKIP")
+
     if forecast_bias in ("STRONG UP", "UP"):
-        advance_signal = f"Upside bias ({p10}% 10D Up) — {', '.join(drivers[:3]) or hmm_state}"
+        advance_signal = f"{conviction_tier} ({p10}% 10D Up) — {', '.join(drivers[:3]) or hmm_state}"
     elif forecast_bias in ("STRONG DOWN", "DOWN"):
-        advance_signal = f"Downside risk ({d10['prob_down']}% 10D Down) — {', '.join(drivers[:3]) or hmm_state}"
+        advance_signal = f"{conviction_tier} ({d10['prob_down']}% 10D Down) — {', '.join(drivers[:3]) or hmm_state}"
     else:
-        advance_signal = f"Balanced / Coiling ({p10}% 10D Up) — {', '.join(drivers[:3]) or hmm_state}"
+        advance_signal = f"{conviction_tier} ({p10}% 10D Up) — {', '.join(drivers[:3]) or hmm_state}"
 
     return {
         "symbol": normalize_ticker(clean),
         "ticker": clean,
         "as_of_date": as_of,
         "price": cur_price,
+        "model_version": model_version,
+        "conviction_tier": conviction_tier,
         "forecast_bias": forecast_bias,
         "is_pre_move": is_pre_move,
         "advance_signal": advance_signal,
         "early_drivers": drivers[:5],
         "early_warnings": warnings[:4],
         "horizons": {"d5": d5, "d10": d10, "d20": d20},
+        "triple_barrier": triple_barrier,
         "walk_forward": wf,
         "hmm_regime": hmm,
         "delivery": delivery_data,
@@ -985,8 +1069,11 @@ def to_compact_swing_summary(full: dict[str, Any]) -> dict[str, Any]:
     smc = full.get("smc_structure") or {}
     hmm = full.get("hmm_regime") or {}
     wf = full.get("walk_forward") or {}
+    tb = full.get("triple_barrier") or {}
 
     return {
+        "model_version": full.get("model_version") or "logistic_v1",
+        "conviction_tier": full.get("conviction_tier") or "NO EDGE / SKIP",
         "forecast_bias": full.get("forecast_bias"),
         "is_pre_move": bool(full.get("is_pre_move")),
         "advance_signal": full.get("advance_signal"),
@@ -997,7 +1084,9 @@ def to_compact_swing_summary(full: dict[str, Any]) -> dict[str, Any]:
         "prob_up_20d": d20.get("prob_up"),
         "expected_10d_median_pct": d10.get("expected_median_pct"),
         "expected_10d_range": [d10.get("range_p25_pct"), d10.get("range_p75_pct")],
+        "triple_barrier": tb,
         "wf_accuracy_10d_pct": wf.get("accuracy_10d_pct"),
+        "oos_top10_win_pct": wf.get("cross_sectional_oos_top10_pct"),
         "hmm_state": hmm.get("state"),
         "hmm_confidence_pct": hmm.get("confidence_pct"),
         "deliv_pct": deliv.get("latest_deliv_pct"),
@@ -1019,7 +1108,7 @@ def predict_symbol_move(symbol: str, *, hist=None, force_refresh: bool = False) 
     """Single-symbol full Cash Equity Move Prediction (cached briefly via fast_store)."""
     clean = _clean_sym(symbol)
     norm = normalize_ticker(clean)
-    cache_key = f"swing:pred:{clean}"
+    cache_key = f"swing:pred:v2:{clean}"
     if hist is None and not force_refresh and not os.environ.get("PYTEST_CURRENT_TEST"):
         cached = fast_get(cache_key)
         if isinstance(cached, dict) and cached.get("ticker") == clean:
@@ -1071,6 +1160,11 @@ def predict_symbol_move(symbol: str, *, hist=None, force_refresh: bool = False) 
             fast_set(cache_key, payload, ttl_seconds=600)
         except Exception:
             pass
+        try:
+            from backend.swing_ml import record_swing_predictions
+            record_swing_predictions([payload])
+        except Exception:
+            pass
     return payload
 
 
@@ -1083,16 +1177,19 @@ def enrich_universe_with_swing_predictions(by_ticker: dict[str, dict]) -> dict[s
     use_cache = not os.environ.get("PYTEST_CURRENT_TEST")
     enriched = 0
     pre_move_count = 0
+    model_version = "logistic_v1"
     uncached: list[str] = []
 
     if use_cache:
         for tkr in tickers:
-            cached = fast_get(f"swing:compact:{_clean_sym(tkr)}")
+            cached = fast_get(f"swing:compact:v2:{_clean_sym(tkr)}")
             if isinstance(cached, dict) and cached.get("prob_up_10d") is not None:
                 item = by_ticker.get(tkr)
                 if item is not None:
                     item["swing_forecast"] = cached
                     enriched += 1
+                    if cached.get("model_version") == "lgbm_v2":
+                        model_version = "lgbm_v2"
                     if cached.get("is_pre_move"):
                         pre_move_count += 1
                 continue
@@ -1103,6 +1200,7 @@ def enrich_universe_with_swing_predictions(by_ticker: dict[str, dict]) -> dict[s
     if not uncached:
         return {
             "enabled": True,
+            "model_version": model_version,
             "enriched_count": enriched,
             "pre_move_count": pre_move_count,
             "delivery_matched": enriched,
@@ -1117,31 +1215,57 @@ def enrich_universe_with_swing_predictions(by_ticker: dict[str, dict]) -> dict[s
 
     deliv_map = get_delivery_metrics_batch(uncached)
 
-    def _run_one(tkr: str) -> tuple[str, Optional[dict[str, Any]]]:
+    # Pre-decode OHLCV arrays once per ticker so LightGBM v2 cross-sectional batching has exact universe ranks
+    decoded_arrays: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[str]]] = {}
+    ml_input: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[str]]] = {}
+    for tkr in uncached:
         norm = normalize_ticker(tkr)
         rows = rows_by_sym.get(norm)
         if not rows or len(rows) < 35:
-            return tkr, None
+            continue
         o, h, l, c, v, dates = _rows_to_arrays(rows)
         if len(c) < 35:
-            return tkr, None
+            continue
+        decoded_arrays[tkr] = (o, h, l, c, v, dates)
+        ml_input[_clean_sym(tkr)] = (h, l, c, v, dates)
+
+    ml_v2_map: dict[str, dict[str, Any]] = {}
+    if ml_input:
+        try:
+            from backend.swing_ml import predict_batch_ml_v2
+            ml_v2_map = predict_batch_ml_v2(ml_input)
+            if ml_v2_map:
+                model_version = "lgbm_v2"
+        except Exception:
+            ml_v2_map = {}
+
+    def _run_one(tkr: str) -> tuple[str, Optional[dict[str, Any]], Optional[dict[str, Any]]]:
+        arrs = decoded_arrays.get(tkr)
+        if not arrs:
+            return tkr, None, None
+        o, h, l, c, v, dates = arrs
+        clean = _clean_sym(tkr)
         full = evaluate_swing_arrays(
             tkr, o, h, l, c, v, dates,
             bench_closes=bench_closes,
             bench_dates=bench_dates,
-            delivery_data=deliv_map.get(_clean_sym(tkr)) or {"available": False, "accumulation_tag": "UNAVAILABLE"},
+            delivery_data=deliv_map.get(clean) or {"available": False, "accumulation_tag": "UNAVAILABLE"},
+            ml_v2_override=ml_v2_map.get(clean),
         )
-        return tkr, to_compact_swing_summary(full)
+        return tkr, to_compact_swing_summary(full), full
 
+    full_to_record: list[dict[str, Any]] = []
     with ThreadPoolExecutor(max_workers=8) as pool:
-        for tkr, summary in pool.map(_run_one, uncached):
+        for tkr, summary, full in pool.map(_run_one, uncached):
             if summary is None:
                 continue
             if use_cache:
                 try:
-                    fast_set(f"swing:compact:{_clean_sym(tkr)}", summary, ttl_seconds=600)
+                    fast_set(f"swing:compact:v2:{_clean_sym(tkr)}", summary, ttl_seconds=600)
                 except Exception:
                     pass
+            if full is not None:
+                full_to_record.append(full)
             item = by_ticker.get(tkr)
             if item is not None:
                 item["swing_forecast"] = summary
@@ -1149,8 +1273,16 @@ def enrich_universe_with_swing_predictions(by_ticker: dict[str, dict]) -> dict[s
                 if summary.get("is_pre_move"):
                     pre_move_count += 1
 
+    if use_cache and full_to_record:
+        try:
+            from backend.swing_ml import record_swing_predictions
+            record_swing_predictions(full_to_record)
+        except Exception:
+            pass
+
     return {
         "enabled": True,
+        "model_version": model_version,
         "enriched_count": enriched,
         "pre_move_count": pre_move_count,
         "delivery_matched": len(deliv_map),

@@ -120,7 +120,20 @@ export interface DhanIntelligenceSummary {
   cas_window_active?: boolean;
 }
 
+export interface TripleBarrierPlan {
+  prob_target_first?: number;
+  target_price?: number;
+  stop_price?: number;
+  target_pct?: number;
+  stop_pct?: number;
+  atr_14?: number;
+  expected_r?: number;
+  horizon_days?: number;
+}
+
 export interface SwingForecastCompact {
+  model_version?: "lgbm_v2" | "logistic_v1" | string;
+  conviction_tier?: "HIGH CONVICTION UP" | "MODERATE UP" | "NO EDGE / SKIP" | "MODERATE DOWN" | "HIGH CONVICTION DOWN" | string;
   forecast_bias?: "STRONG UP" | "UP" | "NEUTRAL" | "DOWN" | "STRONG DOWN";
   is_pre_move?: boolean;
   advance_signal?: string;
@@ -131,7 +144,9 @@ export interface SwingForecastCompact {
   prob_up_20d?: number;
   expected_10d_median_pct?: number;
   expected_10d_range?: [number, number];
+  triple_barrier?: TripleBarrierPlan;
   wf_accuracy_10d_pct?: number | null;
+  oos_top10_win_pct?: number | null;
   hmm_state?: "ACCUMULATION" | "MARKUP" | "DISTRIBUTION" | "MARKDOWN" | string;
   hmm_confidence_pct?: number;
   deliv_pct?: number | null;

@@ -252,3 +252,127 @@ def test_full_evaluator_and_api_endpoint_and_portfolio(monkeypatch):
             )
         assert review["holdings"][0]["early_warnings"] == ["Bearish RSI/OBV divergence detected"]
         assert len(review["insights"]["early_warning_holdings"]) == 1
+
+
+def test_swing_ml_v2_training_prediction_ledger_and_endpoints(tmp_path, monkeypatch):
+    from backend.db import ensure_db
+    from backend.swing_ml import (
+        get_swing_scorecard,
+        predict_batch_ml_v2,
+        record_swing_predictions,
+        refresh_swing_prediction_outcomes,
+        train_swing_lgbm_v2,
+    )
+    from backend.swing_predictor import evaluate_swing_arrays
+
+    monkeypatch.setenv("AQUAPRO_HOME", str(tmp_path))
+    monkeypatch.setenv("TRADINGAGENTS_HOME", str(tmp_path))
+    monkeypatch.delenv("TRADINGAGENTS_AUTH_PASSWORD", raising=False)
+    monkeypatch.delenv("TRADINGAGENTS_LOCAL_AUTH_SECRET", raising=False)
+    monkeypatch.setenv("TRADINGAGENTS_ENV", "local")
+    monkeypatch.setenv("TRADINGAGENTS_AUTH_MODE", "local")
+    monkeypatch.setenv("TRADINGAGENTS_AUTH_SECRET", "test-auth-secret-not-for-production")
+    monkeypatch.setenv("TRADINGAGENTS_AUTH_USERNAME", "test-user")
+    ensure_db()
+
+    # Build 6 synthetic 520-bar equity series so purged walk-forward splits have ample bars across all horizons
+    rows_by_sym = {}
+    arrays_for_pred = {}
+    symbols = ["ALPHA", "BETA", "GAMMA", "DELTA", "EPSILON", "ZETA"]
+    for idx_s, sym in enumerate(symbols):
+        drift = 0.25 if idx_s % 2 == 0 else -0.05
+        o, h, l, c, v, dates = _make_ohlcv(n=520, drift=drift, seed=100 + idx_s)
+        rows = [
+            [dates[k], round(float(o[k]), 2), round(float(h[k]), 2), round(float(l[k]), 2), round(float(c[k]), 2), int(v[k])]
+            for k in range(len(c))
+        ]
+        rows_by_sym[f"{sym}.NS"] = rows
+        arrays_for_pred[sym] = (h, l, c, v, dates)
+
+    meta = train_swing_lgbm_v2(rows_by_sym=rows_by_sym, save_artifact=True)
+    assert meta["model_version"] == "lgbm_v2"
+    assert meta["stock_count"] == 6
+    assert "d10" in meta["oos_metrics"]
+    assert "tb12" in meta["oos_metrics"]
+
+    preds = predict_batch_ml_v2(arrays_for_pred)
+    assert set(preds.keys()) == set(symbols)
+    for sym, p in preds.items():
+        assert 10.0 <= p["prob_up_10d"] <= 90.0
+        assert p["target_price"] > p["stop_price"]
+
+    # Full evaluator picks up saved lgbm_v2 artifact automatically
+    h0, l0, c0, v0, d0 = arrays_for_pred["ALPHA"]
+    o0 = np.roll(c0, 1)
+    o0[0] = c0[0]
+    full_eval = evaluate_swing_arrays("ALPHA", o0, h0, l0, c0, v0, d0, delivery_data={"available": False})
+    assert full_eval["model_version"] == "lgbm_v2"
+    assert full_eval["conviction_tier"] in (
+        "HIGH CONVICTION UP",
+        "MODERATE UP",
+        "NO EDGE / SKIP",
+        "MODERATE DOWN",
+        "HIGH CONVICTION DOWN",
+    )
+    assert full_eval["triple_barrier"]["target_price"] > full_eval["price"] > full_eval["triple_barrier"]["stop_price"]
+
+    # Ledger persistence + automated grading at +5D / +10D / +20D / TB12
+    import orjson
+    from backend.db import get_db
+
+    # Seed ALPHA.NS OHLCV in cache and insert a historical prediction at bar index -30 (clear bullish up trend ahead)
+    idx_hist = -30
+    pred_dt = d0[idx_hist]
+    entry_px = float(c0[idx_hist])
+    with get_db() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO market_ohlcv_cache (symbol, period, interval, fetched_at, ohlcv_json) VALUES (?, '2y', '1d', datetime('now'), ?)",
+            ("ALPHA.NS", orjson.dumps(rows_by_sym["ALPHA.NS"]).decode()),
+        )
+
+    fake_hist_pred = dict(full_eval)
+    fake_hist_pred["as_of_date"] = pred_dt
+    fake_hist_pred["price"] = entry_px
+    fake_hist_pred["forecast_bias"] = "STRONG UP"
+    fake_hist_pred["conviction_tier"] = "HIGH CONVICTION UP"
+    fake_hist_pred["triple_barrier"] = {
+        "prob_target_first": 55.0,
+        "target_price": round(entry_px + 2.0, 2),
+        "stop_price": round(entry_px - 50.0, 2),
+        "atr_14": 10.0,
+    }
+    inserted = record_swing_predictions([fake_hist_pred])
+    assert inserted == 1
+    assert record_swing_predictions([fake_hist_pred]) == 0  # idempotent
+
+    grade_res = refresh_swing_prediction_outcomes()
+    assert grade_res["updated"] == 1
+    scorecard = get_swing_scorecard()
+    assert scorecard["model_trained"] is True
+    assert scorecard["live_ledger"]["total_logged"] == 1
+    assert scorecard["live_ledger"]["graded_10d_count"] == 1
+    assert scorecard["live_ledger"]["tb_graded_count"] == 1
+    assert scorecard["live_ledger"]["recent_predictions"][0]["tb_outcome"] is not None
+
+    # Authenticated API tests for /api/aquapro/predict/scorecard & /api/aquapro/predict/top-setups
+    with fresh_test_client() as client:
+        login(client)
+        headers = csrf_headers(client)
+        r_sc = client.get("/api/aquapro/predict/scorecard", headers=headers)
+        assert r_sc.status_code == 200
+        assert r_sc.json()["model_trained"] is True
+
+        fake_top = {
+            "universe": "nifty100_plus_csv",
+            "total_scanned": 10,
+            "enriched_count": 10,
+            "model_version": "lgbm_v2",
+            "bullish_setups": [{"ticker": "ALPHA", "prob_up_10d": 63.0, "conviction_tier": "HIGH CONVICTION UP"}],
+            "bearish_setups": [],
+            "pre_move_coils": [],
+        }
+        with patch("backend.swing_ml.get_top_conviction_setups", return_value=fake_top):
+            r_ts = client.get("/api/aquapro/predict/top-setups", headers=headers)
+            assert r_ts.status_code == 200
+            assert r_ts.json()["model_version"] == "lgbm_v2"
+

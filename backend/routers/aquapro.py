@@ -41,6 +41,25 @@ def get_technicals(symbol: str, period: str = "6mo"):
     return analyze_symbol_technicals(symbol, period=period)
 
 
+@router.get("/predict/scorecard")
+def get_swing_scorecard_endpoint():
+    from backend.swing_ml import get_swing_scorecard
+    return get_swing_scorecard()
+
+
+@router.post("/predict/train")
+def train_swing_model_endpoint():
+    from backend.swing_ml import train_swing_lgbm_v2
+    meta = train_swing_lgbm_v2(save_artifact=True)
+    return {"status": "trained", "meta": meta}
+
+
+@router.get("/predict/top-setups")
+def get_swing_top_setups_endpoint(universe: str = "nifty100_plus_csv", limit: int = 12):
+    from backend.swing_ml import get_top_conviction_setups
+    return get_top_conviction_setups(universe=universe, limit=max(1, min(30, limit)))
+
+
 @router.get("/predict/{symbol}")
 def get_swing_prediction(symbol: str, force_refresh: bool = False):
     from backend.swing_predictor import predict_symbol_move

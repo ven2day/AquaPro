@@ -666,6 +666,22 @@ export const getAquaProTechnicals = (symbol: string, period = "6mo") =>
 export const getSwingPrediction = (symbol: string, forceRefresh = false) =>
   fetchAPI(`/api/aquapro/predict/${encodeURIComponent(symbol)}${forceRefresh ? "?force_refresh=true" : ""}`);
 
+export const getSwingScorecard = () =>
+  fetchAPI(`/api/aquapro/predict/scorecard`);
+
+export const trainSwingModel = () =>
+  fetchAPI(`/api/aquapro/predict/train`, {
+    method: "POST",
+    body: JSON.stringify({}),
+    timeoutMs: 120000,
+  });
+
+export const getSwingTopSetups = (universe = "nifty100_plus_csv", limit = 10) =>
+  fetchAPI(
+    `/api/aquapro/predict/top-setups?universe=${encodeURIComponent(universe)}&limit=${limit}`,
+    { timeoutMs: 30000 },
+  );
+
 export const evaluateAquaProProtection = (data: {
   symbol: string;
   avg_buy?: number;
