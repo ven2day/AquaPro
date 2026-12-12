@@ -50,7 +50,7 @@ export function UniversePicker({
   className = "",
   showUploadButton = true,
 }: UniversePickerProps) {
-  const { items, fetchUniverses, saveCsvUniverse, removeCustomUniverse } = useUniverseStore();
+  const { items, loaded, fetchUniverses, saveCsvUniverse, removeCustomUniverse } = useUniverseStore();
   const [modalOpen, setModalOpen] = useState(false);
   const [editingSlug, setEditingSlug] = useState<string | null>(null);
   const [name, setName] = useState("");
@@ -63,6 +63,15 @@ export function UniversePicker({
   useEffect(() => {
     void fetchUniverses();
   }, [fetchUniverses]);
+
+  useEffect(() => {
+    if (loaded && items.length > 0 && value && !items.some((u) => u.slug === value)) {
+      const fallback = items.some((u) => u.slug === "nifty100_plus_csv")
+        ? "nifty100_plus_csv"
+        : items[0].slug;
+      onChange(fallback);
+    }
+  }, [loaded, items, value, onChange]);
 
   const customItems = items.filter((u) => u.is_custom);
   const sectorItems = items.filter((u) => u.is_sector);

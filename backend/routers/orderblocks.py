@@ -38,7 +38,7 @@ from backend.tredye_client import (
     get_tredye_status,
     save_tredye_config,
 )
-from backend.universe_store import resolve_universe_tickers
+from backend.universe_store import canonicalize_universe_slug, resolve_universe_tickers
 from tradingagents.utils.market_calendar import IST, is_market_open
 
 logger = logging.getLogger("aquapro.orderblocks_router")
@@ -431,6 +431,7 @@ def get_orderblock_terminal(
 
     sector_filter = (sector or "ALL").strip()
 
+    universe = canonicalize_universe_slug(universe, base_universes=UNIVERSES, default_key="nifty100")
     tickers = resolve_universe_tickers(universe, base_universes=UNIVERSES, default_key="nifty100")
     real_mc = getattr(get_history, "__module__", "") == "backend.market_cache"
     if real_mc:

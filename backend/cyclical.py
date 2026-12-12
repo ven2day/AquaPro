@@ -695,7 +695,12 @@ def scan_seasonal_opportunities(
     next_month = 1 if target_month == 12 else target_month + 1
     next2_month = 1 if next_month == 12 else next_month + 1
 
-    universe_key = (universe or "nifty100_plus_csv").strip().lower()
+    from backend.universe_store import canonicalize_universe_slug
+
+    universe_key = canonicalize_universe_slug(
+        (universe or "nifty100_plus_csv").strip().lower(),
+        default_key="nifty100_plus_csv",
+    )
     cache_key = (universe_key, years_int, target_month, current_year)
     now = time.monotonic()
     with _OPPORTUNITIES_LOCK:
@@ -961,4 +966,14 @@ def warm_cyclical_caches() -> None:
         analyze_sector_rotation(months=3, ytd=True)
     except Exception:
         pass
+
+
+def invalidate_universe_cache(universe: str) -> None:
+    """Drop in-memory cyclical opportunity cache entries for a given universe slug."""
+    key = (universe or "").strip().lower()
+    if not key:
+        return
+    with _OPPORTUNITIES_LOCK:
+        for k in [k for k in list(_OPPORTUNITIES_CACHE.keys()) if str(k[0]).strip().lower() == key]:
+            _OPPORTUNITIES_CACHE.pop(k, None)
 

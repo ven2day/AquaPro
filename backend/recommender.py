@@ -801,6 +801,9 @@ def recommend(
         record_active_watch,
     )
     from backend.fast_store import fast_get, fast_invalidate, fast_set
+    from backend.universe_store import canonicalize_universe_slug
+
+    universe = canonicalize_universe_slug(universe, base_universes=UNIVERSES, default_key="nifty100")
 
     iv = _normalize_interval(interval)
     is_intraday = iv in ("2h", "4h")

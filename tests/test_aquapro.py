@@ -609,9 +609,26 @@ def test_custom_csv_universe_available_everywhere(isolated_home, monkeypatch):
             assert rec_res.json()["universe"] == slug
             assert rec_res.json()["total_analyzed"] == 2
 
+        import json
+        from backend.db import get_setting
+        from backend.fast_store import fast_get, fast_set
+        from backend.market_cache import _LAST_BULK_REFRESH
+        from backend.universe_store import canonicalize_universe_slug
+
+        fast_set(f"swing:top_setups:{slug}:12", {"universe": slug, "bullish_setups": []}, ttl_seconds=600)
+        assert slug in _LAST_BULK_REFRESH
+
         del_res = client.delete(f"/api/scanner/universes/custom/{slug}", headers=headers)
         assert del_res.status_code == 200
         assert del_res.json()["ok"] is True
+
+        assert fast_get(f"swing:top_setups:{slug}:12") is None
+        assert slug not in _LAST_BULK_REFRESH
+        raw_bulk = get_setting("market_bulk_refresh_report") or "{}"
+        assert slug not in (json.loads(raw_bulk).get("by_universe") or {})
+        raw_cfg = get_setting("auto_scan_config") or "{}"
+        assert (json.loads(raw_cfg).get("universe") or "") != slug
+        assert canonicalize_universe_slug(slug, default_key="nifty100") == "nifty100"
 
 
 def test_fast_store_cache_and_nan_safety(isolated_home):

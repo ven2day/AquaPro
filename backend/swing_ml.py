@@ -1145,15 +1145,16 @@ def get_swing_scorecard() -> dict[str, Any]:
 
 def get_top_conviction_setups(universe: str = "nifty100_plus_csv", limit: int = 12) -> dict[str, Any]:
     """Scan cached universe and return top ranked HIGH CONVICTION UP and DOWN setups."""
+    from backend.recommender import UNIVERSES
+    from backend.swing_predictor import enrich_universe_with_swing_predictions
+    from backend.universe_store import canonicalize_universe_slug, resolve_universe_tickers
+
+    universe = canonicalize_universe_slug(universe, base_universes=UNIVERSES, default_key="nifty100")
     cache_key = f"swing:top_setups:{universe}:{limit}"
     if not os.environ.get("PYTEST_CURRENT_TEST"):
         cached = fast_get(cache_key)
         if isinstance(cached, dict) and cached.get("universe") == universe:
             return cached
-
-    from backend.recommender import UNIVERSES
-    from backend.swing_predictor import enrich_universe_with_swing_predictions
-    from backend.universe_store import resolve_universe_tickers
 
     tickers = resolve_universe_tickers(universe, base_universes=UNIVERSES, default_key="nifty100")
     if not os.environ.get("PYTEST_CURRENT_TEST") and tickers:

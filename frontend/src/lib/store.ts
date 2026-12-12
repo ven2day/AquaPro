@@ -591,6 +591,22 @@ export const useUniverseStore = create<UniverseStoreState>((set, get) => ({
     try {
       const res = (await getScannerUniverses()) as { items?: UniverseOption[] };
       if (Array.isArray(res?.items) && res.items.length > 0) {
+        const validSlugs = new Set(res.items.map((u) => u.slug));
+        const customCount = res.items.filter((u) => u.is_custom).length;
+        const wf = useRecommendationWorkflowStore.getState();
+        const fallback = validSlugs.has("nifty100_plus_csv")
+          ? "nifty100_plus_csv"
+          : (res.items[0]?.slug || "nifty100");
+        if (!wf.universe || !validSlugs.has(wf.universe)) {
+          wf.setUniverse(fallback);
+        }
+        if (
+          wf.data &&
+          ((wf.data.universe && !validSlugs.has(wf.data.universe)) ||
+            (customCount === 0 && (wf.data.universe_breakdown?.custom_lists_count ?? 0) > 0))
+        ) {
+          wf.clearRecommendations();
+        }
         set({ items: res.items, loaded: true });
       }
     } catch {
@@ -604,6 +620,18 @@ export const useUniverseStore = create<UniverseStoreState>((set, get) => ({
   },
   removeCustomUniverse: async (slug: string) => {
     await deleteCustomUniverse(slug);
+    const norm = slug.trim().toLowerCase();
+    const wf = useRecommendationWorkflowStore.getState();
+    if ((wf.universe || "").trim().toLowerCase() === norm) {
+      wf.setUniverse("nifty100_plus_csv");
+    }
+    if (
+      wf.data &&
+      ((wf.data.universe || "").trim().toLowerCase() === norm ||
+        wf.data.universe === "nifty100_plus_csv")
+    ) {
+      wf.clearRecommendations();
+    }
     await get().fetchUniverses(true);
   },
 }));

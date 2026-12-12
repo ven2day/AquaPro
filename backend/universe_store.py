@@ -242,8 +242,18 @@ def save_custom_universe(
     try:
         from backend.fast_store import fast_invalidate
 
-        fast_invalidate(f"recommend:{target_slug}")
-        fast_invalidate(f"recommend:{COMBINED_NIFTY100_CSV_SLUG}")
+        for u_slug in (target_slug, COMBINED_NIFTY100_CSV_SLUG):
+            fast_invalidate(f"recommend:{u_slug}")
+            fast_invalidate(f"swing:top_setups:{u_slug}:")
+            fast_invalidate(f"cyclical:opp:v2:{u_slug}:")
+        fast_invalidate("daily_verdict")
+    except Exception:
+        pass
+    try:
+        from backend.cyclical import invalidate_universe_cache
+
+        invalidate_universe_cache(target_slug)
+        invalidate_universe_cache(COMBINED_NIFTY100_CSV_SLUG)
     except Exception:
         pass
     if not os.environ.get("PYTEST_CURRENT_TEST"):
@@ -276,8 +286,35 @@ def delete_custom_universe(slug: str) -> dict[str, Any]:
     try:
         from backend.fast_store import fast_invalidate
 
-        fast_invalidate(f"recommend:{key}")
-        fast_invalidate(f"recommend:{COMBINED_NIFTY100_CSV_SLUG}")
+        for u_slug in (key, COMBINED_NIFTY100_CSV_SLUG):
+            fast_invalidate(f"recommend:{u_slug}")
+            fast_invalidate(f"swing:top_setups:{u_slug}:")
+            fast_invalidate(f"cyclical:opp:v2:{u_slug}:")
+        fast_invalidate("daily_verdict")
+    except Exception:
+        pass
+    try:
+        from backend.cyclical import invalidate_universe_cache
+
+        invalidate_universe_cache(key)
+        invalidate_universe_cache(COMBINED_NIFTY100_CSV_SLUG)
+    except Exception:
+        pass
+    try:
+        from backend.market_cache import purge_universe_cache
+
+        purge_universe_cache(key)
+    except Exception:
+        pass
+    try:
+        from backend.db import get_setting, set_setting
+
+        raw_cfg = get_setting("auto_scan_config")
+        if raw_cfg:
+            parsed_cfg = json.loads(raw_cfg)
+            if isinstance(parsed_cfg, dict) and str(parsed_cfg.get("universe") or "").strip().lower() == key:
+                parsed_cfg["universe"] = COMBINED_NIFTY100_CSV_SLUG
+                set_setting("auto_scan_config", json.dumps(parsed_cfg))
     except Exception:
         pass
     return {"ok": True, "slug": key}
@@ -357,6 +394,20 @@ def get_all_universes(base_universes: dict[str, list[str]] | None = None) -> dic
         if k not in merged:
             merged[k] = list(v)
     return merged
+
+
+def canonicalize_universe_slug(
+    universe: str,
+    base_universes: dict[str, list[str]] | None = None,
+    default_key: str = "nifty100",
+) -> str:
+    merged = get_all_universes(base_universes=base_universes)
+    key = (universe or default_key).strip().lower()
+    if key in merged:
+        return key
+    if default_key in merged:
+        return default_key
+    return "nifty50" if "nifty50" in merged else next(iter(merged.keys()), default_key)
 
 
 def resolve_universe_tickers(

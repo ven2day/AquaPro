@@ -2080,6 +2080,38 @@ def clear_cache(clear_db: bool = False) -> None:
             pass
 
 
+def purge_universe_cache(universe: str) -> None:
+    """Remove bulk refresh reports and active watch targets for a deleted custom universe."""
+    global _GLOBAL_LAST_REFRESH
+    key = (universe or "").strip().lower()
+    if not key:
+        return
+    removed = False
+    with _CACHE_LOCK:
+        for k in [
+            k
+            for k in list(_LAST_BULK_REFRESH.keys())
+            if str(k).strip().lower() == key or str(k).strip().lower().startswith(f"{key}:")
+        ]:
+            _LAST_BULK_REFRESH.pop(k, None)
+            removed = True
+        if _GLOBAL_LAST_REFRESH and str(_GLOBAL_LAST_REFRESH.get("universe") or "").strip().lower() == key:
+            _GLOBAL_LAST_REFRESH = None
+            if _LAST_BULK_REFRESH:
+                newest = max(
+                    _LAST_BULK_REFRESH.values(),
+                    key=lambda r: str((r or {}).get("refreshed_at") or ""),
+                    default=None,
+                )
+                if isinstance(newest, dict):
+                    _GLOBAL_LAST_REFRESH = dict(newest)
+            removed = True
+        for tk in [tk for tk in list(_ACTIVE_UI_TARGETS.keys()) if str(tk[0]).strip().lower() == key]:
+            _ACTIVE_UI_TARGETS.pop(tk, None)
+    if removed:
+        _persist_bulk_reports()
+
+
 def _live_cache_worker() -> None:
     """Keep active auto-scanner + viewed UI universes/timeframes pre-warmed for live loads."""
     # Give uvicorn a few seconds after startup before doing background pulls
