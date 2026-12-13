@@ -5,22 +5,16 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import {
   authDhanTotp,
-  createKiteSession,
-  disconnectKiteSession,
   getAquaProPortfolioProtection,
   getAquaProSavings,
   getDhanStatus,
   getEquityPortfolioReviewHistory,
-  getKiteLoginUrl,
   getKiteStatus,
   getLatestEquityPortfolioReview,
   getPositions,
   getTelegramStatus,
   runEquityPortfolioReview,
-  saveKiteCredentials,
-  saveTelegramSettings,
   sendLatestEquityPortfolioReviewTelegram,
-  sendTelegramTest,
   sweepAquaProSavings,
 } from "@/lib/api";
 import { PositionsPanel } from "@/components/portfolio/PositionsPanel";
@@ -36,9 +30,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   ExternalLink,
-  KeyRound,
   Loader2,
-  LogOut,
   PieChart,
   PiggyBank,
   RefreshCw,
@@ -637,18 +629,8 @@ function EquityPortfolioAnalysisContent() {
   const [sweeping, setSweeping] = useState(false);
   const [loading, setLoading] = useState(true);
   const [running, setRunning] = useState(false);
-  const [botToken, setBotToken] = useState("");
-  const [chatId, setChatId] = useState("");
-  const [savingTelegram, setSavingTelegram] = useState(false);
   const [sendingTelegram, setSendingTelegram] = useState(false);
   const [refreshingDhan, setRefreshingDhan] = useState(false);
-  const [connectingKite, setConnectingKite] = useState(false);
-  const [kiteRequestToken, setKiteRequestToken] = useState("");
-  const [showKiteCreds, setShowKiteCreds] = useState(false);
-  const [kiteApiKeyInput, setKiteApiKeyInput] = useState("");
-  const [kiteApiSecretInput, setKiteApiSecretInput] = useState("");
-  const [kiteClientIdInput, setKiteClientIdInput] = useState("");
-  const [savingKiteCreds, setSavingKiteCreds] = useState(false);
   const [positionCount, setPositionCount] = useState(0);
 
   const latestReview = latest?.review || null;
@@ -683,36 +665,6 @@ function EquityPortfolioAnalysisContent() {
   };
 
   useEffect(() => {
-    const params = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
-    const reqToken = params?.get("request_token") || "";
-    const kiteFlag = params?.get("kite") || "";
-    const kiteErr = params?.get("kite_error") || "";
-
-    if (reqToken) {
-      window.history.replaceState({}, "", window.location.pathname);
-      setConnectingKite(true);
-      createKiteSession({ request_token: reqToken })
-        .then(() => {
-          toast.success("Zerodha Kite connected (read-only). Click Sync from Kite to import holdings.");
-        })
-        .catch((e: unknown) => {
-          toast.error(errorMessage(e, "Zerodha Kite OAuth exchange failed"));
-        })
-        .finally(() => {
-          setConnectingKite(false);
-          load();
-        });
-      return;
-    }
-
-    if (kiteFlag === "connected") {
-      toast.success("Zerodha Kite connected (read-only). Click Sync from Kite to import holdings.");
-      window.history.replaceState({}, "", window.location.pathname);
-    } else if (kiteErr) {
-      toast.error(`Kite login failed: ${kiteErr}`);
-      window.history.replaceState({}, "", window.location.pathname);
-    }
-
     load();
   }, []);
 
@@ -729,73 +681,6 @@ function EquityPortfolioAnalysisContent() {
     }
   };
 
-  const startKiteOAuth = async () => {
-    setConnectingKite(true);
-    try {
-      const res = (await getKiteLoginUrl()) as { login_url: string };
-      window.location.href = res.login_url;
-    } catch (e: unknown) {
-      toast.error(errorMessage(e, "Failed to start Zerodha Kite login"));
-      setConnectingKite(false);
-    }
-  };
-
-  const exchangeManualKiteToken = async () => {
-    if (!kiteRequestToken.trim()) {
-      toast.error("Paste request_token or full redirect URL first");
-      return;
-    }
-    setConnectingKite(true);
-    try {
-      await createKiteSession({ request_token: kiteRequestToken.trim() });
-      setKiteRequestToken("");
-      toast.success("Zerodha Kite session active (read-only)");
-      await load();
-    } catch (e: unknown) {
-      toast.error(errorMessage(e, "Failed to activate Zerodha Kite session"));
-    } finally {
-      setConnectingKite(false);
-    }
-  };
-
-  const disconnectKite = async () => {
-    setConnectingKite(true);
-    try {
-      await disconnectKiteSession();
-      toast.success("Zerodha Kite session disconnected");
-      await load();
-    } catch (e: unknown) {
-      toast.error(errorMessage(e, "Failed to disconnect Kite session"));
-    } finally {
-      setConnectingKite(false);
-    }
-  };
-
-  const saveKiteCredsForm = async () => {
-    if (!kiteApiKeyInput.trim() && !kiteApiSecretInput.trim() && !kiteClientIdInput.trim()) {
-      toast.error("Enter at least one Kite field to save");
-      return;
-    }
-    setSavingKiteCreds(true);
-    try {
-      await saveKiteCredentials({
-        ...(kiteApiKeyInput.trim() ? { api_key: kiteApiKeyInput.trim() } : {}),
-        ...(kiteApiSecretInput.trim() ? { api_secret: kiteApiSecretInput.trim() } : {}),
-        ...(kiteClientIdInput.trim() ? { user_id: kiteClientIdInput.trim().toUpperCase() } : {}),
-      });
-      setKiteApiKeyInput("");
-      setKiteApiSecretInput("");
-      setKiteClientIdInput("");
-      setShowKiteCreds(false);
-      toast.success("Zerodha Kite credentials saved");
-      await load();
-    } catch (e: unknown) {
-      toast.error(errorMessage(e, "Failed to save Kite credentials"));
-    } finally {
-      setSavingKiteCreds(false);
-    }
-  };
-
   const runReview = async () => {
     setRunning(true);
     try {
@@ -808,33 +693,6 @@ function EquityPortfolioAnalysisContent() {
       load();
     } finally {
       setRunning(false);
-    }
-  };
-
-  const saveTelegram = async () => {
-    setSavingTelegram(true);
-    try {
-      const result = await saveTelegramSettings({ bot_token: botToken, chat_id: chatId, enabled: true }) as TelegramStatus;
-      setTelegramStatus(result);
-      setBotToken("");
-      setChatId("");
-      toast.success("Telegram settings saved");
-    } catch (e: unknown) {
-      toast.error(errorMessage(e, "Failed to save Telegram settings"));
-    } finally {
-      setSavingTelegram(false);
-    }
-  };
-
-  const testTelegram = async () => {
-    setSendingTelegram(true);
-    try {
-      await sendTelegramTest("Trading Agent Telegram notifications are connected.");
-      toast.success("Telegram test sent");
-    } catch (e: unknown) {
-      toast.error(errorMessage(e, "Failed to send Telegram test"));
-    } finally {
-      setSendingTelegram(false);
     }
   };
 
@@ -959,104 +817,35 @@ function EquityPortfolioAnalysisContent() {
           </Card>
         )}
 
-        <Card className={kiteStatus?.token_active ? "border-green-100 dark:border-green-800" : "border-amber-200 dark:border-amber-800"}>
-          <CardContent className="p-4 space-y-3">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div className="flex items-start gap-2">
-                {kiteStatus?.token_active ? (
-                  <CheckCircle2 className="h-4 w-4 text-green-600 mt-0.5 shrink-0" />
-                ) : (
-                  <AlertTriangle className="h-4 w-4 text-amber-500 mt-0.5 shrink-0" />
-                )}
-                <div>
-                  <p className="text-sm font-medium flex items-center gap-2">
-                    {kiteStatus?.token_active
-                      ? "Zerodha Kite connected"
-                      : kiteStatus?.configured
-                        ? "Zerodha Kite session not active"
-                        : "Zerodha Kite not configured"}
-                    <Badge variant="outline" className={statusColors.orange}>READ-ONLY</Badge>
-                  </p>
-                  <p className="text-xs text-muted-foreground mt-0.5">
-                    {kiteStatus?.token_active
-                      ? `Client ${kiteStatus.masked_client_id || "verified"}${kiteStatus.user_name ? ` · ${kiteStatus.user_name}` : ""} · Valid ${kiteStatus.token_date || "today"}`
-                      : kiteStatus?.configured
-                        ? kiteStatus.token_error ||
-                          `API Key ${kiteStatus.masked_api_key || "saved"}${kiteStatus.masked_client_id ? ` · Client ${kiteStatus.masked_client_id}` : ""} · Complete daily Kite login to sync holdings.`
-                        : "Set KITE_API_KEY, KITE_API_SECRET & ZERODHA_CLIENT_ID in .env or save credentials here."}
-                  </p>
-                </div>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {kiteStatus?.configured && (
-                  <Button
-                    size="sm"
-                    variant={kiteStatus.token_active ? "outline" : "default"}
-                    onClick={startKiteOAuth}
-                    disabled={connectingKite}
-                  >
-                    {connectingKite ? <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" /> : <ExternalLink className="h-3.5 w-3.5 mr-1" />}
-                    {kiteStatus.token_active ? "Reconnect" : "Connect Kite"}
-                  </Button>
-                )}
-                {kiteStatus?.token_active && (
-                  <Button size="sm" variant="ghost" onClick={disconnectKite} disabled={connectingKite} title="Disconnect Kite session">
-                    <LogOut className="h-3.5 w-3.5" />
-                  </Button>
-                )}
-                <Button size="sm" variant="outline" onClick={() => setShowKiteCreds((v) => !v)}>
-                  <KeyRound className="h-3.5 w-3.5 mr-1" />
-                  Credentials
-                </Button>
-              </div>
-            </div>
-
-            {kiteStatus?.configured && !kiteStatus?.token_active && (
-              <div className="flex flex-wrap items-center gap-2 pt-1">
-                <Input
-                  aria-label="Kite request_token or redirect URL"
-                  placeholder="Optional: paste request_token or redirect URL"
-                  value={kiteRequestToken}
-                  onChange={(e) => setKiteRequestToken(e.target.value)}
-                  className="h-8 text-xs flex-1 min-w-48"
-                />
-                <Button size="sm" variant="outline" onClick={exchangeManualKiteToken} disabled={connectingKite || !kiteRequestToken.trim()}>
-                  Activate
-                </Button>
-              </div>
-            )}
-
-            {showKiteCreds && (
-              <div className="grid sm:grid-cols-3 gap-2 pt-2 border-t">
-                <Input
-                  placeholder={kiteStatus?.has_api_key ? `API Key (${kiteStatus.masked_api_key})` : "KITE_API_KEY"}
-                  value={kiteApiKeyInput}
-                  onChange={(e) => setKiteApiKeyInput(e.target.value)}
-                  className="h-8 text-xs"
-                />
-                <Input
-                  placeholder={kiteStatus?.has_api_secret ? "API Secret (saved)" : "KITE_API_SECRET"}
-                  type="password"
-                  value={kiteApiSecretInput}
-                  onChange={(e) => setKiteApiSecretInput(e.target.value)}
-                  className="h-8 text-xs"
-                />
-                <div className="flex gap-2">
-                  <Input
-                    placeholder={kiteStatus?.has_client_id ? `Client (${kiteStatus.masked_client_id})` : "ZERODHA_CLIENT_ID"}
-                    value={kiteClientIdInput}
-                    onChange={(e) => setKiteClientIdInput(e.target.value.toUpperCase())}
-                    className="h-8 text-xs"
-                  />
-                  <Button size="sm" onClick={saveKiteCredsForm} disabled={savingKiteCreds}>
-                    {savingKiteCreds ? <Loader2 className="h-3 w-3 animate-spin" /> : "Save"}
-                  </Button>
-                </div>
-                <p className="sm:col-span-3 text-[11px] text-muted-foreground">
-                  Kite Redirect URL: <code>https://nse.ventoday.com/api/kite/callback</code> (.env values override saved UI values).
+        <Card>
+          <CardContent className="p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-2">
+              {kiteStatus?.token_active ? (
+                <CheckCircle2 className="h-4 w-4 text-green-600 mt-0.5 shrink-0" />
+              ) : (
+                <AlertTriangle className="h-4 w-4 text-amber-500 mt-0.5 shrink-0" />
+              )}
+              <div>
+                <p className="text-sm font-medium flex items-center gap-2">
+                  {kiteStatus?.token_active ? "Zerodha Kite connected" : "Zerodha Kite & Telegram"}
+                  <Badge variant="outline" className={statusColors.orange}>READ-ONLY</Badge>
+                </p>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Kite: {kiteStatus?.token_active ? "Active" : "Inactive"} · Telegram: {telegramStatus?.configured ? "Configured" : "Not configured"}
                 </p>
               </div>
-            )}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {telegramStatus?.configured && latestReview && (
+                <Button size="sm" variant="outline" onClick={sendLatestReview} disabled={sendingTelegram}>
+                  {sendingTelegram ? <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" /> : <Send className="h-3.5 w-3.5 mr-1" />}
+                  Send Review
+                </Button>
+              )}
+              <Link href="/settings#integrations" className={buttonVariants({ size: "sm", variant: "outline" })}>
+                Configure in Settings
+              </Link>
+            </div>
           </CardContent>
         </Card>
       </div>
@@ -1066,79 +855,6 @@ function EquityPortfolioAnalysisContent() {
         kiteConnected={!!kiteStatus?.token_active}
         onPositionCountChange={setPositionCount}
       />
-
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base flex items-center gap-2">
-            <Send className="h-4 w-4" /> Telegram notifications
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <p className="text-sm font-medium">
-                {telegramStatus?.configured ? "Telegram is configured" : "Telegram is not configured"}
-              </p>
-              <p className="text-xs text-muted-foreground">
-                {telegramStatus?.configured
-                  ? `Bot ${telegramStatus.masked_bot_token || "saved"} · Chat ${telegramStatus.masked_chat_id || "saved"}`
-                  : "Save your bot token and chat ID to send portfolio reviews."}
-              </p>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={testTelegram}
-                disabled={!telegramStatus?.configured || sendingTelegram}
-              >
-                {sendingTelegram ? <Loader2 className="h-3 w-3 mr-1 animate-spin" /> : <Send className="h-3 w-3 mr-1" />}
-                Test
-              </Button>
-              <Button
-                size="sm"
-                onClick={sendLatestReview}
-                disabled={!telegramStatus?.configured || !latestReview || sendingTelegram}
-              >
-                {sendingTelegram ? <Loader2 className="h-3 w-3 mr-1 animate-spin" /> : <Send className="h-3 w-3 mr-1" />}
-                Send Latest Review
-              </Button>
-            </div>
-          </div>
-
-          <div className="grid md:grid-cols-[1fr_1fr_auto] gap-3 items-end max-w-4xl">
-            <div className="space-y-1">
-              <label htmlFor="tg-bot-token" className="text-xs text-muted-foreground block">
-                Telegram Bot Token
-              </label>
-              <Input
-                id="tg-bot-token"
-                aria-label="Telegram Bot Token"
-                placeholder={telegramStatus?.configured ? "New bot token (optional update)" : "TELEGRAM_BOT_TOKEN"}
-                type="password"
-                value={botToken}
-                onChange={(e) => setBotToken(e.target.value)}
-              />
-            </div>
-            <div className="space-y-1">
-              <label htmlFor="tg-chat-id" className="text-xs text-muted-foreground block">
-                Telegram Chat ID
-              </label>
-              <Input
-                id="tg-chat-id"
-                aria-label="Telegram Chat ID"
-                placeholder={telegramStatus?.configured ? "New chat ID (optional update)" : "TELEGRAM_CHAT_ID"}
-                value={chatId}
-                onChange={(e) => setChatId(e.target.value)}
-              />
-            </div>
-            <Button onClick={saveTelegram} disabled={savingTelegram || !botToken || !chatId}>
-              {savingTelegram ? <Loader2 className="h-3 w-3 mr-1 animate-spin" /> : null}
-              {telegramStatus?.configured ? "Update" : "Save"}
-            </Button>
-          </div>
-        </CardContent>
-      </Card>
 
       {latestReview && (
         <>

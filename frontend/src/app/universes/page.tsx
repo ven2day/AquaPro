@@ -6,9 +6,11 @@ import { useRouter } from "next/navigation";
 import { getSectorUniverses } from "@/lib/api";
 import { useRecommendationWorkflowStore, useUniverseStore } from "@/lib/store";
 import { Badge } from "@/components/ui/badge";
-import { Button, buttonVariants } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { SwingersScreenerPanel } from "@/components/universes/SwingersScreenerPanel";
 import { toast } from "sonner";
 import {
   CopyPlus,
@@ -133,13 +135,6 @@ export default function UniversesDirectoryPage() {
 
         {payload?.all_slug && (
           <div className="flex flex-wrap gap-2">
-            <Link
-              href="/universes/swingers"
-              className={buttonVariants({ variant: "outline", size: "sm", className: "gap-1.5 border-amber-500/40 text-amber-500 hover:bg-amber-500/10" })}
-            >
-              <Flame className="h-3.5 w-3.5" />
-              High-Swing Screener
-            </Link>
             <Button size="sm" onClick={() => jumpWithUniverse(payload.all_slug, "/recommendations")} className="gap-1.5">
               <Radio className="h-3.5 w-3.5" />
               Live Signals (All {payload.total_symbols})
@@ -156,6 +151,17 @@ export default function UniversesDirectoryPage() {
           </div>
         )}
       </div>
+
+      <Tabs defaultValue="sectors" className="space-y-4">
+        <TabsList>
+          <TabsTrigger value="sectors">15 Sector CSVs &amp; Custom Lists</TabsTrigger>
+          <TabsTrigger value="swingers" className="gap-1.5">
+            <Flame className="h-3.5 w-3.5 text-amber-500" />
+            High-Swing Screener
+          </TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="sectors" className="space-y-5 mt-0">
 
       {/* Search Bar */}
       <Card>
@@ -332,6 +338,12 @@ export default function UniversesDirectoryPage() {
           })}
         </div>
       )}
+        </TabsContent>
+
+        <TabsContent value="swingers" className="mt-0">
+          <SwingersScreenerPanel />
+        </TabsContent>
+      </Tabs>
     </div>
   );
 }

@@ -7,7 +7,9 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TickerSearch } from "@/components/TickerSearch";
+import { SupportResistancePanel } from "@/components/technicals/SupportResistancePanel";
 import { evaluateAquaProProtection } from "@/lib/api";
 import { toast } from "sonner";
 import { ShieldCheck } from "lucide-react";
@@ -143,7 +145,14 @@ export default function TechnicalsGuardPage() {
         </div>
       </div>
 
-      {/* Single-Stock Technicals & 8-Layer Guard Bar */}
+      <Tabs defaultValue="matrix" className="space-y-4">
+        <TabsList>
+          <TabsTrigger value="matrix">20+ Technicals &amp; Guard</TabsTrigger>
+          <TabsTrigger value="sr">Support &amp; Resistance / Pivots</TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="matrix" className="space-y-6 mt-0">
+          {/* Single-Stock Technicals & 8-Layer Guard Bar */}
       <Card>
         <CardContent className="pt-6">
           <div className="grid grid-cols-1 md:grid-cols-6 gap-3 items-end">
@@ -265,6 +274,12 @@ export default function TechnicalsGuardPage() {
           </Card>
         </>
       )}
+        </TabsContent>
+
+        <TabsContent value="sr" className="mt-0">
+          <SupportResistancePanel initialTicker={chartSymbol} />
+        </TabsContent>
+      </Tabs>
     </div>
   );
 }

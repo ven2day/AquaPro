@@ -6,6 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { LLMSettings } from "@/components/settings/LLMSettings";
 import { AIOpsPanel } from "@/components/settings/AIOpsPanel";
+import { BrokerAndAlertsSettings } from "@/components/settings/BrokerAndAlertsSettings";
 import { ChevronDown, ShieldCheck } from "lucide-react";
 
 // GET /api/config → backend/app.py get_config(): a whitelisted slice of DEFAULT_CONFIG.
@@ -100,6 +101,9 @@ export default function SettingsPage() {
           </CardContent>
         </Card>
       </div>
+
+      {/* Broker & Notification Integrations (Kite OAuth + Telegram) */}
+      <BrokerAndAlertsSettings />
 
       {/* AI Ops — Per-call cost ledger & USD spending cap */}
       <AIOpsPanel />
