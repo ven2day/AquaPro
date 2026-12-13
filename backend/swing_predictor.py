@@ -1201,7 +1201,7 @@ def predict_symbol_move(symbol: str, *, hist=None, force_refresh: bool = False) 
     return payload
 
 
-def enrich_universe_with_swing_predictions(by_ticker: dict[str, dict]) -> dict[str, Any]:
+def enrich_universe_with_swing_predictions(by_ticker: dict[str, dict], *, force_refresh: bool = False) -> dict[str, Any]:
     """Batch-enrich recommender/portfolio dicts with compact swing_forecast (cached in fast_store)."""
     tickers = [str(k).upper() for k in by_ticker.keys() if k]
     if not tickers:
@@ -1213,7 +1213,7 @@ def enrich_universe_with_swing_predictions(by_ticker: dict[str, dict]) -> dict[s
     model_version = "logistic_v1"
     uncached: list[str] = []
 
-    if use_cache:
+    if use_cache and not force_refresh:
         for tkr in tickers:
             cached = fast_get(f"swing:compact:v2:{_clean_sym(tkr)}")
             if isinstance(cached, dict) and cached.get("prob_up_10d") is not None:

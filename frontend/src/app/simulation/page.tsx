@@ -33,7 +33,6 @@ import {
 } from "@/components/signals/UnifiedSignalView";
 import { ForwardTestingPanel } from "@/components/simulation/ForwardTestingPanel";
 import {
-  StrategyPerformancePanel,
   type PerformanceAllResponse,
 } from "@/components/simulation/StrategyPerformancePanel";
 import {
@@ -64,8 +63,6 @@ import {
   Download,
   Search,
   Rocket,
-  Activity,
-  ShieldCheck,
   ShieldAlert,
   PlusCircle,
   CandlestickChart,
@@ -757,12 +754,11 @@ function isoToday(): string {
   return getISTDateInputValue();
 }
 
-type SimTab = "paper" | "backtest" | "forward" | "strategies";
+type SimTab = "paper" | "backtest" | "forward";
 
 function normalizeSimTab(raw: string | null): SimTab {
   if (raw === "backtest" || raw === "historical") return "backtest";
   if (raw === "forward") return "forward";
-  if (raw === "strategies" || raw === "performance") return "strategies";
   return "paper";
 }
 
@@ -816,7 +812,7 @@ function SimulationPageInner() {
   const setActiveUniverse = workflow.setUniverse;
   const strategyUniverse = activeUniverse;
   const bt_universe = activeUniverse;
-  const [strategyResults, setStrategyResults] = useState<PerformanceAllResponse | null>(null);
+  const [strategyResults] = useState<PerformanceAllResponse | null>(null);
 
   // Progressive disclosure toggles to keep default Simulation view uncluttered
   const [showAiAdvisor, setShowAiAdvisor] = useState(false);
@@ -1219,9 +1215,6 @@ function SimulationPageInner() {
     URL.revokeObjectURL(url);
   };
 
-  const fwdOverall = decisionSummary?.forward?.overall;
-  const fwdTotalPnl = (fwdOverall?.realized_pnl_inr ?? 0) + (fwdOverall?.unrealized_pnl_inr ?? 0);
-  const bestHz = decisionSummary?.best_horizon;
   const p5 = stats?.horizon_5d ?? decisionSummary?.paper?.horizon_5d;
   const p15 = stats?.horizon_15d;
   const p30 = stats?.horizon_30d;
@@ -1268,102 +1261,6 @@ function SimulationPageInner() {
         loading={refreshing}
       />
 
-      {/* 4 Plain-English Mode Selector Tiles */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <button
-          type="button"
-          onClick={() => setManualTab("paper")}
-          className={`text-left rounded-xl border p-3.5 transition-colors ${
-            tab === "paper" ? "border-primary bg-primary/[0.05] shadow-xs" : "border-border bg-card hover:border-primary/40"
-          }`}
-        >
-          <div className="flex items-center justify-between text-xs font-semibold text-foreground">
-            <span>1. My Paper Trades</span>
-            <Activity className="h-4 w-4 text-primary" />
-          </div>
-          <div className="mt-1 flex items-baseline justify-between gap-2">
-            <span className="text-xl font-bold tabular-nums">
-              {stats?.active ?? 0}{" "}
-              <span className="text-xs font-normal text-muted-foreground">open</span>
-            </span>
-            <span className={`text-xs font-semibold tabular-nums ${(p5?.win_rate ?? 0) >= 55 ? "text-emerald-500" : "text-muted-foreground"}`}>
-              {p5?.count ? `${p5.win_rate}% 5d win` : `${trades.length} total`}
-            </span>
-          </div>
-          <p className="text-[11px] text-muted-foreground mt-0.5">
-            Virtual trades you opened manually or from Live Signals
-          </p>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setManualTab("forward")}
-          className={`text-left rounded-xl border p-3.5 transition-colors ${
-            tab === "forward" ? "border-primary bg-primary/[0.05] shadow-xs" : "border-border bg-card hover:border-primary/40"
-          }`}
-        >
-          <div className="flex items-center justify-between text-xs font-semibold text-foreground">
-            <span>2. Live Auto-Paper</span>
-            <ShieldCheck className="h-4 w-4 text-emerald-500" />
-          </div>
-          <div className="mt-1 flex items-baseline justify-between gap-2">
-            <span className={`text-xl font-bold tabular-nums ${fwdTotalPnl >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
-              {fwdTotalPnl >= 0 ? "+" : ""}₹{Math.round(fwdTotalPnl).toLocaleString("en-IN")}
-            </span>
-            <Badge variant="outline" className="text-[10px]">
-              {decisionSummary?.forward?.enabled ? "AUTO ON" : "PAUSED"}
-            </Badge>
-          </div>
-          <p className="text-[11px] text-muted-foreground mt-0.5">
-            Hands-free live paper trades with SL &amp; Target exits
-          </p>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setManualTab("backtest")}
-          className={`text-left rounded-xl border p-3.5 transition-colors ${
-            tab === "backtest" ? "border-primary bg-primary/[0.05] shadow-xs" : "border-border bg-card hover:border-primary/40"
-          }`}
-        >
-          <div className="flex items-center justify-between text-xs font-semibold text-foreground">
-            <span>3. Historical Backtest</span>
-            <BarChart3 className="h-4 w-4 text-emerald-500" />
-          </div>
-          <div className="mt-1 flex items-baseline justify-between gap-2">
-            <span className={`text-xl font-bold tabular-nums ${(bestHz?.win_rate ?? 0) >= 55 ? "text-emerald-500" : ""}`}>
-              {bestHz ? `${bestHz.win_rate}%` : "Run Test"}
-            </span>
-            <span className="text-xs text-muted-foreground">
-              {bestHz ? `Best @ +${bestHz.horizon}` : "3M / 6M / 1Y"}
-            </span>
-          </div>
-          <p className="text-[11px] text-muted-foreground mt-0.5">
-            Replay unified signals on past 1D, 4H, or 2H candles
-          </p>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setManualTab("strategies")}
-          className={`text-left rounded-xl border p-3.5 transition-colors ${
-            tab === "strategies" ? "border-primary bg-primary/[0.05] shadow-xs" : "border-border bg-card hover:border-primary/40"
-          }`}
-        >
-          <div className="flex items-center justify-between text-xs font-semibold text-foreground">
-            <span>4. Strategy Win-Rates</span>
-            <Target className="h-4 w-4 text-violet-500" />
-          </div>
-          <div className="mt-1 flex items-baseline justify-between gap-2">
-            <span className="text-xl font-bold">4 Rules</span>
-            <span className="text-xs text-muted-foreground">30–90d</span>
-          </div>
-          <p className="text-[11px] text-muted-foreground mt-0.5">
-            Compare Breakout vs Volume vs Gap vs Support Bounce
-          </p>
-        </button>
-      </div>
-
       {/* Optional AI Trade Advisor Drawer */}
       {showAiAdvisor && (
         <SimulationAdvisorDeck
@@ -1387,9 +1284,6 @@ function SimulationPageInner() {
           </TabsTrigger>
           <TabsTrigger value="backtest" className="text-xs font-medium">
             3. Historical Backtest
-          </TabsTrigger>
-          <TabsTrigger value="strategies" className="text-xs font-medium">
-            4. Strategy Win-Rates
           </TabsTrigger>
         </TabsList>
 
@@ -3252,16 +3146,6 @@ function SimulationPageInner() {
         {/* === LIVE AUTO-PAPER (FORWARD TESTING) === */}
         <TabsContent value="forward" className="space-y-4">
           <ForwardTestingPanel backtestResults={strategyResults} fallbackUniverse={strategyUniverse} />
-        </TabsContent>
-
-          {/* === 4-STRATEGY WIN RATES === */}
-        <TabsContent value="strategies" className="space-y-4">
-          <StrategyPerformancePanel
-            results={strategyResults}
-            onResults={setStrategyResults}
-            universe={strategyUniverse}
-            onUniverseChange={setActiveUniverse}
-          />
         </TabsContent>
       </Tabs>
 

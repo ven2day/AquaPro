@@ -1,7 +1,7 @@
 """Recommendation Engine API — combines all strategies into ranked trade ideas."""
 
 from fastapi import APIRouter, Query
-from backend.recommender import recommend, _analyze_stock
+from backend.recommender import recommend, recommend_single
 
 router = APIRouter(prefix="/api/recommend", tags=["recommend"])
 
@@ -34,7 +34,7 @@ def analyze_single_stock(
     include_forming: bool = Query(True, description="Include live forming 2h/4h bar"),
 ):
     """Get recommendation for a single stock."""
-    result = _analyze_stock(
+    result = recommend_single(
         ticker,
         force_refresh=force_refresh,
         interval=interval,

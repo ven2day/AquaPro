@@ -805,7 +805,7 @@ def predict_batch_ml_v2(
         mkt_ret20 = float(np.median(r20_arr))
         mkt_ret5 = float(np.median(X_mat[:, 1]))
         mkt_ret60 = float(np.median(X_mat[:, 4]))
-        mkt_vol20 = float(np.median(X_mat[:, 10])) * 0.7
+        mkt_vol20 = float(ctx_by_date.get(dates_latest[-1], fallback_ctx)[3]) if dates_latest else float(fallback_ctx[3])
         mkt_br50 = float(np.mean(above50_vals))
         X_mat[:, 20] = X_mat[:, 3] - mkt_ret20
         X_mat[:, 21] = X_mat[:, 4] - mkt_ret60
@@ -1039,21 +1039,36 @@ def refresh_swing_prediction_outcomes() -> dict[str, int]:
             if row["tb_outcome"] is None and row["target_price"] and row["stop_price"] and idx + 12 < len(c):
                 tgt = float(row["target_price"])
                 stp = float(row["stop_price"])
-                risk = max(entry_px - stp, entry_px * 0.005)
                 hw = h[idx + 1 : idx + 13]
                 lw = l[idx + 1 : idx + 13]
-                stp_hits = np.flatnonzero(lw <= stp)
-                tgt_hits = np.flatnonzero(hw >= tgt)
-                if len(tgt_hits) > 0 and (len(stp_hits) == 0 or tgt_hits[0] < stp_hits[0]):
-                    tb_out = "TARGET_HIT"
-                    tb_r = round((tgt - entry_px) / risk, 2)
-                elif len(stp_hits) > 0:
-                    tb_out = "STOP_HIT"
-                    tb_r = -1.0
+                if is_bear:
+                    risk = max(stp - entry_px, entry_px * 0.005)
+                    stp_hits = np.flatnonzero(hw >= stp)
+                    tgt_hits = np.flatnonzero(lw <= tgt)
+                    if len(tgt_hits) > 0 and (len(stp_hits) == 0 or tgt_hits[0] < stp_hits[0]):
+                        tb_out = "TARGET_HIT"
+                        tb_r = round((entry_px - tgt) / risk, 2)
+                    elif len(stp_hits) > 0:
+                        tb_out = "STOP_HIT"
+                        tb_r = -1.0
+                    else:
+                        end_px = float(c[idx + 12])
+                        tb_out = "EXPIRED_POS" if end_px <= entry_px else "EXPIRED_NEG"
+                        tb_r = round((entry_px - end_px) / risk, 2)
                 else:
-                    end_px = float(c[idx + 12])
-                    tb_out = "EXPIRED_POS" if end_px >= entry_px else "EXPIRED_NEG"
-                    tb_r = round((end_px - entry_px) / risk, 2)
+                    risk = max(entry_px - stp, entry_px * 0.005)
+                    stp_hits = np.flatnonzero(lw <= stp)
+                    tgt_hits = np.flatnonzero(hw >= tgt)
+                    if len(tgt_hits) > 0 and (len(stp_hits) == 0 or tgt_hits[0] < stp_hits[0]):
+                        tb_out = "TARGET_HIT"
+                        tb_r = round((tgt - entry_px) / risk, 2)
+                    elif len(stp_hits) > 0:
+                        tb_out = "STOP_HIT"
+                        tb_r = -1.0
+                    else:
+                        end_px = float(c[idx + 12])
+                        tb_out = "EXPIRED_POS" if end_px >= entry_px else "EXPIRED_NEG"
+                        tb_r = round((end_px - entry_px) / risk, 2)
                 sets.extend(["tb_outcome = ?", "tb_r_multiple = ?"])
                 params.extend([tb_out, tb_r])
 

@@ -31,7 +31,9 @@ from backend.db import get_db, get_setting, set_setting
 # DEFAULT_WEIGHTS key. Must stay in sync with backend/recommender.py.
 SIGNAL_TYPE_TO_KEY = {
     "Gap Up (Filled)": "gap_up_filled",
+    "Gap Up (Held)": "gap_up_filled",
     "Gap Up (Unfilled)": "gap_up_open",
+    "Gap Up (Filled / Fade)": "gap_up_open",
     "Gap Down (Filled - Reversal)": "gap_down_filled",
     "Gap Down (Unfilled)": "gap_down_open",
     "Volume Spike (Bullish)": "volume_bullish",
@@ -281,13 +283,12 @@ def compute_signal_performance_by_regime(
                 continue
             sig_type = sig.get("type")
             sig_dir = sig.get("direction")
-            if not sig_type or sig_type in seen_in_trade:
+            if not sig_type:
                 continue
-            seen_in_trade.add(sig_type)
-
             key = SIGNAL_TYPE_TO_KEY.get(sig_type)
-            if not key:
+            if not key or key in seen_in_trade:
                 continue
+            seen_in_trade.add(key)
 
             sig_bucket = agg.setdefault(key, {})
             r_bucket = sig_bucket.setdefault(
@@ -395,13 +396,12 @@ def compute_signal_performance(
                 continue
             sig_type = sig.get("type")
             sig_dir = sig.get("direction")
-            if not sig_type or sig_type in seen_types_in_trade:
+            if not sig_type:
                 continue
-            seen_types_in_trade.add(sig_type)
-
             key = SIGNAL_TYPE_TO_KEY.get(sig_type)
-            if not key:
+            if not key or key in seen_types_in_trade:
                 continue
+            seen_types_in_trade.add(key)
 
             bucket = agg.setdefault(
                 key,
@@ -546,6 +546,15 @@ def get_tuned_weights() -> dict[str, float]:
     return {}
 
 
+def _invalidate_signal_caches() -> None:
+    try:
+        from backend.fast_store import fast_invalidate
+        fast_invalidate("recommend:")
+        fast_invalidate("daily_verdict:")
+    except Exception:
+        pass
+
+
 def apply_tuned_weights(
     window_days: int = 90,
     only_keys: Optional[list[str]] = None,
@@ -578,12 +587,14 @@ def apply_tuned_weights(
         })
 
     set_setting(TUNED_WEIGHTS_KEY, json.dumps(new_weights))
+    _invalidate_signal_caches()
     return {"applied": applied, "active_overrides": new_weights, "source": perf.get("source")}
 
 
 def reset_tuned_weights() -> None:
     """Clear all weight overrides — recommender falls back to DEFAULT_WEIGHTS."""
     set_setting(TUNED_WEIGHTS_KEY, None)
+    _invalidate_signal_caches()
 
 
 def get_active_weights() -> dict[str, float]:
@@ -714,6 +725,7 @@ def apply_regime_weights(
             })
 
     set_setting(REGIME_WEIGHTS_KEY, json.dumps(new_regime_weights))
+    _invalidate_signal_caches()
     return {
         "applied": applied_per_regime,
         "active_regime_weights": new_regime_weights,
@@ -724,6 +736,7 @@ def apply_regime_weights(
 def reset_regime_weights() -> None:
     """Clear all per-regime overrides — falls back to base tuned weights."""
     set_setting(REGIME_WEIGHTS_KEY, None)
+    _invalidate_signal_caches()
 
 
 def get_active_weights_for_regime(regime: Optional[str]) -> dict[str, float]:

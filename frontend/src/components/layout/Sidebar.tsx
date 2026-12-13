@@ -53,31 +53,26 @@ type NavMenuGroup = {
 };
 
 const PRIMARY_NAV_LINKS: NavItem[] = [
-  { href: "/", label: "Today", icon: Home, hint: "Daily verdict & desk overview" },
-  { href: "/predictor", label: "Predict", icon: Radar, hint: "5D/10D/20D Hybrid LGBM v2 Move Predictor & Scorecard" },
+  { href: "/", label: "Today", icon: Home, hint: "Daily verdict, top picks & next-day queue" },
+  { href: "/recommendations", label: "Signals", icon: Radio, hint: "Unified live signals, strategy filters & movers" },
+  { href: "/predictor", label: "Predict", icon: Radar, hint: "5D/10D/20D swing move predictor & scorecard" },
 ];
 
-const SIGNALS_SCAN_SECTION: NavSection[] = [
+const RESEARCH_SECTION: NavSection[] = [
   {
-    heading: "Screener & Sector Watchlists",
+    heading: "Charts, Flow & AI",
     items: [
-      { href: "/recommendations", label: "Live Signals", icon: Radio, hint: "NIFTY 100 + Sector/CSV unified live signals" },
-      { href: "/strategies", label: "Strategy Families", icon: Target, hint: "6 canonical strategy families & 60D win rates" },
-      { href: "/scanner", label: "Threshold Scanner", icon: Search, hint: "Custom Gap / Volume / Breakout rules" },
-      { href: "/universes", label: "Sector & CSV Lists", icon: Layers, hint: "15 NSE Sector CSVs (619 stocks) & custom watchlists" },
-      { href: "/universes/swingers", label: "High-Swing Screener", icon: Flame, hint: "Most frequent big swingers & choppy stocks across 619 symbols" },
+      { href: "/technicals", label: "Technicals & Charts", icon: ShieldCheck, hint: "Interactive charts, 20+ indicators & capital guard" },
+      { href: "/orderblocks", label: "Order Blocks & Flow", icon: Layers, hint: "OB zones, volume profile & flow confluence" },
+      { href: "/analysis", label: "Deep AI Analysis", icon: Brain, hint: "Multi-agent AI bull/bear debate & journal" },
     ],
   },
-];
-
-const CHARTS_TECH_SECTION: NavSection[] = [
   {
-    heading: "Deep Symbol Inspection",
+    heading: "Scan & Seasonality",
     items: [
-      { href: "/charts", label: "Interactive Charts", icon: CandlestickChart, hint: "2H / 4H / 1D TradingView charts & 40+ indicators" },
-      { href: "/technicals", label: "Technicals & Guard", icon: ShieldCheck, hint: "20+ indicator matrix & single-stock 8-layer guard" },
-      { href: "/orderblocks", label: "Order Blocks & Flow", icon: Layers, hint: "Volume-at-Price ladders, OB zones & Flow Confluence" },
-      { href: "/analysis", label: "Deep AI Analysis", icon: Brain, hint: "10-agent AI bull/bear debate & trade journal" },
+      { href: "/scanner", label: "Threshold Scanner", icon: Search, hint: "Custom Gap / Volume / Breakout rules" },
+      { href: "/universes", label: "Watchlists & Swingers", icon: Flame, hint: "15 NSE Sector CSVs & high-swing screener" },
+      { href: "/strategies/cyclical", label: "Seasonality", icon: Target, hint: "Monthly seasonality & sector rotation" },
     ],
   },
 ];
@@ -86,15 +81,15 @@ const PORTFOLIO_LAB_SECTION: NavSection[] = [
   {
     heading: "Capital & Simulation",
     items: [
-      { href: "/equity-portfolio-analysis", label: "Portfolio, Guard & Vault", icon: PieChart, hint: "Broker holdings, 8-layer guard, sectors & 50/50 vault" },
-      { href: "/simulation", label: "Simulation & Backtest", icon: FlaskConical, hint: "Paper trades, auto-paper forward test & 1Y backtests" },
+      { href: "/equity-portfolio-analysis", label: "Portfolio & Guard", icon: PieChart, hint: "Holdings, 8-layer guard & sector risk" },
+      { href: "/simulation", label: "Simulation & Backtest", icon: FlaskConical, hint: "Paper trades, auto-paper & 1Y backtests" },
     ],
   },
   {
-    heading: "Calibration, Feeds & News",
+    heading: "Calibration & Feeds",
     items: [
-      { href: "/signals", label: "Calibration & Models", icon: Brain, hint: "Signal weights, AI Council weights, verdict & memory" },
-      { href: "/dhan", label: "DhanHQ v2 Hub", icon: Zap, hint: "Broker auth, CAS closing auction & NSE movers" },
+      { href: "/signals", label: "Calibration & Tuning", icon: Brain, hint: "Signal weights, verdict checks & AI council" },
+      { href: "/dhan", label: "DhanHQ & CAS", icon: Zap, hint: "Broker auth, CAS closing auction & NSE movers" },
       { href: "/news", label: "Market News", icon: Newspaper, hint: "Indian market RSS & Dhan sentiment" },
     ],
   },
@@ -102,16 +97,10 @@ const PORTFOLIO_LAB_SECTION: NavSection[] = [
 
 const TOP_GROUPS: NavMenuGroup[] = [
   {
-    id: "signals-scan",
-    label: "Signals & Scan",
-    icon: Radio,
-    sections: SIGNALS_SCAN_SECTION,
-  },
-  {
-    id: "charts-tech",
-    label: "Charts & Tech",
+    id: "research",
+    label: "Research",
     icon: CandlestickChart,
-    sections: CHARTS_TECH_SECTION,
+    sections: RESEARCH_SECTION,
   },
   {
     id: "portfolio-lab",
@@ -123,8 +112,7 @@ const TOP_GROUPS: NavMenuGroup[] = [
 
 const ALL_MOBILE_GROUPS: { title?: string; items: NavItem[] }[] = [
   { title: "CORE WORKFLOW", items: PRIMARY_NAV_LINKS },
-  { title: "SIGNALS & SCAN", items: SIGNALS_SCAN_SECTION[0].items },
-  { title: "CHARTS & TECHNICALS", items: CHARTS_TECH_SECTION[0].items },
+  { title: "RESEARCH", items: [...RESEARCH_SECTION[0].items, ...RESEARCH_SECTION[1].items] },
   { title: "PORTFOLIO & LAB", items: [...PORTFOLIO_LAB_SECTION[0].items, ...PORTFOLIO_LAB_SECTION[1].items] },
   { items: [{ href: "/settings", label: "Settings", icon: Settings }] },
 ];
@@ -381,8 +369,8 @@ export function Sidebar() {
                 aria-hidden="true"
               />
               {aiBudget
-                ? `AI $${aiBudget.remaining_usd.toFixed(2)}/$${aiBudget.limit_usd.toFixed(0)} · DhanHQ`
-                : "AI Budget · DhanHQ"}
+                ? `AI: $${aiBudget.remaining_usd.toFixed(2)}/$${aiBudget.limit_usd.toFixed(0)}`
+                : "AI Budget"}
             </Link>
             <div className="w-24 sm:w-28">
               <ThemeToggle />
@@ -459,8 +447,8 @@ export function Sidebar() {
                   aria-hidden="true"
                 />
                 {aiBudget
-                  ? `AI $${aiBudget.remaining_usd.toFixed(2)}/$${aiBudget.limit_usd.toFixed(0)} · DhanHQ`
-                  : "AI Budget · DhanHQ"}
+                  ? `AI: $${aiBudget.remaining_usd.toFixed(2)}/$${aiBudget.limit_usd.toFixed(0)}`
+                  : "AI Budget"}
               </span>
             </Link>
             <button

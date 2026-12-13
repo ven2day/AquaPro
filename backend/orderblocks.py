@@ -394,7 +394,10 @@ def locate_actionable_order_block(
             )
             primary = cands[0]
         else:
-            active_any = [ob for ob in enriched if not ob["invalidated"] and ob["status"] != "MITIGATED"]
+            active_any = [
+                ob for ob in enriched
+                if not ob["invalidated"] and ob["status"] != "MITIGATED" and ob["on_valid_side"]
+            ]
             primary = active_any[0] if active_any else None
 
     zones_for_chart = [

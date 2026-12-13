@@ -869,14 +869,13 @@ def _reclassify_item(item: dict[str, Any], new_score: float) -> None:
     else:
         direction = "NEUTRAL"
 
-    aligned = max(bull_count, bear_count)
+    aligned = bull_count if rounded >= 0 else bear_count
     confidence = "HIGH" if (aligned >= 4 or abs(rounded) >= 5.5) else ("MEDIUM" if aligned >= 2 else "LOW")
     abs_score = abs(rounded)
-    score_edge = min(abs_score * 4.0, 30.0)
-    alignment_bonus = min(aligned * 2.0, 15.0)
-    prob = int(round(min(50.0 + score_edge + alignment_bonus, 88.0), 0))
-    if abs_score < 2.0:
-        prob = 50
+    raw_prob = 50.0 + min(abs_score * 3.5, 22.0) + min(aligned * 2.0, 12.0)
+    if direction == "NEUTRAL":
+        raw_prob = min(raw_prob, 54.0)
+    prob = int(round(min(max(raw_prob, 50.0), 85.0), 0))
 
     item["score"] = rounded
     item["direction"] = direction
@@ -975,46 +974,42 @@ def enrich_universe_with_dhan_intelligence(
         added_score = 0.0
         new_signals: list[dict[str, Any]] = []
 
-        # --- Stream A: Market Movers ---
+        # --- Stream A: Market Movers (evidence-only, no duplicate score inflation) ---
         mv = movers_map.get(clean)
         mover_tags: list[str] = list(mv.get("tags", [])) if mv else []
         if mover_tags:
             mover_hits += 1
             if "VOLUME_SHOCKER" in mover_tags and "PRICE_GAINER" in mover_tags:
-                w = round(float(weights.get("dhan_mover_bullish", 1.25)) * scale, 2)
-                added_score += w
                 new_signals.append({
                     "type": "Dhan Mover (Top Gainer + Volume Shocker)",
                     "direction": "BULLISH",
                     "value": "NSE Top Gainer & Volume Shocker",
-                    "weight": w,
+                    "weight": 0.0,
+                    "evidence_only": True,
                 })
             elif "VOLUME_SHOCKER" in mover_tags and chg_pct >= 0.5:
-                w = round(float(weights.get("dhan_mover_bullish", 1.25)) * 0.8 * scale, 2)
-                added_score += w
                 new_signals.append({
                     "type": "Dhan Mover (Volume Shocker)",
                     "direction": "BULLISH",
                     "value": f"NSE Volume Shocker ({chg_pct:+.1f}%)",
-                    "weight": w,
+                    "weight": 0.0,
+                    "evidence_only": True,
                 })
             elif "PRICE_GAINER" in mover_tags:
-                w = round(float(weights.get("dhan_mover_bullish", 1.25)) * 0.8 * scale, 2)
-                added_score += w
                 new_signals.append({
                     "type": "Dhan Mover (NSE Top Gainer)",
                     "direction": "BULLISH",
                     "value": f"Rank #{mv.get('rank', '-')} NSE Gainer",
-                    "weight": w,
+                    "weight": 0.0,
+                    "evidence_only": True,
                 })
             elif "PRICE_LOSER" in mover_tags:
-                w = round(float(weights.get("dhan_mover_bearish", -1.0)) * scale, 2)
-                added_score += w
                 new_signals.append({
                     "type": "Dhan Mover (NSE Top Loser)",
                     "direction": "BEARISH",
                     "value": f"Rank #{mv.get('rank', '-')} NSE Loser",
-                    "weight": w,
+                    "weight": 0.0,
+                    "evidence_only": True,
                 })
 
             if "OI_GAINER" in mover_tags:
@@ -1063,49 +1058,47 @@ def enrich_universe_with_dhan_intelligence(
                     "weight": w,
                 })
 
-        # --- Stream C & D: 24-Technicals Consensus + Company Info Quality ---
+        # --- Stream C & D: 24-Technicals Consensus (evidence-only) + Company Info Quality ---
         tech_info: dict[str, Any] = {}
         comp_info: dict[str, Any] = {}
         if clean in deep_set:
-            tech_info, did_tech = get_cached_or_fetch_technicals(
-                client,
-                clean,
-                current_price=price,
-                timeframe=interval,
-                allow_network=(tech_network_calls < MAX_UNCACHED_TECH_CALLS_PER_SCAN),
-                force_refresh=False,
-            )
-            if did_tech:
-                tech_network_calls += 1
-            if tech_info.get("total_votes", 0) > 0:
-                tech_hits += 1
-                adx_val = tech_info.get("adx_14")
-                adx_boost = 1.2 if (adx_val is not None and adx_val >= 25.0) else 1.0
-                adx_txt = f" · ADX {adx_val:.0f}" if adx_val is not None else ""
-                if tech_info.get("consensus") == "BULLISH":
-                    w = round(float(weights.get("dhan_tech_bullish", 1.25)) * adx_boost * scale, 2)
-                    added_score += w
-                    new_signals.append({
-                        "type": "Dhan 24-Tech Consensus (Bullish)",
-                        "direction": "BULLISH",
-                        "value": f"{tech_info['bullish_count']}/{tech_info['total_votes']} Bullish{adx_txt}",
-                        "weight": w,
-                    })
-                elif tech_info.get("consensus") == "BEARISH":
-                    w = round(float(weights.get("dhan_tech_bearish", -1.25)) * adx_boost * scale, 2)
-                    added_score += w
-                    new_signals.append({
-                        "type": "Dhan 24-Tech Consensus (Bearish)",
-                        "direction": "BEARISH",
-                        "value": f"{tech_info['bearish_count']}/{tech_info['total_votes']} Bearish{adx_txt}",
-                        "weight": w,
-                    })
+            if interval not in ("2h", "4h"):
+                tech_info, did_tech = get_cached_or_fetch_technicals(
+                    client,
+                    clean,
+                    current_price=price,
+                    timeframe=interval,
+                    allow_network=(tech_network_calls < MAX_UNCACHED_TECH_CALLS_PER_SCAN),
+                    force_refresh=force_refresh,
+                )
+                if did_tech:
+                    tech_network_calls += 1
+                if tech_info.get("total_votes", 0) > 0:
+                    tech_hits += 1
+                    adx_val = tech_info.get("adx_14")
+                    adx_txt = f" · ADX {adx_val:.0f}" if adx_val is not None else ""
+                    if tech_info.get("consensus") == "BULLISH":
+                        new_signals.append({
+                            "type": "Dhan 24-Tech Consensus (Bullish)",
+                            "direction": "BULLISH",
+                            "value": f"{tech_info['bullish_count']}/{tech_info['total_votes']} Bullish{adx_txt}",
+                            "weight": 0.0,
+                            "evidence_only": True,
+                        })
+                    elif tech_info.get("consensus") == "BEARISH":
+                        new_signals.append({
+                            "type": "Dhan 24-Tech Consensus (Bearish)",
+                            "direction": "BEARISH",
+                            "value": f"{tech_info['bearish_count']}/{tech_info['total_votes']} Bearish{adx_txt}",
+                            "weight": 0.0,
+                            "evidence_only": True,
+                        })
 
             comp_info, did_comp = get_cached_or_fetch_company_info(
                 client,
                 clean,
                 allow_network=(company_network_calls < MAX_UNCACHED_COMPANY_CALLS_PER_SCAN),
-                force_refresh=False,
+                force_refresh=force_refresh,
             )
             if did_comp:
                 company_network_calls += 1

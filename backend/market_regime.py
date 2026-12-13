@@ -157,15 +157,22 @@ def get_current_regime() -> dict:
 
 # --- Caching layer (avoid hammering yfinance for the same date) ---
 
-_REGIME_CACHE: dict[str, dict] = {}
+_REGIME_CACHE: dict[str, tuple[float, dict]] = {}
+_TODAY_REGIME_TTL_SECONDS = 900.0
 
 
 def get_cached_regime(target_date: date) -> dict:
-    """Cached regime lookup — historical dates never change so this is safe."""
+    """Cached regime lookup — historical dates never change; today refreshes every 15m."""
+    import time
+
     key = target_date.isoformat()
-    if key in _REGIME_CACHE:
-        return _REGIME_CACHE[key]
+    now = time.monotonic()
+    cached = _REGIME_CACHE.get(key)
+    if cached is not None:
+        ts, payload = cached
+        if target_date < date.today() or (now - ts) < _TODAY_REGIME_TTL_SECONDS:
+            return payload
     result = classify_regime_for_date(target_date)
     if result.get("regime") != "UNKNOWN":
-        _REGIME_CACHE[key] = result
+        _REGIME_CACHE[key] = (now, result)
     return result

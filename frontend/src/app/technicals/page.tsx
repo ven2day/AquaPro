@@ -4,13 +4,13 @@ import { useEffect, useState } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Button, buttonVariants } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { TickerSearch } from "@/components/TickerSearch";
 import { evaluateAquaProProtection } from "@/lib/api";
 import { toast } from "sonner";
-import { ShieldCheck, Radar, Blocks, ArrowRight, Wallet } from "lucide-react";
+import { ShieldCheck } from "lucide-react";
 
 const InteractiveStockChart = dynamic(
   () => import("@/components/charts/InteractiveStockChart").then((m) => m.InteractiveStockChart),
@@ -135,52 +135,11 @@ export default function TechnicalsGuardPage() {
         <div>
           <h1 className="text-2xl font-bold flex items-center gap-2">
             <ShieldCheck className="h-6 w-6 text-primary" />
-            20+ Technicals &amp; Single-Stock Capital Guard
+            Technicals, Charts &amp; Capital Guard
           </h1>
           <p className="text-sm text-muted-foreground mt-0.5">
-            Deep indicator matrix, reversal odds, ATR trade plan, and 8-layer position guardrail for any NSE stock.
+            Interactive chart with S/R levels, 20+ indicator matrix, ATR trade plan, and 8-layer position guardrail.
           </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Link
-            href={`/predictor?symbol=${encodeURIComponent(chartSymbol)}`}
-            className={buttonVariants({ variant: "outline", size: "sm", className: "gap-1.5" })}
-          >
-            <Radar className="h-3.5 w-3.5 text-primary" />
-            Move Predictor
-          </Link>
-          <Link
-            href="/orderblocks"
-            className={buttonVariants({ variant: "outline", size: "sm", className: "gap-1.5" })}
-          >
-            <Blocks className="h-3.5 w-3.5" />
-            Order Blocks
-          </Link>
-          <Link
-            href="/equity-portfolio-analysis?tab=guard"
-            className={buttonVariants({ variant: "outline", size: "sm", className: "gap-1.5" })}
-          >
-            <Wallet className="h-3.5 w-3.5" />
-            Portfolio Guard &amp; Vault
-          </Link>
-        </div>
-      </div>
-
-      {/* Focused Routing Banner */}
-      <div className="rounded-lg border bg-muted/30 px-4 py-2.5 text-xs text-muted-foreground flex flex-wrap items-center justify-between gap-2">
-        <span>
-          Looking for the <b>5D / 10D / 20D Advance Move Predictor</b>, <b>Portfolio Guard &amp; 50/50 Vault</b>, or <b>AI Council Weights</b>? They now live in their dedicated sections.
-        </span>
-        <div className="flex flex-wrap items-center gap-3 font-medium text-primary">
-          <Link href={`/predictor?symbol=${encodeURIComponent(chartSymbol)}`} className="hover:underline inline-flex items-center gap-1">
-            Predictor <ArrowRight className="h-3 w-3" />
-          </Link>
-          <Link href="/equity-portfolio-analysis?tab=guard" className="hover:underline inline-flex items-center gap-1">
-            Portfolio Guard <ArrowRight className="h-3 w-3" />
-          </Link>
-          <Link href="/signals?tab=council" className="hover:underline inline-flex items-center gap-1">
-            AI Council <ArrowRight className="h-3 w-3" />
-          </Link>
         </div>
       </div>
 

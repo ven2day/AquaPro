@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import Link from "next/link";
 import { getRecommendations, getWatchlist } from "@/lib/api";
 import {
   useRecommendationWorkflowStore,
@@ -14,7 +13,6 @@ import type { WatchlistItem } from "@/lib/types";
 import { useVisibleInterval } from "@/hooks/useVisibleInterval";
 import { GlobalUniverseBar } from "@/components/GlobalUniverseBar";
 import { DataFreshnessBanner } from "@/components/dashboard/DataFreshnessBanner";
-import { NextDayDeskPanel } from "@/components/dashboard/NextDayDeskPanel";
 import {
   CANONICAL_STRATEGIES,
   CANONICAL_STRATEGY_ORDER,
@@ -29,9 +27,6 @@ import { Input } from "@/components/ui/input";
 import { errorMessage, formatISTTime } from "@/lib/utils";
 import { toast } from "sonner";
 import {
-  ChevronDown,
-  ChevronUp,
-  Clock,
   FileSpreadsheet,
   Filter,
   Loader2,
@@ -39,7 +34,6 @@ import {
   Search,
   TrendingDown,
   TrendingUp,
-  Zap,
 } from "lucide-react";
 
 type SourceFilter = "all" | "nifty100" | "csv_all";
@@ -81,7 +75,6 @@ export default function LiveSignalsPage() {
   const [strategyFilter, setStrategyFilter] = useState<"all" | CanonicalStrategyKey>("all");
   const [preMoveOnly, setPreMoveOnly] = useState(false);
   const [tickerQuery, setTickerQuery] = useState("");
-  const [showAutoQueue, setShowAutoQueue] = useState(false);
 
   const fetchSignals = useCallback(
     (opts?: { forceRefresh?: boolean; silent?: boolean }) =>
@@ -267,42 +260,6 @@ export default function LiveSignalsPage() {
         refreshKey={freshnessSyncKey}
         showUniversePicker={false}
       />
-
-      {payload?.dhan_intelligence?.enabled && (
-        <div className="rounded-xl border border-orange-500/30 bg-orange-500/5 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="font-semibold inline-flex items-center gap-1 text-orange-700 dark:text-orange-300">
-              <Zap className="h-3.5 w-3.5" />
-              DhanHQ v2 Multi-Stream Signal &amp; Price Engine Active
-            </span>
-            <Badge variant="outline" className="text-[10px]">
-              Movers: {payload.dhan_intelligence.movers_matched ?? 0}
-            </Badge>
-            <Badge variant="outline" className="text-[10px]">
-              News Catalysts: {payload.dhan_intelligence.news_catalysts ?? 0}
-            </Badge>
-            <Badge variant="outline" className="text-[10px]">
-              24-Tech + Pivots: {payload.dhan_intelligence.tech_24_evaluated ?? 0}
-            </Badge>
-            <Badge variant="outline" className="text-[10px]">
-              Company ROE/SHP: {payload.dhan_intelligence.company_fundamentals_evaluated ?? 0}
-            </Badge>
-            <Badge
-              variant="outline"
-              className={`text-[10px] ${
-                (payload.dhan_intelligence.cas_live_matched ?? 0) > 0
-                  ? "border-fuchsia-500/40 bg-fuchsia-500/10 text-fuchsia-700 dark:text-fuchsia-300"
-                  : ""
-              }`}
-            >
-              CAS / BTST: {payload.dhan_intelligence.cas_live_matched ?? 0}
-            </Badge>
-          </div>
-          <Link href="/dhan" className="text-[11px] font-medium text-primary hover:underline">
-            Open DhanHQ &amp; CAS Hub →
-          </Link>
-        </div>
-      )}
 
       {/* 4 Plain-English KPI Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
@@ -525,39 +482,6 @@ export default function LiveSignalsPage() {
           }
         />
       )}
-
-      {/* Optional Progressive-Disclosure Drawer for Background Auto-Scanner & Tomorrow Queue */}
-      <Card className="py-0">
-        <CardContent className="p-3">
-          <button
-            type="button"
-            onClick={() => setShowAutoQueue((v) => !v)}
-            className="w-full flex items-center justify-between text-left"
-          >
-            <div className="flex items-center gap-2">
-              <Clock className="h-4 w-4 text-primary" />
-              <div>
-                <p className="text-sm font-semibold">
-                  Background Auto-Scanner &amp; Next-Open Paper Order Queue
-                </p>
-                <p className="text-xs text-muted-foreground">
-                  Optional: run scheduled 15-min background scans and stage virtual limit orders for tomorrow&apos;s 9:15 AM open.
-                </p>
-              </div>
-            </div>
-            {showAutoQueue ? (
-              <ChevronUp className="h-4 w-4 text-muted-foreground" />
-            ) : (
-              <ChevronDown className="h-4 w-4 text-muted-foreground" />
-            )}
-          </button>
-          {showAutoQueue && (
-            <div className="mt-4 pt-3 border-t border-border">
-              <NextDayDeskPanel />
-            </div>
-          )}
-        </CardContent>
-      </Card>
 
       <HelpSection title="Understanding Unified Live Signals" items={liveSignalsHelp} />
     </div>

@@ -494,23 +494,11 @@ function PredictorPageInner() {
                       ) : null}
                       {swingPred.forecast_bias}
                     </Badge>
-                    {swingPred.model_version === "lgbm_v2" && (
-                      <Badge variant="secondary" className="font-mono">
-                        Hybrid LGBM v2
-                      </Badge>
-                    )}
-                    <Badge variant="outline" className="font-mono">
-                      HMM: {swingPred.hmm_regime.state} ({swingPred.hmm_regime.confidence_pct}%)
-                    </Badge>
-                    {swingPred.walk_forward?.cross_sectional_oos_top10_pct != null && (
-                      <Badge variant="secondary" className="font-mono">
-                        OOS Top-10%: {swingPred.walk_forward.cross_sectional_oos_top10_pct}% · Bot-10% Dn:{" "}
-                        {swingPred.walk_forward.cross_sectional_oos_bot10_down_pct ?? "—"}%
-                      </Badge>
-                    )}
                   </div>
                 </CardTitle>
-                <p className="text-xs text-muted-foreground mt-1">{swingPred.advance_signal}</p>
+                <p className="text-xs text-muted-foreground mt-1">
+                  {swingPred.advance_signal} · Regime: {swingPred.hmm_regime.state} ({swingPred.hmm_regime.confidence_pct}%)
+                </p>
               </CardHeader>
               <CardContent className="space-y-4">
                 {/* 5D / 10D / 20D Probability Horizons */}

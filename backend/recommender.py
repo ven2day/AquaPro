@@ -130,20 +130,24 @@ def _sanitize_json_safe(obj):
 
 
 def _compute_rsi(closes, period=14):
-    """Simple RSI calculation guarded against NaN/Inf values."""
+    """Wilder's smoothed RSI calculation guarded against NaN/Inf values."""
     arr = np.asarray(closes, dtype=float)
     arr = arr[np.isfinite(arr)]
     if len(arr) < period + 1:
         return None
     deltas = np.diff(arr)
-    seed = deltas[:period]
-    up = float(seed[seed >= 0].sum() / period)
-    down = float(-seed[seed < 0].sum() / period)
-    if not math.isfinite(up) or not math.isfinite(down):
+    gains = np.where(deltas > 0, deltas, 0.0)
+    losses = np.where(deltas < 0, -deltas, 0.0)
+    avg_g = float(np.mean(gains[:period]))
+    avg_l = float(np.mean(losses[:period]))
+    for i in range(period, len(deltas)):
+        avg_g = (avg_g * (period - 1) + float(gains[i])) / period
+        avg_l = (avg_l * (period - 1) + float(losses[i])) / period
+    if not math.isfinite(avg_g) or not math.isfinite(avg_l):
         return None
-    if down == 0:
-        return 100.0
-    rs = up / down
+    if avg_l <= 1e-12:
+        return 100.0 if avg_g > 0 else 50.0
+    rs = avg_g / avg_l
     val = 100.0 - 100.0 / (1.0 + rs)
     return val if math.isfinite(val) else None
 
@@ -257,7 +261,7 @@ def _analyze_stock(
             return None
 
         bar_is_forming = False
-        if is_intraday and real_mc:
+        if real_mc:
             bar_is_forming = is_bar_forming(hist.index[-1], iv)
             if not include_forming and bar_is_forming and len(hist) > 1:
                 hist = hist.iloc[:-1]
@@ -300,9 +304,16 @@ def _analyze_stock(
         ):
             return None
         current_volume = float(volumes[-1])
-        avg_volume = float(np.mean(volumes[-20:-1]))
+        avg_volume = float(np.mean(volumes[-21:-1])) if len(volumes) >= 21 else float(np.mean(volumes[:-1]))
         if not math.isfinite(avg_volume):
             avg_volume = 0.0
+        # For forming 1d bars during NSE hours, scale partial-day volume by elapsed session fraction (capped at 4x)
+        effective_volume = current_volume
+        if not is_intraday and bar_is_forming and current_volume > 0:
+            now_ist_dt = datetime.now(timezone.utc).astimezone(IST)
+            mins_open = max(15, (now_ist_dt.hour * 60 + now_ist_dt.minute) - (9 * 60 + 15))
+            if 15 <= mins_open < 375:
+                effective_volume = current_volume * min(4.0, 375.0 / mins_open)
 
         signals = []
         score = 0
@@ -312,12 +323,14 @@ def _analyze_stock(
         gap_pct = (current_open - prev_close) / prev_close * 100
         if abs(gap_pct) >= 2.0:
             if gap_pct > 0:
-                if current_close >= prev_close:
-                    score += weights["gap_up_filled"]
-                    signals.append({"type": "Gap Up (Filled)", "direction": "BULLISH", "value": f"+{gap_pct:.2f}%", "weight": weights["gap_up_filled"]})
-                else:
+                if current_close <= prev_close:
+                    # Gap up that filled/faded below prior close = bearish fade
                     score += weights["gap_up_open"]
-                    signals.append({"type": "Gap Up (Unfilled)", "direction": "FADE", "value": f"+{gap_pct:.2f}%", "weight": weights["gap_up_open"]})
+                    signals.append({"type": "Gap Up (Filled / Fade)", "direction": "FADE", "value": f"+{gap_pct:.2f}% faded", "weight": weights["gap_up_open"]})
+                else:
+                    # Gap up that held above prior close = bullish continuation
+                    score += weights["gap_up_filled"]
+                    signals.append({"type": "Gap Up (Held)", "direction": "BULLISH", "value": f"+{gap_pct:.2f}%", "weight": weights["gap_up_filled"]})
             else:
                 if current_close >= prev_close:
                     score += weights["gap_down_filled"]
@@ -327,22 +340,22 @@ def _analyze_stock(
                     signals.append({"type": "Gap Down (Unfilled)", "direction": "FADE", "value": f"{gap_pct:.2f}%", "weight": weights["gap_down_open"]})
 
         # === VOLUME SPIKE ===
-        if avg_volume > 0 and current_volume > 0:
-            vol_ratio = current_volume / avg_volume
+        if avg_volume > 0 and effective_volume > 0:
+            vol_ratio = effective_volume / avg_volume
             if vol_ratio >= 2.0:
                 price_change = (current_close - prev_close) / prev_close * 100
-                if price_change > 0.5:
+                if price_change > 0.5 and current_close >= current_open:
                     score += weights["volume_bullish"]
                     signals.append({"type": "Volume Spike (Bullish)", "direction": "BULLISH", "value": f"{vol_ratio:.1f}x avg", "weight": weights["volume_bullish"]})
-                elif price_change < -0.5:
+                elif price_change < -0.5 and current_close <= current_open:
                     score += weights["volume_bearish"]
                     signals.append({"type": "Volume Spike (Bearish)", "direction": "BEARISH", "value": f"{vol_ratio:.1f}x avg", "weight": weights["volume_bearish"]})
 
-        # === BREAKOUT ===
+        # === BREAKOUT (require close beyond N-bar level, not just upper/lower wick) ===
         n_day_high = float(np.max(highs[-21:-1]))  # 20-bar high excluding current bar
         n_day_low = float(np.min(lows[-21:-1]))
-        if current_high > n_day_high:
-            vol_ratio = current_volume / avg_volume if (avg_volume > 0 and current_volume > 0) else 1.0
+        if current_close > n_day_high:
+            vol_ratio = effective_volume / avg_volume if (avg_volume > 0 and effective_volume > 0) else 1.0
             breakout_pct = (current_close - n_day_high) / n_day_high * 100
             if vol_ratio >= 1.5:
                 score += weights["breakout_vol_confirmed"]
@@ -350,7 +363,7 @@ def _analyze_stock(
             else:
                 score += weights["breakout_weak"]
                 signals.append({"type": "Breakout (Weak Volume)", "direction": "BULLISH", "value": f"+{breakout_pct:.2f}% above 20{bar_unit} high", "weight": weights["breakout_weak"]})
-        elif current_low < n_day_low:
+        elif current_close < n_day_low:
             breakdown_pct = (current_close - n_day_low) / n_day_low * 100
             score += weights["breakdown_support"]
             signals.append({"type": "Breakdown Below Support", "direction": "BEARISH", "value": f"{breakdown_pct:.2f}% below 20{bar_unit} low", "weight": weights["breakdown_support"]})
@@ -368,9 +381,9 @@ def _analyze_stock(
             score += weights["near_resistance"]
             signals.append({"type": "Near Major Resistance", "direction": "BEARISH", "value": f"{distance_to_high:.1f}% below high", "weight": weights["near_resistance"]})
 
-        # === RSI ===
-        if len(closes) >= 14:
-            rsi = _compute_rsi(closes[-15:])
+        # === RSI (Wilder's smoothed over full series) ===
+        if len(closes) >= 15:
+            rsi = _compute_rsi(closes)
             if rsi is not None and rsi < 30:
                 score += weights["rsi_oversold"]
                 signals.append({"type": "RSI Oversold", "direction": "BULLISH", "value": f"RSI {rsi:.1f}", "weight": weights["rsi_oversold"]})
@@ -380,21 +393,23 @@ def _analyze_stock(
         else:
             rsi = None
 
-        # === CYCLICAL (MONTHLY — daily bars only) ===
-        if not is_intraday:
-            current_month = datetime.now().month
-            hist_copy = hist.copy()
-            hist_copy["Month"] = hist_copy.index.month
-            hist_copy["MonthlyReturn"] = hist_copy["Close"].pct_change()
-            month_data = hist_copy[hist_copy["Month"] == current_month]["MonthlyReturn"].dropna()
-            if len(month_data) > 10:
-                avg_month_return = float(month_data.mean() * 100)
-                if avg_month_return > 0.2:
+        # === CYCLICAL (MONTHLY — true monthly returns when >= 2 years available) ===
+        if not is_intraday and hasattr(hist.index, "month"):
+            current_month = datetime.now(IST).month
+            monthly_closes = hist["Close"].groupby([hist.index.year, hist.index.month]).agg(["first", "last"])
+            monthly_rets = ((monthly_closes["last"] / monthly_closes["first"]) - 1.0) * 100.0
+            month_samples = [
+                float(ret) for (yr, mo), ret in monthly_rets.items()
+                if mo == current_month and math.isfinite(ret)
+            ]
+            if len(month_samples) >= 2:
+                avg_month_return = float(np.mean(month_samples))
+                if avg_month_return > 1.5:
                     score += weights["cyclical_bullish"]
-                    signals.append({"type": "Cyclical (Bullish Month)", "direction": "BULLISH", "value": f"+{avg_month_return:.2f}% historical avg", "weight": weights["cyclical_bullish"]})
-                elif avg_month_return < -0.2:
+                    signals.append({"type": "Cyclical (Bullish Month)", "direction": "BULLISH", "value": f"+{avg_month_return:.2f}% avg ({len(month_samples)}y)", "weight": weights["cyclical_bullish"]})
+                elif avg_month_return < -1.5:
                     score += weights["cyclical_bearish"]
-                    signals.append({"type": "Cyclical (Bearish Month)", "direction": "BEARISH", "value": f"{avg_month_return:.2f}% historical avg", "weight": weights["cyclical_bearish"]})
+                    signals.append({"type": "Cyclical (Bearish Month)", "direction": "BEARISH", "value": f"{avg_month_return:.2f}% avg ({len(month_samples)}y)", "weight": weights["cyclical_bearish"]})
 
         # === TREND (Moving Averages) & HORIZON CLASSIFICATION ===
         sma20 = float(np.mean(closes[-20:])) if len(closes) >= 20 else current_close
@@ -422,7 +437,7 @@ def _analyze_stock(
                 if sma20 > sma50 > sma200 and ret_60d > 2.0:
                     w_gs = weights.get("golden_stack", 1.5)
                     score += w_gs
-                    signals.append({"type": "Positional Golden Stack", "direction": "BULLISH", "value": f"20>50>200 SMA (+{ret_60d:.1f}% 60d)", "weight": w_gs})
+                    signals.append({"type": "Positional Golden Stack", "direction": "BULLISH", "value": f"20>50>200 SMA (+{ret_60d:.1f}% 60{bar_unit})", "weight": w_gs})
             elif current_close < sma50 < sma200:
                 score += weights["downtrend_strong"]
                 signals.append({"type": "Strong Downtrend", "direction": "BEARISH", "value": "Price < 50 SMA < 200 SMA", "weight": weights["downtrend_strong"]})
@@ -589,6 +604,12 @@ def _analyze_stock(
             "short_term_score": short_term_score,
             "long_term_score": long_term_score,
             "setup_type": setup_type,
+            "_tp_ctx": {
+                "swing_low_5": round(swing_low_5, 4),
+                "swing_high_5": round(swing_high_5, 4),
+                "sma50": round(sma50, 4),
+                "sma200": round(sma200, 4) if sma200 is not None else None,
+            },
             "trade_plan": {
                 "entry_limit": entry_limit,
                 "entry_zone_low": entry_zone_low,
@@ -614,6 +635,120 @@ def _analyze_stock(
         return None
 
 
+def _recompute_classification(result: dict, new_score: float) -> dict:
+    """Centralized post-overlay classification for direction, confidence, and probability."""
+    sigs = result.get("signals") or []
+    bull_count = sum(1 for s in sigs if s.get("direction") == "BULLISH")
+    bear_count = sum(1 for s in sigs if s.get("direction") in ("BEARISH", "FADE"))
+    result["bullish_signal_count"] = bull_count
+    result["bearish_signal_count"] = bear_count
+
+    rounded = round(float(new_score), 2)
+    if rounded >= 4.0:
+        direction = "STRONG BUY"
+    elif rounded >= 2.0:
+        direction = "BUY"
+    elif rounded <= -4.0:
+        direction = "STRONG SELL"
+    elif rounded <= -2.0:
+        direction = "SELL"
+    else:
+        direction = "NEUTRAL"
+
+    aligned = bull_count if rounded >= 0 else bear_count
+    confidence = "HIGH" if (aligned >= 4 or abs(rounded) >= 5.5) else ("MEDIUM" if aligned >= 2 else "LOW")
+
+    abs_score = abs(rounded)
+    # Smooth, monotonic probability curve (no discontinuous jump at |score|=2.0)
+    raw_prob = 50.0 + min(abs_score * 3.5, 22.0) + min(aligned * 2.0, 12.0)
+    if direction == "NEUTRAL":
+        raw_prob = min(raw_prob, 54.0)
+    success_probability = int(round(min(max(raw_prob, 50.0), 85.0), 0))
+
+    result["score"] = rounded
+    result["direction"] = direction
+    result["confidence"] = confidence
+    result["success_probability"] = success_probability
+    return result
+
+
+def _rebuild_trade_plan(result: dict) -> dict:
+    """Recompute trade_plan after all overlays so targets/stops always match final direction."""
+    tp = dict(result.get("trade_plan") or {})
+    price = float(result.get("price") or 0.0)
+    if price <= 0:
+        result.pop("_tp_ctx", None)
+        return result
+
+    atr14 = float(tp.get("atr_14") or (price * 0.015))
+    rr_mult = float(tp.get("rr_ratio") or 2.0)
+    is_intraday = result.get("interval") in ("2h", "4h")
+    horizon = result.get("horizon") or "SHORT_TERM"
+    recent_low = float(result.get("near_support") or (price * 0.96))
+    recent_high = float(result.get("near_resistance") or (price * 1.04))
+    ctx = result.pop("_tp_ctx", None) or {}
+    swing_low_5 = float(ctx.get("swing_low_5") or recent_low)
+    swing_high_5 = float(ctx.get("swing_high_5") or recent_high)
+    sma50 = float(ctx.get("sma50") or price)
+    sma200 = ctx.get("sma200")
+
+    entry_limit = round(price, 2)
+    is_bull = float(result.get("score") or 0.0) >= 0
+
+    if is_bull:
+        entry_zone_low = round(max(recent_low, price - (0.35 if is_intraday else 0.5) * atr14), 2)
+        entry_zone_high = round(price + 0.15 * atr14, 2)
+        if is_intraday:
+            sl_raw = max(swing_low_5 * 0.996, entry_limit - 1.2 * atr14)
+            stop_loss = round(max(entry_limit * 0.96, min(sl_raw, entry_limit * 0.992)), 2)
+        elif horizon == "LONG_TERM" and sma50 < price:
+            sl_raw = max(sma200 * 0.97 if sma200 else recent_low * 0.98, entry_limit - 2.5 * atr14)
+            stop_loss = round(min(sl_raw, entry_limit * 0.985), 2)
+        else:
+            sl_raw = max(recent_low * 0.99, entry_limit - 1.5 * atr14)
+            stop_loss = round(min(sl_raw, entry_limit * 0.985), 2)
+        risk = max(entry_limit - stop_loss, entry_limit * 0.008)
+        target_1 = round(entry_limit + 1.5 * risk, 2)
+        target_2 = round(entry_limit + rr_mult * risk, 2)
+        # Preserve Dhan Pivot R1/R2 blend if valid on the bullish side
+        di = result.get("dhan_intel") or {}
+        piv_r1 = di.get("pivot_r1")
+        piv_r2 = di.get("pivot_r2")
+        if piv_r1 and price * 1.006 <= piv_r1 <= price * 1.08:
+            blended_t1 = round((target_1 * 0.6) + (piv_r1 * 0.4), 2)
+            if blended_t1 > entry_limit:
+                target_1 = blended_t1
+            if piv_r2 and piv_r2 > target_1 and piv_r2 <= price * 1.14:
+                target_2 = round((target_2 * 0.5) + (piv_r2 * 0.5), 2)
+        if target_2 < target_1:
+            target_2 = round(target_1 + 0.5 * risk, 2)
+    else:
+        entry_zone_low = round(price - 0.15 * atr14, 2)
+        entry_zone_high = round(min(recent_high, price + (0.35 if is_intraday else 0.5) * atr14), 2)
+        sl_raw = min(swing_high_5 * 1.004, entry_limit + (1.2 if is_intraday else 1.5) * atr14)
+        stop_loss = round(min(entry_limit * 1.04, max(sl_raw, entry_limit * 1.008)), 2)
+        risk = max(stop_loss - entry_limit, entry_limit * 0.008)
+        target_1 = round(entry_limit - 1.5 * risk, 2)
+        target_2 = round(entry_limit - rr_mult * risk, 2)
+        di = result.get("dhan_intel") or {}
+        piv_s1 = di.get("pivot_s1")
+        if piv_s1 and price * 0.92 <= piv_s1 <= price * 0.994:
+            blended_t1 = round((target_1 * 0.6) + (piv_s1 * 0.4), 2)
+            if blended_t1 < entry_limit:
+                target_1 = blended_t1
+        if target_2 > target_1:
+            target_2 = round(target_1 - 0.5 * risk, 2)
+
+    tp["entry_limit"] = entry_limit
+    tp["entry_zone_low"] = entry_zone_low
+    tp["entry_zone_high"] = entry_zone_high
+    tp["stop_loss"] = stop_loss
+    tp["target_1"] = target_1
+    tp["target_2"] = target_2
+    result["trade_plan"] = tp
+    return result
+
+
 def _apply_market_bias(result: dict, bias: dict) -> dict:
     """Apply market-wide FII/DII bias to a single stock result."""
     if not bias or bias.get("score_adjustment", 0) == 0:
@@ -630,37 +765,8 @@ def _apply_market_bias(result: dict, bias: dict) -> dict:
         "weight": adj,
     }
     result["signals"] = list(result.get("signals", [])) + [fii_signal]
-    if adj > 0:
-        result["bullish_signal_count"] = result.get("bullish_signal_count", 0) + 1
-    elif adj < 0:
-        result["bearish_signal_count"] = result.get("bearish_signal_count", 0) + 1
-
-    # Re-classify direction based on new score
-    if new_score >= 4.0:
-        direction = "STRONG BUY"
-    elif new_score >= 2.0:
-        direction = "BUY"
-    elif new_score <= -4.0:
-        direction = "STRONG SELL"
-    elif new_score <= -2.0:
-        direction = "SELL"
-    else:
-        direction = "NEUTRAL"
-
-    # Re-compute success probability with new score
-    abs_score = abs(new_score)
-    aligned = max(result.get("bullish_signal_count", 0), result.get("bearish_signal_count", 0))
-    score_edge = min(abs_score * 4, 30)
-    alignment_bonus = min(aligned * 2, 15)
-    success_probability = round(min(50 + score_edge + alignment_bonus, 85), 0)
-    if abs_score < 2:
-        success_probability = 50
-
-    result["score"] = new_score
-    result["direction"] = direction
-    result["success_probability"] = int(success_probability)
+    _recompute_classification(result, float(result.get("score", 0)) + adj)
     result["market_bias_applied"] = bias["bias"]
-
     return result
 
 
@@ -686,33 +792,9 @@ def _apply_concentration_filter(result: dict, concentration_check: dict) -> dict
         "weight": adj,
     }
     result["signals"] = list(result.get("signals", [])) + [conc_signal]
-    result["bearish_signal_count"] = result.get("bearish_signal_count", 0) + 1
     result["concentration_warning"] = "; ".join(warnings) if warnings else None
     result["concentration_breach"] = concentration_check.get("would_breach", False)
-
-    if new_score >= 4.0:
-        direction = "STRONG BUY"
-    elif new_score >= 2.0:
-        direction = "BUY"
-    elif new_score <= -4.0:
-        direction = "STRONG SELL"
-    elif new_score <= -2.0:
-        direction = "SELL"
-    else:
-        direction = "NEUTRAL"
-
-    abs_score = abs(new_score)
-    aligned = max(result.get("bullish_signal_count", 0), result.get("bearish_signal_count", 0))
-    score_edge = min(abs_score * 4, 30)
-    alignment_bonus = min(aligned * 2, 15)
-    success_probability = round(min(50 + score_edge + alignment_bonus, 85), 0)
-    if abs_score < 2:
-        success_probability = 50
-
-    result["score"] = new_score
-    result["direction"] = direction
-    result["success_probability"] = int(success_probability)
-
+    _recompute_classification(result, new_score)
     return result
 
 
@@ -736,34 +818,9 @@ def _apply_event_filter(result: dict, event_filter: dict) -> dict:
         "weight": adj,
     }
     result["signals"] = list(result.get("signals", [])) + [event_signal]
-    result["bearish_signal_count"] = result.get("bearish_signal_count", 0) + 1
     result["event_warning"] = warning
     result["upcoming_events"] = event_filter.get("events", [])
-
-    # Re-classify
-    if new_score >= 4.0:
-        direction = "STRONG BUY"
-    elif new_score >= 2.0:
-        direction = "BUY"
-    elif new_score <= -4.0:
-        direction = "STRONG SELL"
-    elif new_score <= -2.0:
-        direction = "SELL"
-    else:
-        direction = "NEUTRAL"
-
-    abs_score = abs(new_score)
-    aligned = max(result.get("bullish_signal_count", 0), result.get("bearish_signal_count", 0))
-    score_edge = min(abs_score * 4, 30)
-    alignment_bonus = min(aligned * 2, 15)
-    success_probability = round(min(50 + score_edge + alignment_bonus, 85), 0)
-    if abs_score < 2:
-        success_probability = 50
-
-    result["score"] = new_score
-    result["direction"] = direction
-    result["success_probability"] = int(success_probability)
-
+    _recompute_classification(result, new_score)
     return result
 
 
@@ -961,7 +1018,15 @@ def recommend(
     if final_by_ticker:
         try:
             from backend.swing_predictor import enrich_universe_with_swing_predictions
-            swing_predictor_summary = enrich_universe_with_swing_predictions(final_by_ticker)
+            swing_predictor_summary = enrich_universe_with_swing_predictions(
+                final_by_ticker,
+                force_refresh=force_refresh,
+            )
+            if is_intraday:
+                for item in final_by_ticker.values():
+                    sf = item.get("swing_forecast")
+                    if isinstance(sf, dict):
+                        sf["horizon_note"] = "1d"
         except Exception as e:
             print(f"[Recommender] Swing predictor enrichment failed: {e}", flush=True)
 
@@ -1000,6 +1065,7 @@ def recommend(
                     pass
             all_results.append(result)
 
+        _rebuild_trade_plan(result)
         result["strategy_tags"] = extract_strategy_tags(result.get("signals") or [])
         result["plain_summary"] = build_plain_summary(
             result.get("direction", "NEUTRAL"),
@@ -1144,3 +1210,100 @@ def recommend(
             print(f"[Recommender] shadow recording failed: {e}", flush=True)
 
     return clean_result
+
+
+def recommend_single(
+    ticker: str,
+    *,
+    force_refresh: bool = False,
+    interval: str = "1d",
+    include_forming: bool = True,
+    apply_market_bias: bool = True,
+    apply_event_filter: bool = True,
+    apply_concentration_check: bool = True,
+    total_capital: float = 500000,
+    apply_dhan_intel: bool | None = None,
+) -> dict | None:
+    """Analyze a single stock using the exact same tuned weights & overlays as `recommend()`."""
+    iv = _normalize_interval(interval)
+    is_intraday = iv in ("2h", "4h")
+    if not is_intraday:
+        _refresh_active_weights()
+
+    result = _analyze_stock(
+        ticker,
+        force_refresh=force_refresh,
+        interval=iv,
+        include_forming=include_forming,
+    )
+    if not result:
+        return None
+
+    t_upper = str(result.get("ticker") or ticker).upper()
+    by_ticker = {t_upper: result}
+
+    real_mc = getattr(get_history, "__module__", "") == "backend.market_cache"
+    use_dhan_intel = real_mc if apply_dhan_intel is None else bool(apply_dhan_intel)
+    if use_dhan_intel:
+        try:
+            from backend.dhan_intelligence import enrich_universe_with_dhan_intelligence
+            active_w = DEFAULT_WEIGHTS if is_intraday else _ACTIVE_WEIGHTS
+            enrich_universe_with_dhan_intelligence(
+                by_ticker,
+                weights=active_w,
+                interval=iv,
+                force_refresh=force_refresh,
+            )
+        except Exception:
+            pass
+
+    try:
+        from backend.swing_predictor import enrich_universe_with_swing_predictions
+        enrich_universe_with_swing_predictions(by_ticker, force_refresh=force_refresh)
+        if is_intraday and isinstance(result.get("swing_forecast"), dict):
+            result["swing_forecast"]["horizon_note"] = "1d"
+    except Exception:
+        pass
+
+    if apply_market_bias:
+        try:
+            from backend.fii_dii import get_market_bias
+            market_bias = get_market_bias()
+            if market_bias:
+                if is_intraday and market_bias.get("score_adjustment", 0) != 0:
+                    market_bias = {
+                        **market_bias,
+                        "score_adjustment": round(float(market_bias["score_adjustment"]) * 0.4, 2),
+                    }
+                result = _apply_market_bias(result, market_bias)
+        except Exception:
+            pass
+
+    if apply_event_filter:
+        try:
+            from backend.calendar_data import get_event_filter_for_ticker
+            event_filter = get_event_filter_for_ticker(result["ticker"], days_ahead=2)
+            if event_filter.get("has_event"):
+                result = _apply_event_filter(result, event_filter)
+        except Exception:
+            pass
+
+    if apply_concentration_check and result.get("direction") in ("STRONG BUY", "BUY"):
+        try:
+            from backend.concentration import check_new_trade_concentration
+            conc_check = check_new_trade_concentration(
+                result["ticker"],
+                proposed_position_value=total_capital * 0.1,
+                total_capital=total_capital,
+            )
+            result = _apply_concentration_filter(result, conc_check)
+        except Exception:
+            pass
+
+    _rebuild_trade_plan(result)
+    result["strategy_tags"] = extract_strategy_tags(result.get("signals") or [])
+    result["plain_summary"] = build_plain_summary(
+        result.get("direction", "NEUTRAL"),
+        result.get("signals") or [],
+    )
+    return _sanitize_json_safe(result)

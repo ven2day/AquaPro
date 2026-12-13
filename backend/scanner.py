@@ -142,7 +142,8 @@ def scan_volume_spikes(stocks_data: list[dict], multiplier: float = 2.0) -> list
     results = []
     for d in stocks_data:
         hist = d["hist"]
-        avg_volume = hist["Volume"].iloc[:-1].mean()
+        vol_slice = hist["Volume"].iloc[-21:-1] if len(hist) >= 21 else hist["Volume"].iloc[:-1]
+        avg_volume = vol_slice.mean()
         if avg_volume == 0:
             continue
         vol_ratio = d["current_volume"] / avg_volume
@@ -156,7 +157,7 @@ def scan_volume_spikes(stocks_data: list[dict], multiplier: float = 2.0) -> list
                 "volume": d["current_volume"],
                 "avg_volume": int(avg_volume),
                 "volume_ratio": round(vol_ratio, 1),
-                "direction": "BULLISH" if price_change > 0 else "BEARISH",
+                "direction": "BULLISH" if price_change > 0 else ("BEARISH" if price_change < 0 else "NEUTRAL"),
             })
     results.sort(key=lambda x: x["volume_ratio"], reverse=True)
     return results
@@ -174,8 +175,8 @@ def scan_breakouts(stocks_data: list[dict], lookback_days: int = 20) -> list[dic
         prev_highs = hist["High"].iloc[-(lookback_days + 1):-1]
         n_day_high = float(prev_highs.max())
 
-        # Check if today broke above it
-        if d["current_high"] > n_day_high:
+        # Check if today closed above N-day high (confirmed breakout, not upper-wick rejection)
+        if d["current_close"] > n_day_high:
             avg_volume = hist["Volume"].iloc[-(lookback_days + 1):-1].mean()
             vol_ratio = d["current_volume"] / avg_volume if avg_volume > 0 else 1
 

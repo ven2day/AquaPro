@@ -1148,7 +1148,9 @@ export default function DhanHubPage() {
                                 source: "scanner",
                                 strategy: `Dhan ${moverCategory}`,
                                 signal: (row.changePct ?? 0) >= 0 ? "BUY" : "SELL",
-                              }).then(() => toast.success(`Opened virtual paper trade on ${row.symbol}`));
+                              })
+                                .then(() => toast.success(`Opened virtual paper trade on ${row.symbol}`))
+                                .catch((e) => toast.error(errorMessage(e, "Failed to open paper trade")));
                             }}
                           >
                             <FlaskConical className="h-3 w-3" /> Paper
@@ -1176,14 +1178,6 @@ export default function DhanHubPage() {
             )
           )}
 
-          {movers !== null && (
-            <details className="rounded-lg border bg-muted/20 p-2.5">
-              <summary className="cursor-pointer text-xs font-medium text-muted-foreground select-none">
-                Inspect Raw Dhan Movers JSON
-              </summary>
-              <pre className="text-xs overflow-auto max-h-72 mt-2">{JSON.stringify(movers, null, 2)}</pre>
-            </details>
-          )}
         </TabsContent>
 
         {/* === TAB 3: COMPANY FUNDAMENTALS & 24 TECHNICAL INDICATORS === */}
@@ -1325,16 +1319,6 @@ export default function DhanHubPage() {
             )
           )}
 
-          {(companyInfo !== null || dhanTech !== null) && (
-            <details className="rounded-lg border bg-muted/20 p-2.5">
-              <summary className="cursor-pointer text-xs font-medium text-muted-foreground select-none">
-                Inspect Raw Company &amp; Technicals JSON
-              </summary>
-              <pre className="text-xs overflow-auto max-h-72 mt-2">
-                {JSON.stringify({ companyInfo, technicals: dhanTech }, null, 2)}
-              </pre>
-            </details>
-          )}
         </TabsContent>
 
         {/* === TAB 4: SENTIMENT NEWS === */}
@@ -1439,14 +1423,6 @@ export default function DhanHubPage() {
             )
           )}
 
-          {newsList !== null && (
-            <details className="rounded-lg border bg-muted/20 p-2.5">
-              <summary className="cursor-pointer text-xs font-medium text-muted-foreground select-none">
-                Inspect Raw Dhan News JSON
-              </summary>
-              <pre className="text-xs overflow-auto max-h-72 mt-2">{JSON.stringify(newsList, null, 2)}</pre>
-            </details>
-          )}
         </TabsContent>
 
         {/* === TAB 5: CAS CLOSING AUCTION LIVE FEED === */}
@@ -1643,12 +1619,6 @@ export default function DhanHubPage() {
                 </p>
               )}
 
-              <details className="rounded-lg border bg-muted/20 p-2.5">
-                <summary className="cursor-pointer text-xs font-medium text-muted-foreground select-none">
-                  Inspect Raw CAS Feed JSON {casState?.updated_at ? `(${formatISTDateTime(String(casState.updated_at))})` : ""}
-                </summary>
-                <pre className="text-xs overflow-auto max-h-72 mt-2">{JSON.stringify(casState, null, 2)}</pre>
-              </details>
             </CardContent>
           </Card>
         </TabsContent>

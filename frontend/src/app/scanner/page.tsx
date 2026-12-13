@@ -18,6 +18,8 @@ import { NextStep } from "@/components/NextStep";
 import { UniversePicker } from "@/components/UniversePicker";
 import { Sparkles } from "lucide-react";
 import Link from "next/link";
+import { toast } from "sonner";
+import { errorMessage } from "@/lib/utils";
 import { iconBadge, infoSubtle } from "@/lib/status-colors";
 
 // One gap hit (backend/scanner.py scan_gaps).
@@ -350,7 +352,9 @@ export default function ScannerPage() {
                                     source: "scanner",
                                     strategy: "Gap Scanner",
                                     signal: r.direction === "UP" ? "BUY" : "SELL",
-                                  });
+                                  })
+                                    .then(() => toast.success(`Opened paper trade for ${r.ticker}`))
+                                    .catch((e) => toast.error(errorMessage(e, "Failed to open paper trade")));
                                 }}
                               >
                                 <FlaskConical className="h-3 w-3 mr-1" /> Paper
@@ -422,7 +426,9 @@ export default function ScannerPage() {
                                     source: "scanner",
                                     strategy: "Volume Surge Scanner",
                                     signal: r.direction === "BULLISH" ? "BUY" : "SELL",
-                                  });
+                                  })
+                                    .then(() => toast.success(`Opened paper trade for ${r.ticker}`))
+                                    .catch((e) => toast.error(errorMessage(e, "Failed to open paper trade")));
                                 }}
                               >
                                 <FlaskConical className="h-3 w-3 mr-1" /> Paper
@@ -489,7 +495,9 @@ export default function ScannerPage() {
                                     source: "scanner",
                                     strategy: "Breakout Scanner",
                                     signal: r.volume_confirmed ? "STRONG BUY" : "BUY",
-                                  });
+                                  })
+                                    .then(() => toast.success(`Opened paper trade for ${r.ticker}`))
+                                    .catch((e) => toast.error(errorMessage(e, "Failed to open paper trade")));
                                 }}
                               >
                                 <FlaskConical className="h-3 w-3 mr-1" /> Paper

@@ -100,20 +100,25 @@ export default function NewsPage() {
     setSources({ ...sources, rss_feeds: updated });
   };
 
+  const [addingFeed, setAddingFeed] = useState(false);
+  const [newFeedName, setNewFeedName] = useState("");
+  const [newFeedUrl, setNewFeedUrl] = useState("");
+
   const addRssFeed = () => {
-    const name = prompt("Feed name:");
-    if (!name) return;
-    const url = prompt("RSS URL:");
-    if (!url) return;
+    const name = newFeedName.trim();
+    const url = newFeedUrl.trim();
+    if (!name || !url) return;
     const key = name.toLowerCase().replace(/[^a-z0-9]+/g, "_");
     setSources({
       ...sources!,
       rss_feeds: { ...sources!.rss_feeds, [key]: { name, url, enabled: true } },
     });
+    setNewFeedName("");
+    setNewFeedUrl("");
+    setAddingFeed(false);
   };
 
   const removeRssFeed = (key: string) => {
-    if (!confirm("Remove this feed?")) return;
     const updated = { ...sources!.rss_feeds };
     delete updated[key];
     setSources({ ...sources!, rss_feeds: updated });
@@ -248,7 +253,7 @@ export default function NewsPage() {
                 <CardHeader className="pb-3">
                   <CardTitle className="text-base flex items-center justify-between">
                     RSS Feeds
-                    <Button size="sm" variant="outline" onClick={addRssFeed}>
+                    <Button size="sm" variant="outline" onClick={() => setAddingFeed((v) => !v)}>
                       <Plus className="h-3 w-3 mr-1" /> Add Feed
                     </Button>
                   </CardTitle>
@@ -257,6 +262,28 @@ export default function NewsPage() {
                   </p>
                 </CardHeader>
                 <CardContent className="space-y-2">
+                  {addingFeed && (
+                    <div className="flex flex-wrap gap-2 p-3 rounded-lg border bg-muted/30">
+                      <Input
+                        placeholder="Feed name (e.g. Mint Markets)"
+                        value={newFeedName}
+                        onChange={(e) => setNewFeedName(e.target.value)}
+                        className="h-8 text-xs flex-1 min-w-[160px]"
+                      />
+                      <Input
+                        placeholder="https://example.com/rss"
+                        value={newFeedUrl}
+                        onChange={(e) => setNewFeedUrl(e.target.value)}
+                        className="h-8 text-xs flex-[2] min-w-[220px]"
+                      />
+                      <Button size="sm" className="h-8 text-xs" onClick={addRssFeed}>
+                        Add
+                      </Button>
+                      <Button size="sm" variant="ghost" className="h-8 text-xs" onClick={() => setAddingFeed(false)}>
+                        Cancel
+                      </Button>
+                    </div>
+                  )}
                   {Object.entries(sources.rss_feeds).map(([key, info]) => (
                     <div key={key} className="flex items-center justify-between p-3 rounded-lg border">
                       <div className="flex items-center gap-3 flex-1 min-w-0">

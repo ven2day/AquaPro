@@ -17,7 +17,6 @@ import {
   resetRegimeWeights,
   listRecommenderBacktests,
   getAquaProCouncilWeights,
-  getSwingScorecard,
 } from "@/lib/api";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -42,7 +41,6 @@ import {
   Brain,
   HelpCircle,
   Cpu,
-  Radar,
   ArrowRight,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -261,7 +259,6 @@ function SignalsPageInner() {
   const [overrides, setOverrides] = useState<Record<string, number>>({});
   const [backtestRuns, setBacktestRuns] = useState<BacktestRunSummary[]>([]);
   const [councilData, setCouncilData] = useState<{ available_models?: string[]; weights?: Record<string, CouncilWeightRow> } | null>(null);
-  const [swingScorecard, setSwingScorecard] = useState<SwingScorecardSummary | null>(null);
   const [source, setSource] = useState<CalibrationSource>("blended");
   const [selectedRunId, setSelectedRunId] = useState<string>("");
   const [loading, setLoading] = useState(true);
@@ -279,9 +276,6 @@ function SignalsPageInner() {
       .catch(() => {});
     getAquaProCouncilWeights()
       .then((res) => setCouncilData(res as { available_models?: string[]; weights?: Record<string, CouncilWeightRow> }))
-      .catch(() => {});
-    getSwingScorecard()
-      .then((res) => setSwingScorecard(res as SwingScorecardSummary))
       .catch(() => {});
   }, []);
 
@@ -1180,58 +1174,6 @@ function SignalsPageInner() {
                     className={buttonVariants({ variant: "outline", size: "sm", className: "gap-1.5 text-xs" })}
                   >
                     Test Council in Technicals &amp; Guard <ArrowRight className="h-3 w-3" />
-                  </Link>
-                </div>
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader className="pb-3">
-                <CardTitle className="text-base flex items-center justify-between gap-2">
-                  <span className="flex items-center gap-2">
-                    <Radar className="h-4 w-4 text-primary" />
-                    Hybrid LightGBM v2 Swing Model Summary
-                  </span>
-                  <Badge variant="secondary" className="font-mono text-xs">
-                    {swingScorecard?.model_meta?.model_version || (swingScorecard?.model_trained ? "lgbm_v2" : "Untrained")}
-                  </Badge>
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-3 text-xs">
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="rounded-lg border p-3 bg-muted/30">
-                    <div className="text-muted-foreground">Purged OOS 10D Top-10%</div>
-                    <div className="text-lg font-bold font-mono text-emerald-600 dark:text-emerald-400">
-                      {swingScorecard?.model_meta?.oos_metrics?.d10?.top_10_win_rate_pct ?? "—"}%
-                    </div>
-                    <div className="text-[11px] font-mono text-muted-foreground">
-                      AUC {swingScorecard?.model_meta?.oos_metrics?.d10?.auc ?? "—"}
-                    </div>
-                  </div>
-                  <div className="rounded-lg border p-3 bg-muted/30">
-                    <div className="text-muted-foreground">Live Ledger Auto-Grader</div>
-                    <div className="text-lg font-bold font-mono">
-                      {swingScorecard?.live_ledger?.hit_rate_10d_pct != null
-                        ? `${swingScorecard.live_ledger.hit_rate_10d_pct}%`
-                        : `${swingScorecard?.live_ledger?.total_logged ?? 0} Logged`}
-                    </div>
-                    <div className="text-[11px] font-mono text-muted-foreground">
-                      {swingScorecard?.live_ledger?.graded_10d_count ?? 0} graded 10D
-                    </div>
-                  </div>
-                </div>
-                {swingScorecard?.model_meta && (
-                  <p className="text-muted-foreground font-mono">
-                    Trained on {swingScorecard.model_meta.stock_count} NSE stocks · {swingScorecard.model_meta.feature_count} features ·{" "}
-                    {swingScorecard.model_meta.purge_gap_bars}-bar purge gap.
-                  </p>
-                )}
-                <div className="pt-1">
-                  <Link
-                    href="/predictor?tab=scorecard"
-                    className={buttonVariants({ size: "sm", className: "gap-1.5 text-xs" })}
-                  >
-                    Open Full Model Scorecard &amp; Retrain <ArrowRight className="h-3 w-3" />
                   </Link>
                 </div>
               </CardContent>
