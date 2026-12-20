@@ -346,7 +346,20 @@ class DhanClient(BaseBroker):
         if not frames:
             return pd.DataFrame()
         merged = pd.concat(frames).sort_index()
-        return merged[~merged.index.duplicated(keep="last")]
+        out = merged[~merged.index.duplicated(keep="last")]
+        if not out.empty:
+            now_ist = datetime.now(IST)
+            latest_ts = pd.Timestamp(out.index[-1])
+            if intraday_mins is None:
+                close_naive = datetime.combine(latest_ts.date(), datetime.min.time()).replace(hour=15, minute=30)
+                bar_end = IST.localize(close_naive) if hasattr(IST, "localize") else close_naive.replace(tzinfo=IST)
+            else:
+                ts_ist = latest_ts.tz_localize(IST) if latest_ts.tzinfo is None else latest_ts.tz_convert(IST)
+                bar_end = ts_ist.to_pydatetime() + timedelta(minutes=intraday_mins)
+            out.attrs["is_forming"] = bool(bar_end > now_ist)
+        else:
+            out.attrs["is_forming"] = False
+        return out
 
     @staticmethod
     def _raw_candles_to_df(raw: dict[str, Any]) -> pd.DataFrame:

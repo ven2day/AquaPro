@@ -281,6 +281,8 @@ def _sanitize_ohlcv_df(df: pd.DataFrame) -> pd.DataFrame:
     out = out.dropna(subset=["Open", "High", "Low", "Close"])
     if not out.empty:
         out.attrs["aquapro_sanitized"] = True
+    if "is_forming" in df.attrs:
+        out.attrs["is_forming"] = bool(df.attrs["is_forming"])
     return out
 
 
@@ -334,6 +336,8 @@ def _normalize_daily_index(df: pd.DataFrame) -> pd.DataFrame:
     out = out[~out.index.duplicated(keep="last")].sort_index()
     if df.attrs.get("aquapro_sanitized"):
         out.attrs["aquapro_sanitized"] = True
+    if "is_forming" in df.attrs:
+        out.attrs["is_forming"] = bool(df.attrs["is_forming"])
     return out
 
 
@@ -495,7 +499,15 @@ def _patch_daily_quote(
         [{"Open": open_p, "High": high_p, "Low": low_p, "Close": ltp, "Volume": vol}],
         index=pd.DatetimeIndex([quote_ts]),
     )
-    return _merge_incremental_tail(base_df, patch, max_rows=None)
+    merged = _merge_incremental_tail(base_df, patch, max_rows=None)
+    if merged is not None and not merged.empty:
+        now_ist = datetime.now(IST)
+        merged.attrs["is_forming"] = bool(
+            is_trading_day(now_ist.date())
+            and quote_ts.date() == now_ist.date()
+            and now_ist.time() < dtime(15, 30)
+        )
+    return merged
 
 
 def overlay_dhan_live_quotes(frames: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
@@ -528,6 +540,8 @@ def _normalize_intraday_index(df: pd.DataFrame) -> pd.DataFrame:
     out = out[~out.index.duplicated(keep="last")].sort_index()
     if df.attrs.get("aquapro_sanitized"):
         out.attrs["aquapro_sanitized"] = True
+    if "is_forming" in df.attrs:
+        out.attrs["is_forming"] = bool(df.attrs["is_forming"])
     return out
 
 
@@ -594,6 +608,7 @@ def _patch_intraday_quote(
         patched_df.loc[last_idx, "Close"] = ltp
         patched_df.loc[last_idx, "High"] = max(float(patched_df.loc[last_idx, "High"]), ltp)
         patched_df.loc[last_idx, "Low"] = min(float(patched_df.loc[last_idx, "Low"]), ltp)
+        patched_df.attrs["is_forming"] = bool(is_bar_forming(patched_df.index[-1], "1h"))
         return patched_df
 
     gap_sec = (bucket_ts - last_idx).total_seconds()
@@ -612,7 +627,10 @@ def _patch_intraday_quote(
         combined = combined[~combined.index.duplicated(keep="last")].sort_index()
         if len(combined) > 1000:
             combined = combined.iloc[-1000:]
-        return _sanitize_ohlcv_df(combined)
+        out = _sanitize_ohlcv_df(combined)
+        if not out.empty:
+            out.attrs["is_forming"] = bool(is_bar_forming(out.index[-1], "1h"))
+        return out
     return None
 
 
@@ -1025,6 +1043,9 @@ def resample_nse_intraday(
 
     if not include_forming and not agg.empty and is_bar_forming(agg.index[-1], interval):
         agg = agg.iloc[:-1]
+        agg.attrs["is_forming"] = False
+    else:
+        agg.attrs["is_forming"] = bool(include_forming and not agg.empty and is_bar_forming(agg.index[-1], interval))
 
     return agg
 
@@ -1052,7 +1073,9 @@ def get_history_meta(
         out_meta["interval"] = interval
         out_meta["bars"] = int(len(resampled))
         out_meta["latest_bar"] = _extract_latest_bar(resampled)
-        out_meta["is_forming"] = bool(not resampled.empty and is_bar_forming(resampled.index[-1], interval))
+        is_f = bool(not resampled.empty and is_bar_forming(resampled.index[-1], interval))
+        out_meta["is_forming"] = is_f
+        resampled.attrs["is_forming"] = is_f
         return resampled, out_meta
 
     _ensure_hydrated()

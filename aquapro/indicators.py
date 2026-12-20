@@ -88,13 +88,25 @@ class TechnicalEngine:
     """Computes 20+ indicators, signal consensus, reversal probability, and ATR targets."""
 
     def compute(self, history: pd.DataFrame | Sequence[dict[str, Any]], symbol: str = "") -> dict[str, Any]:
+        forming_dropped = False
+        used_last_ts: Any = None
         if isinstance(history, pd.DataFrame):
             if history.empty or "Close" not in history.columns:
                 return self._empty(symbol)
-            raw_c = history["Close"].fillna(0).astype(float).tolist()
-            raw_h = history["High"].fillna(0).astype(float).tolist() if "High" in history.columns else raw_c
-            raw_l = history["Low"].fillna(0).astype(float).tolist() if "Low" in history.columns else raw_c
-            raw_v = history["Volume"].fillna(0).astype(float).tolist() if "Volume" in history.columns else [0.0] * len(raw_c)
+            work_df = history
+            if bool(history.attrs.get("is_forming")):
+                forming_dropped = True
+                work_df = history.iloc[:-1]
+                if work_df.empty:
+                    res = self._empty(symbol)
+                    res["forming_dropped"] = True
+                    return res
+            if len(work_df.index) > 0:
+                used_last_ts = work_df.index[-1]
+            raw_c = work_df["Close"].fillna(0).astype(float).tolist()
+            raw_h = work_df["High"].fillna(0).astype(float).tolist() if "High" in work_df.columns else raw_c
+            raw_l = work_df["Low"].fillna(0).astype(float).tolist() if "Low" in work_df.columns else raw_c
+            raw_v = work_df["Volume"].fillna(0).astype(float).tolist() if "Volume" in work_df.columns else [0.0] * len(raw_c)
             cl: list[float] = []
             hi: list[float] = []
             lo: list[float] = []
@@ -113,7 +125,10 @@ class TechnicalEngine:
             vl = [float(h.get("volume", 0) or 0) for h in bars]
 
         if len(cl) < 14:
-            return self._empty(symbol)
+            res = self._empty(symbol)
+            if forming_dropped:
+                res["forming_dropped"] = True
+            return res
         p = cl[-1]
         ctx = _Context(
             tr=[
@@ -168,9 +183,15 @@ class TechnicalEngine:
         rec = self._recommend(score, sigs)
         trade_plan = self._trade_plan(p, atr["value"], rec)
 
-        return {
+        latest_bar_str = (
+            str(pd.Timestamp(used_last_ts))[:19].replace(" 00:00:00", "")
+            if used_last_ts is not None
+            else None
+        )
+        out: dict[str, Any] = {
             "symbol": symbol,
             "bars": len(cl),
+            "forming_dropped": forming_dropped,
             "price": round(p, 2),
             "score": score,
             "signals": sigs,
@@ -209,6 +230,9 @@ class TechnicalEngine:
             "ichimoku": ichi,
             "sr": sr,
         }
+        if latest_bar_str is not None:
+            out["latest_bar"] = latest_bar_str
+        return out
 
     # --- Moving Averages ---
     def _sma(self, cl: list[float], p: int) -> float:
@@ -782,6 +806,7 @@ class TechnicalEngine:
             "signals": {"bullish": 0, "bearish": 0, "neutral": 0, "total": 0, "bull_pct": 50.0, "consensus": "NEUTRAL"},
             "trend_bias": "SIDEWAYS",
             "reversal_prob": 0,
+            "forming_dropped": False,
         }
 
 
@@ -840,8 +865,10 @@ def analyze_symbol_technicals(
                 return cached
 
     result = _ENGINE.compute(df, symbol=norm_sym)
+    result["is_forming_bar_dropped"] = bool(result.get("forming_dropped", False))
     if meta:
-        result["latest_bar"] = meta.get("latest_bar")
+        if not result["is_forming_bar_dropped"] or not result.get("latest_bar"):
+            result["latest_bar"] = meta.get("latest_bar")
         result["fetched_at"] = meta.get("fetched_at")
         result["fetched_at_ist"] = meta.get("fetched_at_ist")
         if meta.get("source"):
