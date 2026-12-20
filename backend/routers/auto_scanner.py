@@ -1,9 +1,13 @@
 """Auto-Scanner Loop & Next-Day Paper Order Queue endpoints."""
 
+import asyncio
 from typing import Optional
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Request
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
+
+from backend.scanner import run_scan
 
 from backend.auto_scanner import (
     cancel_staged_paper_order,
@@ -105,7 +109,41 @@ def process_orders(force_fill: bool = Query(False)):
     return process_queued_paper_orders(force_fill=force_fill)
 
 
+class ScanRequest(BaseModel):
+    universe: str = "nifty50"
+    strategies: list[str] = ["gap", "volume", "breakout"]
+    gap_threshold: float = 2.0
+    volume_multiplier: float = 2.0
+    breakout_lookback: int = 20
+    force_refresh: bool = False
+
+
+@router.post("/threshold-scan")
+async def run_threshold_scanner(req: ScanRequest):
+    """Run an ad-hoc threshold market scan (offloads synchronous worker threadpool)."""
+    return await asyncio.to_thread(
+        run_scan,
+        universe=req.universe,
+        strategies=req.strategies,
+        gap_threshold=req.gap_threshold,
+        volume_multiplier=req.volume_multiplier,
+        breakout_lookback=req.breakout_lookback,
+        force_refresh=req.force_refresh,
+    )
+
+
 @router.delete("/orders/{order_id}")
 def delete_order(order_id: int):
     """Cancel a queued next-day paper order."""
     return cancel_staged_paper_order(order_id)
+
+
+legacy_redirect_router = APIRouter(tags=["scanner-redirects"])
+
+
+@legacy_redirect_router.post("/api/scanner/run")
+def legacy_scanner_run_redirect(request: Request):
+    url = "/api/auto-scanner/threshold-scan"
+    if request.url.query:
+        url = f"{url}?{request.url.query}"
+    return RedirectResponse(url=url, status_code=308)

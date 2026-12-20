@@ -1,9 +1,17 @@
 """Per-signal performance API — track which recommender signals actually win,
 and let the user auto-tune the weights from real trade outcomes."""
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 from typing import Optional
+
+from backend.confidence_calibration import compute_calibration as compute_confidence_calibration
+from backend.verdict_calibration import (
+    backfill_outcomes as backfill_verdict_outcomes,
+    compute_calibration as compute_verdict_calibration,
+    snapshot_today as snapshot_verdict_today,
+)
 
 from backend.signal_performance import (
     compute_signal_performance,
@@ -117,3 +125,69 @@ def regime_reset():
     """Clear per-regime overrides — recommender falls back to base tuned weights."""
     reset_regime_weights()
     return {"status": "ok", "message": "Regime weights cleared"}
+
+
+@router.get("/confidence-calibration")
+def get_confidence_calibration(
+    window_days: int = 180,
+    source: str = "paper",
+    backtest_run_id: str | None = None,
+    horizon_days: int = 5,
+):
+    """Returns Brier score + per-bin reliability stats for paper trades and/or historical backtests."""
+    return compute_confidence_calibration(
+        window_days=window_days,
+        source=source,
+        backtest_run_id=backtest_run_id,
+        horizon_days=horizon_days,
+    )
+
+
+@router.get("/verdict-calibration")
+def get_verdict_calibration(window_days: int = 90):
+    """Per-verdict accuracy + recent snapshot history."""
+    try:
+        backfill_verdict_outcomes()
+    except Exception:
+        pass
+    return compute_verdict_calibration(window_days=window_days)
+
+
+@router.post("/verdict-calibration/snapshot")
+def force_verdict_snapshot():
+    """Force a snapshot of today's verdict (overwrites if already taken)."""
+    return snapshot_verdict_today(force=True)
+
+
+@router.post("/verdict-calibration/backfill")
+def force_verdict_backfill(max_age_days: int = 30):
+    """Force backfill of forward Nifty returns for past snapshots."""
+    return backfill_verdict_outcomes(max_age_days=max_age_days)
+
+
+legacy_redirect_router = APIRouter(tags=["calibration-redirects"])
+
+
+def _redirect_with_query(target: str, request: Request) -> RedirectResponse:
+    url = f"{target}?{request.url.query}" if request.url.query else target
+    return RedirectResponse(url=url, status_code=308)
+
+
+@legacy_redirect_router.get("/api/confidence-calibration/")
+def legacy_confidence_calibration_redirect(request: Request):
+    return _redirect_with_query("/api/signal-performance/confidence-calibration", request)
+
+
+@legacy_redirect_router.get("/api/verdict-calibration/")
+def legacy_verdict_calibration_redirect(request: Request):
+    return _redirect_with_query("/api/signal-performance/verdict-calibration", request)
+
+
+@legacy_redirect_router.post("/api/verdict-calibration/snapshot")
+def legacy_verdict_snapshot_redirect(request: Request):
+    return _redirect_with_query("/api/signal-performance/verdict-calibration/snapshot", request)
+
+
+@legacy_redirect_router.post("/api/verdict-calibration/backfill")
+def legacy_verdict_backfill_redirect(request: Request):
+    return _redirect_with_query("/api/signal-performance/verdict-calibration/backfill", request)

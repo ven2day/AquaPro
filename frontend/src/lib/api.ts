@@ -215,6 +215,7 @@ export async function fetchAPI<T>(path: string, options?: FetchAPIOptions): Prom
     } else if (
       method !== "GET" &&
       !path.startsWith("/api/aquapro/protection/evaluate") &&
+      !path.startsWith("/api/auto-scanner/threshold-scan") &&
       !path.startsWith("/api/scanner/run")
     ) {
       invalidateApiCache();
@@ -717,16 +718,16 @@ export const getConfidenceCalibration = (
     horizon_days: String(horizonDays),
   });
   if (backtestRunId) q.set("backtest_run_id", backtestRunId);
-  return fetchAPI(`/api/confidence-calibration/?${q.toString()}`);
+  return fetchAPI(`/api/signal-performance/confidence-calibration?${q.toString()}`);
 };
 
 // Verdict Calibration (does the daily verdict actually predict Nifty?)
 export const getVerdictCalibration = (windowDays = 90) =>
-  fetchAPI(`/api/verdict-calibration/?window_days=${windowDays}`);
+  fetchAPI(`/api/signal-performance/verdict-calibration?window_days=${windowDays}`);
 export const forceSnapshotVerdict = () =>
-  fetchAPI(`/api/verdict-calibration/snapshot`, { method: "POST" });
+  fetchAPI(`/api/signal-performance/verdict-calibration/snapshot`, { method: "POST" });
 export const backfillVerdictOutcomes = () =>
-  fetchAPI(`/api/verdict-calibration/backfill`, { method: "POST" });
+  fetchAPI(`/api/signal-performance/verdict-calibration/backfill`, { method: "POST" });
 
 // Performance
 export const getPerformanceAll = (universe = "nifty50", lookbackDays = 60) =>
@@ -768,7 +769,7 @@ export const startScan = (data: {
   gap_threshold?: number;
   volume_multiplier?: number;
   breakout_lookback?: number;
-}) => fetchAPI(`/api/scanner/run`, { method: "POST", body: JSON.stringify(data) });
+}) => fetchAPI(`/api/auto-scanner/threshold-scan`, { method: "POST", body: JSON.stringify(data) });
 
 // Universes & Sector CSV Catalog (/api/universes)
 export const getScannerUniverses = () => fetchAPI(`/api/universes/`);

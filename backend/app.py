@@ -21,7 +21,7 @@ from fastapi.responses import JSONResponse, ORJSONResponse
 from contextlib import asynccontextmanager
 from backend.db import ensure_db, get_db
 from backend.auth import AuthMiddleware, allowed_origins
-from backend.routers import market_data, analysis, watchlist, strategies, scanner, performance, recommender, settings as settings_router, news as news_router, simulation as simulation_router, insights as insights_router, fii_dii as fii_dii_router, calendar as calendar_router, concentration as concentration_router, daily_verdict as daily_verdict_router, signal_performance as signal_performance_router, verdict_calibration as verdict_calibration_router, regime as regime_router, confidence_calibration as confidence_calibration_router, shadow_trades as shadow_trades_router, memory as memory_router, auth as auth_router, equity_portfolio as equity_portfolio_router, positions as positions_router, telegram as telegram_router, aquapro as aquapro_router, dhan as dhan_router, kite as kite_router, auto_scanner as auto_scanner_router, orderblocks as orderblocks_router, universes as universes_router, predictor as predictor_router
+from backend.routers import market_data, analysis, watchlist, strategies, performance, recommender, settings as settings_router, news as news_router, simulation as simulation_router, insights as insights_router, fii_dii as fii_dii_router, calendar as calendar_router, concentration as concentration_router, daily_verdict as daily_verdict_router, signal_performance as signal_performance_router, regime as regime_router, shadow_trades as shadow_trades_router, memory as memory_router, auth as auth_router, equity_portfolio as equity_portfolio_router, positions as positions_router, telegram as telegram_router, aquapro as aquapro_router, dhan as dhan_router, kite as kite_router, auto_scanner as auto_scanner_router, orderblocks as orderblocks_router, universes as universes_router, predictor as predictor_router
 from backend.auto_scanner import start_auto_scanner_loop, stop_auto_scanner_loop
 from backend.auto_sell import start_auto_sell_loop, stop_auto_sell_loop
 from backend.market_cache import start_live_cache_refresher, stop_live_cache_refresher
@@ -238,7 +238,6 @@ app.include_router(market_data.router)
 app.include_router(analysis.router)
 app.include_router(watchlist.router)
 app.include_router(strategies.router)
-app.include_router(scanner.router)
 app.include_router(performance.router)
 app.include_router(recommender.router)
 app.include_router(settings_router.router)
@@ -250,9 +249,8 @@ app.include_router(calendar_router.router)
 app.include_router(concentration_router.router)
 app.include_router(daily_verdict_router.router)
 app.include_router(signal_performance_router.router)
-app.include_router(verdict_calibration_router.router)
+app.include_router(signal_performance_router.legacy_redirect_router)
 app.include_router(regime_router.router)
-app.include_router(confidence_calibration_router.router)
 app.include_router(shadow_trades_router.router)
 app.include_router(memory_router.router)
 app.include_router(equity_portfolio_router.router)
@@ -262,6 +260,7 @@ app.include_router(aquapro_router.router)
 app.include_router(dhan_router.router)
 app.include_router(kite_router.router)
 app.include_router(auto_scanner_router.router)
+app.include_router(auto_scanner_router.legacy_redirect_router)
 app.include_router(orderblocks_router.router)
 app.include_router(universes_router.router)
 app.include_router(predictor_router.router)
