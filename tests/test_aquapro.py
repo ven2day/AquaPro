@@ -528,7 +528,7 @@ def test_custom_csv_universe_available_everywhere(isolated_home, monkeypatch):
         headers = csrf_headers(client)
 
         create_res = client.post(
-            "/api/scanner/universes/custom",
+            "/api/universes/custom",
             json={"name": "My Core Basket", "csv_text": csv_payload},
             headers=headers,
         )
@@ -538,7 +538,7 @@ def test_custom_csv_universe_available_everywhere(isolated_home, monkeypatch):
         assert created["symbols"] == ["RELIANCE", "TCS"]
         assert created["count"] == 2
 
-        list_res = client.get("/api/scanner/universes/list", headers=headers)
+        list_res = client.get("/api/universes/", headers=headers)
         assert list_res.status_code == 200
         list_body = list_res.json()
         assert slug in list_body
@@ -556,7 +556,7 @@ def test_custom_csv_universe_available_everywhere(isolated_home, monkeypatch):
             side_effect=lambda s: DhanInstrument("RELIANCE", "2885", "NSE_EQ", "EQUITY", "Reliance Industries") if s == "RELIANCE" else None,
         ):
             val_res = client.post(
-                "/api/scanner/universes/validate",
+                "/api/universes/validate",
                 json={"csv_text": "RELIANCE\nBADTICKER123"},
                 headers=headers,
             )
@@ -567,7 +567,7 @@ def test_custom_csv_universe_available_everywhere(isolated_home, monkeypatch):
 
         # Edit existing custom universe in-place via slug
         upd_res = client.post(
-            "/api/scanner/universes/custom",
+            "/api/universes/custom",
             json={"name": "My Core Basket Renamed", "csv_text": "RELIANCE\nINFY", "slug": slug},
             headers=headers,
         )
@@ -577,7 +577,7 @@ def test_custom_csv_universe_available_everywhere(isolated_home, monkeypatch):
 
         # Revert to RELIANCE, TCS for downstream freshness/recommender assertions
         client.post(
-            "/api/scanner/universes/custom",
+            "/api/universes/custom",
             json={"name": "My Core Basket", "csv_text": "RELIANCE\nTCS", "slug": slug},
             headers=headers,
         )
@@ -618,7 +618,7 @@ def test_custom_csv_universe_available_everywhere(isolated_home, monkeypatch):
         fast_set(f"swing:top_setups:{slug}:12", {"universe": slug, "bullish_setups": []}, ttl_seconds=600)
         assert slug in _LAST_BULK_REFRESH
 
-        del_res = client.delete(f"/api/scanner/universes/custom/{slug}", headers=headers)
+        del_res = client.delete(f"/api/universes/custom/{slug}", headers=headers)
         assert del_res.status_code == 200
         assert del_res.json()["ok"] is True
 

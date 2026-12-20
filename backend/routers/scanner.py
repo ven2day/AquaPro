@@ -1,16 +1,9 @@
 """Market Scanner API endpoints."""
 
 import asyncio
-from typing import Optional
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter
 from pydantic import BaseModel
-from backend.scanner import run_scan, UNIVERSES
-from backend.universe_store import (
-    delete_custom_universe,
-    list_universe_metadata,
-    save_custom_universe,
-    validate_csv_symbols,
-)
+from backend.scanner import run_scan
 
 router = APIRouter(prefix="/api/scanner", tags=["scanner"])
 
@@ -37,52 +30,3 @@ async def run_scanner(req: ScanRequest):
         force_refresh=req.force_refresh,
     )
     return results
-
-
-class CustomUniverseRequest(BaseModel):
-    name: str
-    csv_text: Optional[str] = None
-    symbols: Optional[list[str]] = None
-    slug: Optional[str] = None
-
-
-class ValidateCsvRequest(BaseModel):
-    csv_text: str
-
-
-@router.get("/universes/list", deprecated=True)
-async def list_universes():
-    """List built-in and custom CSV stock universes."""
-    return list_universe_metadata(base_universes=UNIVERSES)
-
-
-@router.post("/universes/validate", deprecated=True)
-async def validate_custom_universe(req: ValidateCsvRequest):
-    """Parse CSV text and check each symbol against DhanHQ instrument master."""
-    return validate_csv_symbols(req.csv_text)
-
-
-@router.post("/universes/custom", deprecated=True)
-async def upsert_custom_universe(req: CustomUniverseRequest):
-    """Create or update a custom stock universe from uploaded CSV or pasted symbols."""
-    try:
-        return save_custom_universe(
-            name=req.name,
-            csv_text=req.csv_text,
-            symbols=req.symbols,
-            slug=req.slug,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-
-
-@router.delete("/universes/custom/{slug}", deprecated=True)
-async def remove_custom_universe(slug: str):
-    """Delete a custom CSV universe."""
-    try:
-        res = delete_custom_universe(slug)
-        if not res.get("ok"):
-            raise HTTPException(status_code=404, detail=res.get("error", "Not found"))
-        return res
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))

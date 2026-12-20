@@ -248,13 +248,13 @@ def test_merged_nifty100_plus_csv_universe_and_canonical_signals(monkeypatch):
 
             # Upload a custom CSV containing one Nifty 100 overlap (RELIANCE) and one outside ticker (DIXON)
             c_res = client.post(
-                "/api/scanner/universes/custom",
+                "/api/universes/custom",
                 json={"name": "My Swing CSV", "csv_text": "Symbol\nRELIANCE\nDIXON\n"},
                 headers=headers,
             )
             assert c_res.status_code == 200
 
-            u_res = client.get("/api/scanner/universes/list", headers=headers)
+            u_res = client.get("/api/universes/", headers=headers)
             assert u_res.status_code == 200
             u_body = u_res.json()
             assert u_body["items"][0]["slug"] == "nifty100_plus_csv"
