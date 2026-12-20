@@ -23,6 +23,16 @@ _MAX_RESULT_CACHE_ENTRIES = 4096
 _CACHE_LOCK = threading.Lock()
 _RESULT_CACHE: OrderedDict[tuple[str, str, int], tuple[float, dict[str, Any]]] = OrderedDict()
 
+_NEUTRAL_MACD: dict[str, Any] = {
+    "value": 0.0,
+    "signal_line": 0.0,
+    "hist": 0.0,
+    "signal": "NEUTRAL",
+    "crossover": False,
+    "crossover_down": False,
+    "above_zero": False,
+}
+
 
 def clear_indicator_cache() -> None:
     """Clear the module-level analyze_symbol_technicals TTL cache (for tests)."""
@@ -63,33 +73,6 @@ def _last_bar_epoch_s(df: Any) -> int:
         return _ts_to_epoch_s(idx[-1])
     except Exception:
         return 0
-
-
-def _df_to_bars(df: pd.DataFrame) -> list[dict[str, float]]:
-    if df is None or df.empty:
-        return []
-    closes = df["Close"].fillna(0).astype(float).tolist() if "Close" in df.columns else [0.0] * len(df)
-    opens = df["Open"].fillna(0).astype(float).tolist() if "Open" in df.columns else closes
-    highs = df["High"].fillna(0).astype(float).tolist() if "High" in df.columns else closes
-    lows = df["Low"].fillna(0).astype(float).tolist() if "Low" in df.columns else closes
-    vols = df["Volume"].fillna(0).astype(float).tolist() if "Volume" in df.columns else [0.0] * len(df)
-    dates = [idx.isoformat() if hasattr(idx, "isoformat") else str(idx) for idx in df.index]
-
-    bars: list[dict[str, float]] = []
-    for d, o, h, l, c, v in zip(dates, opens, highs, lows, closes, vols):
-        if c <= 0:
-            continue
-        bars.append(
-            {
-                "date": d,
-                "open": o or c,
-                "high": h or c,
-                "low": l or c,
-                "close": c,
-                "volume": v,
-            }
-        )
-    return bars
 
 
 @dataclass
@@ -263,30 +246,14 @@ class TechnicalEngine:
     # --- MACD ---
     def _macd(self, cl: list[float], ctx: _Context | None = None) -> dict[str, Any]:
         if len(cl) < 35:
-            return {
-                "value": 0.0,
-                "signal_line": 0.0,
-                "hist": 0.0,
-                "signal": "NEUTRAL",
-                "crossover": False,
-                "crossover_down": False,
-                "above_zero": False,
-            }
+            return dict(_NEUTRAL_MACD)
         e12 = self._ema(cl, 12, ctx=ctx, series=True)
         e26 = self._ema(cl, 26, ctx=ctx, series=True)
         offset = len(e12) - len(e26)
         ml = [e12[i + offset] - e26[i] for i in range(len(e26))]
         sl = self._ema(ml, 9, series=True)
         if len(sl) < 2:
-            return {
-                "value": 0.0,
-                "signal_line": 0.0,
-                "hist": 0.0,
-                "signal": "NEUTRAL",
-                "crossover": False,
-                "crossover_down": False,
-                "above_zero": False,
-            }
+            return dict(_NEUTRAL_MACD)
         ml_aligned = ml[len(ml) - len(sl):]
         mc, sc = ml_aligned[-1], sl[-1]
         mp, sp = ml_aligned[-2], sl[-2]
@@ -395,13 +362,14 @@ class TechnicalEngine:
     def _stoch(self, hi: list[float], lo: list[float], cl: list[float], k: int = 14, d: int = 3) -> dict[str, Any]:
         if len(cl) < k:
             return {"k": 50.0, "d": 50.0, "signal": "NEUTRAL", "oversold": False, "overbought": False}
+        start = max(k - 1, len(cl) - d)
         kv = []
-        for i in range(k - 1, len(cl)):
+        for i in range(start, len(cl)):
             h = max(hi[i - k + 1: i + 1])
             l = min(lo[i - k + 1: i + 1])
             kv.append((cl[i] - l) / (h - l) * 100.0 if h != l else 50.0)
         kc = kv[-1]
-        dc = sum(kv[-d:]) / d if len(kv) >= d else kc
+        dc = sum(kv) / len(kv) if len(kv) >= d else kc
         return {
             "k": round(kc, 1),
             "d": round(dc, 1),
@@ -484,13 +452,14 @@ class TechnicalEngine:
         if len(cl) < p + 2:
             return {"value": 0.0, "signal": "NEUTRAL", "uptrend": False}
         tr_base = ctx.tr if ctx is not None else [max(hi[i] - lo[i], abs(hi[i] - cl[i - 1]), abs(lo[i] - cl[i - 1])) for i in range(1, len(cl))]
-        tr = [0.0, *tr_base]
         direction = 1
         st_val = cl[0]
         prev_upper = float("inf")
         prev_lower = float("-inf")
+        atr = sum(tr_base[:p]) / p
         for i in range(p, len(cl)):
-            atr = sum(tr[i - p + 1: i + 1]) / p
+            if i > p:
+                atr = (atr * (p - 1) + tr_base[i - 1]) / p
             mid = (hi[i] + lo[i]) / 2.0
             upper = mid + m * atr
             lower = mid - m * atr
@@ -515,7 +484,7 @@ class TechnicalEngine:
     # --- OBV ---
     def _obv(self, cl: list[float], vl: list[float]) -> dict[str, Any]:
         if len(cl) < 2:
-            return {"value": 0.0, "signal": "NEUTRAL", "divergence": False, "bullish_div": False, "trend": "SIDEWAYS"}
+            return {"value": 0.0, "signal": "NEUTRAL", "divergence": False, "trend": "SIDEWAYS"}
         o = [0.0]
         for i in range(1, len(cl)):
             if cl[i] > cl[i - 1]:
@@ -534,7 +503,6 @@ class TechnicalEngine:
             "value": round(on, 2),
             "signal": "BUY" if ou and pu else "SELL" if not ou and not pu else "NEUTRAL",
             "divergence": bd,
-            "bullish_div": bd,
             "trend": "UP" if ou else "DOWN",
         }
 
@@ -794,7 +762,7 @@ class TechnicalEngine:
             "recommendation": "HOLD",
             "trade_plan": {"entry": 0.0, "sl_1atr": 0.0, "sl_2atr": 0.0, "target_1": 0.0, "target_2": 0.0, "rr_ratio": 0.0},
             "rsi": {"value": 50.0, "signal": "NEUTRAL", "oversold": False, "overbought": False, "turning_up": False},
-            "macd": {"value": 0.0, "signal_line": 0.0, "signal": "NEUTRAL", "hist": 0.0, "crossover": False, "above_zero": False},
+            "macd": dict(_NEUTRAL_MACD),
             "bb": {"upper": 0.0, "middle": 0.0, "lower": 0.0, "signal": "NEUTRAL", "squeeze": False, "position": 50.0},
             "supertrend": {"value": 0.0, "signal": "NEUTRAL", "uptrend": False},
             "obv": {"value": 0.0, "signal": "NEUTRAL", "divergence": False, "trend": "SIDEWAYS"},

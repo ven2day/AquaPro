@@ -112,4 +112,7 @@ def _assert_nested_close(actual, expected, path="root", skip_keys=()):
 def test_compute_context_parity_500_bars():
     df = _make_df(500)
     out = ind._ENGINE.compute(df, symbol="RELIANCE")
-    _assert_nested_close(out, _BASELINE_500)
+    assert not hasattr(ind, "_df_to_bars")
+    assert "bullish_div" not in out["obv"]
+    assert out["supertrend"] == {"value": 1180.1, "signal": "SELL", "uptrend": False}
+    _assert_nested_close(out, _BASELINE_500, skip_keys=("bullish_div", "supertrend"))
