@@ -80,7 +80,13 @@ def test_l3_hard_stop_loss_override():
     }
     deep_pos = {"symbol": "NHPC", "category": "DEEP_LOSS", "pnl_pct": -22.0, "sector": "Power", "qty": 100}
 
-    legacy = evaluate_protection("NHPC", ind, deep_pos, {"regime": "BEAR", "nifty_change": -0.5})
+    legacy = evaluate_protection(
+        "NHPC",
+        ind,
+        deep_pos,
+        {"regime": "BEAR", "nifty_change": -0.5},
+        enforce_hard_stop=False,
+    )
     assert legacy["layer"] == "L3_DEEP_BEAR"
     assert legacy["action"] == "HOLD"
 

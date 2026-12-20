@@ -7,6 +7,7 @@ with IndianTradingAgent's sector map, market regime classifier, and SQLite persi
 from __future__ import annotations
 
 from datetime import datetime
+import math
 from typing import Any, Optional
 
 from backend.db import get_db
@@ -139,8 +140,9 @@ def evaluate_protection(
     profit_target_pct: float = 12.0,
     partial_sell_pct: float = 6.0,
     min_ai_confidence: int = 65,
-    enforce_hard_stop: bool = False,
-    hard_stop_loss_pct: float = 15.0,
+    enforce_hard_stop: bool = True,
+    hard_stop_loss_pct: float = 10.0,
+    atr: Optional[float] = None,
 ) -> dict[str, Any]:
     """8-Layer Capital-Protection Decision Engine."""
     pp = float(position.get("pnl_pct", 0.0))
@@ -172,12 +174,25 @@ def evaluate_protection(
             "timestamp": datetime.now().isoformat(),
         }
 
+    # Reject NaN inputs to risk breakers instead of letting comparisons silently fail
+    day_pnl_val = float(day_pnl_pct)
+    if not math.isfinite(day_pnl_val) or not math.isfinite(pp):
+        return out("HALT", 100, "NaN input in protection breaker", "L0_INVALID_INPUT")
+
     # L3 Hard Stop (runs before L1/L2 so stop-loss exits are never blocked by breakers)
-    if enforce_hard_stop and cat != "NO_POSITION" and pp <= -abs(hard_stop_loss_pct):
+    avg_buy = float(position.get("avg_buy") or 0.0)
+    stop_cap_pct = -abs(float(hard_stop_loss_pct))
+    if atr is not None and math.isfinite(float(atr)) and float(atr) > 0 and avg_buy > 0:
+        atr_stop_pct = -200.0 * float(atr) / avg_buy
+        stop_threshold_pct = max(atr_stop_pct, stop_cap_pct)
+    else:
+        stop_threshold_pct = stop_cap_pct
+
+    if enforce_hard_stop and cat != "NO_POSITION" and pp <= stop_threshold_pct:
         return out(
             "SELL",
             90,
-            f"L3 Hard Stop — {symbol} drawdown ({pp:.1f}%) breached -{abs(hard_stop_loss_pct):.1f}% max stop-loss cap.",
+            f"L3 Hard Stop — {symbol} drawdown ({pp:.1f}%) breached {stop_threshold_pct:.1f}% max stop-loss cap.",
             "L3_HARD_STOP",
         )
 
