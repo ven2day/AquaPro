@@ -653,6 +653,8 @@ def test_incremental_tail_merge_and_split_guard(isolated_home):
     import backend.market_cache as mc
 
     base_df = _sample_ohlcv(220, trend="up")
+    anchor = mc.expected_previous_trading_day()
+    base_df.index = pd.bdate_range(end=anchor, periods=len(base_df))
     requested_periods: list[str] = []
 
     class FakeTickerNormal:
@@ -722,6 +724,7 @@ def test_incremental_tail_merge_and_split_guard(isolated_home):
                     "NSE_EQ": {
                         "2885": {
                             "last_price": float(halved_full["Close"].iloc[-1]) * 1.01,
+                            "last_trade_time": f"{pd.Timestamp(df3.index[-1]).strftime('%d/%m/%Y')} 15:30:00",
                             "volume": 999999,
                             "ohlc": {
                                 "open": float(halved_full["Close"].iloc[-1]),

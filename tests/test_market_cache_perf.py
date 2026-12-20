@@ -282,7 +282,7 @@ def test_task13_hoist_calendar_dedupe_sanitize_and_consolidate_overlays(tmp_path
             }
         }
     }
-    daily_base = _make_ohlcv(10, start="2026-02-05", freq="B", base=100.0)
+    daily_base = _make_ohlcv(11, start="2026-02-05", freq="B", base=100.0)
     with (
         patch("backend.brokers.dhan.dhan_ready", return_value=True),
         patch("backend.brokers.dhan.get_dhan_client", return_value=mock_client),

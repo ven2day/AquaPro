@@ -10,6 +10,7 @@ from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, time as dtime, timezone
 import json
+import logging
 import math
 import os
 import threading
@@ -31,6 +32,8 @@ from tradingagents.utils.market_calendar import (
 
 
 MAX_CACHE_ENTRIES = 3072
+MAX_BACKFILL_DAYS = 30
+_logger = logging.getLogger("aquapro.market_cache")
 _CACHE_LOCK = threading.Lock()
 _HYDRATE_LOCK = threading.Lock()
 _KEY_LOCKS_LOCK = threading.Lock()
@@ -488,6 +491,14 @@ def _patch_daily_quote(
     high_p = max(float(ohlc.get("high") or ltp), ltp)
     low_p = min(float(ohlc.get("low") or ltp), ltp)
     quote_ts = _parse_dhan_quote_date(q.get("last_trade_time"))
+    if base_df is not None and not base_df.empty:
+        base_last = pd.Timestamp(base_df.index[-1]).date()
+        q_day = quote_ts.date()
+        prev_day = previous_trading_day(q_day)
+        if base_last not in {prev_day, q_day}:
+            raise ValueError(
+                f"Daily history gap before live overlay: base ends {base_last}, expected {prev_day} or {q_day}"
+            )
     vol_raw = q.get("volume")
     if vol_raw is not None:
         vol = float(vol_raw)
@@ -802,6 +813,16 @@ def expected_latest_trading_day() -> date:
             return today_d
         return previous_trading_day(today_d)
     return previous_trading_day(today_d)
+
+
+def expected_previous_trading_day(now_ist: Optional[datetime] = None) -> date:
+    """Return D-1 (previous completed trading session) required before fast quote overlay."""
+    cur = now_ist if now_ist is not None else datetime.now(IST)
+    cur_d = cur.date()
+    if is_trading_day(cur_d):
+        return previous_trading_day(cur_d)
+    latest_d = previous_trading_day(cur_d)
+    return previous_trading_day(latest_d)
 
 
 def is_bar_date_stale(latest_bar: Optional[str], *, exp_day: Optional[date] = None) -> bool:
@@ -1222,25 +1243,47 @@ def get_history_meta(
         df = pd.DataFrame()
         source = "yfinance"
         if use_incremental:
+            gap_days = 0
+            in_sync_for_overlay = True
+            delta_period = "5d"
             if interval == "1d":
-                # Prefer sub-second Dhan quote patch (live or last-close session) before pulling 5d bars
-                try:
-                    patched = overlay_dhan_live_quotes({symbol: base_df})
-                    if symbol in patched:
-                        df = patched[symbol]
-                        source = "dhan_quote"
-                except Exception:
-                    df = pd.DataFrame()
-            else:
-                try:
-                    patched = overlay_dhan_live_quotes_intraday({symbol: base_df})
-                    if symbol in patched:
-                        df = patched[symbol]
-                        source = "dhan_quote"
-                except Exception:
-                    df = pd.DataFrame()
+                now_ist = datetime.now(IST)
+                target_d1 = expected_previous_trading_day(now_ist)
+                base_last = pd.Timestamp(base_df.index[-1]).date()
+                gap_days = (target_d1 - base_last).days
+                if gap_days > MAX_BACKFILL_DAYS:
+                    _logger.warning(
+                        "Daily cache gap for %s (%dd > MAX_BACKFILL_DAYS=%dd); falling through to full pull",
+                        symbol,
+                        gap_days,
+                        MAX_BACKFILL_DAYS,
+                    )
+                    use_incremental = False
+                    in_sync_for_overlay = False
+                elif gap_days > 0:
+                    in_sync_for_overlay = False
+                    delta_period = "1mo" if gap_days > 4 else "5d"
 
-            if df.empty:
+            if use_incremental and in_sync_for_overlay:
+                if interval == "1d":
+                    # Prefer sub-second Dhan quote patch (live or last-close session) when base is up to D-1
+                    try:
+                        patched = overlay_dhan_live_quotes({symbol: base_df})
+                        if symbol in patched:
+                            df = patched[symbol]
+                            source = "dhan_quote"
+                    except Exception:
+                        df = pd.DataFrame()
+                else:
+                    try:
+                        patched = overlay_dhan_live_quotes_intraday({symbol: base_df})
+                        if symbol in patched:
+                            df = patched[symbol]
+                            source = "dhan_quote"
+                    except Exception:
+                        df = pd.DataFrame()
+
+            if use_incremental and df.empty:
                 delta_df = pd.DataFrame()
                 delta_src = "yfinance"
                 try:
@@ -1248,7 +1291,9 @@ def get_history_meta(
                     from backend.brokers.dhan import dhan_ready, get_dhan_client
 
                     if dhan_ready():
-                        delta_df = run_sync(get_dhan_client().fetch_ohlcv_dataframe(symbol, period="5d", interval=interval))
+                        delta_df = run_sync(
+                            get_dhan_client().fetch_ohlcv_dataframe(symbol, period=delta_period, interval=interval)
+                        )
                         if delta_df is not None and not delta_df.empty:
                             delta_src = "dhan"
                 except Exception:
@@ -1257,7 +1302,7 @@ def get_history_meta(
                 if delta_df is None or delta_df.empty:
                     delta_src = "yfinance"
                     try:
-                        delta_df = yf.Ticker(symbol).history(period="5d", interval=interval)
+                        delta_df = yf.Ticker(symbol).history(period=delta_period, interval=interval)
                         if delta_df is None:
                             delta_df = pd.DataFrame()
                     except Exception:
@@ -1273,7 +1318,15 @@ def get_history_meta(
                     if merged is not None and not merged.empty:
                         df = merged
                         source = f"{delta_src}_incremental"
-                        if interval == "1h":
+                        if interval == "1d":
+                            try:
+                                patched_1d = overlay_dhan_live_quotes({symbol: df})
+                                if symbol in patched_1d and not patched_1d[symbol].empty:
+                                    df = patched_1d[symbol]
+                                    source = "dhan_quote"
+                            except Exception:
+                                pass
+                        elif interval == "1h":
                             try:
                                 patched_1h = overlay_dhan_live_quotes_intraday({symbol: df})
                                 if symbol in patched_1h and not patched_1h[symbol].empty:
