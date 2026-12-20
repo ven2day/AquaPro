@@ -18,6 +18,7 @@ def auto_sell_env(monkeypatch):
         monkeypatch.setenv("ATLASPRO_DHAN_ACCESS_TOKEN", "jwt-secret-token-9999")
         monkeypatch.setenv("ATLASPRO_DHAN_PIN", "123456")
         monkeypatch.setenv("ATLASPRO_DHAN_TOTP_SECRET", "JBSWY3DPEHPK3PXP")
+        monkeypatch.delenv("AQUAPRO_LIVE_ENABLED", raising=False)
 
         from backend.db import ensure_db
         from backend.brokers.dhan_instruments import DhanInstrument, register_instruments
@@ -34,7 +35,8 @@ def auto_sell_env(monkeypatch):
         yield tmp
 
 
-def test_round_to_tick_and_place_order_no_retry(auto_sell_env):
+def test_round_to_tick_and_place_order_no_retry(auto_sell_env, monkeypatch):
+    monkeypatch.setenv("AQUAPRO_LIVE_ENABLED", "true")
     import asyncio
     from unittest.mock import AsyncMock
 
@@ -70,7 +72,8 @@ def test_round_to_tick_and_place_order_no_retry(auto_sell_env):
         assert sent_json["price"] == 865.05
 
 
-def test_sequential_percentage_allocation_and_duplicate_guard(auto_sell_env):
+def test_sequential_percentage_allocation_and_duplicate_guard(auto_sell_env, monkeypatch):
+    monkeypatch.setenv("AQUAPRO_LIVE_ENABLED", "true")
     from backend.auto_sell import create_auto_sell_rule, execute_auto_sell, get_auto_sell_overview
 
     r1 = create_auto_sell_rule(
@@ -154,7 +157,8 @@ def test_sequential_percentage_allocation_and_duplicate_guard(auto_sell_env):
         assert r1["id"] != r2["id"]
 
 
-def test_edis_error_classification(auto_sell_env):
+def test_edis_error_classification(auto_sell_env, monkeypatch):
+    monkeypatch.setenv("AQUAPRO_LIVE_ENABLED", "true")
     from backend.auto_sell import create_auto_sell_rule, execute_auto_sell
     from backend.brokers.dhan import DhanApiError
 
@@ -307,7 +311,8 @@ def test_auto_sell_api_routes(auto_sell_env, monkeypatch):
         assert del_resp.json()["deleted"] is True
 
 
-def test_kite_auto_sell_day_and_gtt_modes(auto_sell_env):
+def test_kite_auto_sell_day_and_gtt_modes(auto_sell_env, monkeypatch):
+    monkeypatch.setenv("AQUAPRO_LIVE_ENABLED", "true")
     from backend.auto_sell import cancel_auto_sell_order, create_auto_sell_rule, execute_auto_sell
 
     r_day = create_auto_sell_rule(

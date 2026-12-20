@@ -26,6 +26,7 @@ import uuid
 from datetime import datetime, time as dtime, timezone
 from typing import Any, Optional
 
+from backend.brokers._base import assert_live_enabled
 from backend.brokers._loop import run_sync
 from backend.brokers.dhan import DhanApiError, get_dhan_client
 from backend.brokers.dhan_auth import ensure_dhan_token_fresh
@@ -1215,6 +1216,7 @@ def execute_auto_sell(
                     continue
 
                 # Live Order Placement per Broker
+                assert_live_enabled("auto_sell.execute_live")
                 try:
                     if brk == "KITE":
                         assert kite_client is not None

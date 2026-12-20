@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 
-from backend.brokers._base import AsyncRateLimiter, BaseBroker, _RetrySignal
+from backend.brokers._base import AsyncRateLimiter, BaseBroker, _RetrySignal, assert_live_enabled
 from backend.brokers._loop import AsyncClientHolder, maybe_await
 from backend.brokers.dhan_instruments import round_to_tick
 from backend.brokers.kite_config import (
@@ -264,6 +264,7 @@ class KiteClient(BaseBroker):
         disclosed_quantity: int = 0,
         tag: Optional[str] = None,
     ) -> dict[str, Any]:
+        assert_live_enabled("KiteClient.place_order")
         qty = int(quantity)
         if qty <= 0:
             raise KiteApiError("Order quantity must be greater than zero.")
@@ -320,6 +321,7 @@ class KiteClient(BaseBroker):
         trigger_price: Optional[float] = None,
         product: str = "CNC",
     ) -> dict[str, Any]:
+        assert_live_enabled("KiteClient.place_gtt")
         qty = int(quantity)
         if qty <= 0:
             raise KiteApiError("GTT quantity must be greater than zero.")

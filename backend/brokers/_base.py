@@ -5,12 +5,30 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+import os
 import time
 from typing import Any, AsyncIterator, Awaitable, Callable, ClassVar, Optional
 
 import httpx
 
 from backend.brokers._loop import AsyncClientHolder
+
+
+class LiveTradingDisabledError(RuntimeError):
+    """Raised when a live broker order is attempted while AQUAPRO_LIVE_ENABLED is false."""
+
+
+def is_live_enabled() -> bool:
+    """Return True only when AQUAPRO_LIVE_ENABLED is explicitly enabled."""
+    return os.getenv("AQUAPRO_LIVE_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
+
+
+def assert_live_enabled(context: str) -> None:
+    """Global kill switch halting real broker order placement unless opted in."""
+    if not is_live_enabled():
+        raise LiveTradingDisabledError(
+            f"AQUAPRO_LIVE_ENABLED is false; refusing live order in {context}"
+        )
 
 
 @dataclass

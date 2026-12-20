@@ -157,6 +157,9 @@ Key variables in [`.env.example`](.env.example) and [`deploy/.env.prod.example`]
 - Responses attach OWASP security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, `X-Request-ID`, `X-Process-Time-Ms`).
 - Never commit `.env`, SQLite `*.db` files, or API credentials; see [`SECURITY.md`](SECURITY.md) for disclosure guidelines.
 
+### Live trading
+AquaPro runs in **paper-mode by default** (`AQUAPRO_LIVE_ENABLED=false`). Real broker order placement (`DhanClient.place_order`, `KiteClient.place_order`, `KiteClient.place_gtt_single_sell`, and live `auto_sell` execution) is blocked at runtime unless `AQUAPRO_LIVE_ENABLED` is explicitly set to `true`. Keep `AQUAPRO_LIVE_ENABLED=false` during research, backtesting, and UI verification, and flip it to `true` only after completing paper validation and confirming broker-side stop-loss rules.
+
 ---
 
 ## Production Deployment

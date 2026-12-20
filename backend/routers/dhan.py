@@ -20,6 +20,7 @@ from backend.auto_sell import (
     save_auto_sell_config,
     update_auto_sell_rule,
 )
+from backend.brokers._base import LiveTradingDisabledError
 from backend.brokers._loop import maybe_await
 from backend.brokers.kite import KiteApiError, KiteAuthError
 from backend.brokers.dhan import DhanApiError, get_dhan_client
@@ -133,6 +134,8 @@ class AutoSellEdisFormRequest(BaseModel):
 
 
 def _handle_dhan_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, LiveTradingDisabledError):
+        return HTTPException(status_code=500, detail=str(exc))
     if isinstance(exc, (DhanAuthError, KiteAuthError)):
         return HTTPException(status_code=401, detail=str(exc))
     if isinstance(exc, (DhanApiError, KiteApiError, AutoSellValidationError)):

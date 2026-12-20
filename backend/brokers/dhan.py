@@ -22,7 +22,7 @@ from typing import Any, Iterable, Optional
 import httpx
 import pandas as pd
 
-from backend.brokers._base import AsyncRateLimiter, BaseBroker, _RetrySignal
+from backend.brokers._base import AsyncRateLimiter, BaseBroker, _RetrySignal, assert_live_enabled
 from backend.brokers._loop import AsyncClientHolder, maybe_await
 from backend.brokers.dhan_config import (
     DhanConfig,
@@ -522,6 +522,7 @@ class DhanClient(BaseBroker):
         amo_time: str = "OPEN",
         correlation_id: Optional[str] = None,
     ) -> dict[str, Any]:
+        assert_live_enabled("DhanClient.place_order")
         qty = int(quantity)
         if qty <= 0:
             raise DhanApiError("Order quantity must be greater than zero.")
