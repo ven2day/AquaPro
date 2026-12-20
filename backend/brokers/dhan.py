@@ -16,8 +16,10 @@ from __future__ import annotations
 
 import asyncio
 from datetime import date, datetime, timedelta
+import logging
 import time
 from typing import Any, Iterable, Optional
+import uuid
 
 import httpx
 import pandas as pd
@@ -51,6 +53,9 @@ DHAN_NEWS_CATEGORIES: list[str] = [
 
 class DhanApiError(RuntimeError):
     """Raised when a DhanHQ v2 Data/Portfolio API request fails."""
+
+
+_logger = logging.getLogger("aquapro.brokers.dhan")
 
 
 DHAN_PUBLISHED_MAX_CONCURRENT = 5
@@ -161,6 +166,47 @@ class DhanClient(BaseBroker):
             retry_transient=retry_transient,
         )
 
+    @staticmethod
+    def _parse_order_timestamp(order: dict[str, Any]) -> Optional[datetime]:
+        from tradingagents.utils.market_calendar import IST
+
+        for key in ("createTime", "updateTime", "exchangeTime", "createdAt", "orderDateTime"):
+            raw = order.get(key)
+            if not raw:
+                continue
+            text = str(raw).strip()
+            for fmt in ("%Y-%m-%d %H:%M:%S", "%d/%m/%Y %H:%M:%S", "%Y-%m-%dT%H:%M:%S"):
+                try:
+                    dt = datetime.strptime(text[:19], fmt)
+                    return IST.localize(dt) if hasattr(IST, "localize") else dt.replace(tzinfo=IST)
+                except Exception:
+                    continue
+        return None
+
+    async def _find_recent_order_by_correlation(
+        self,
+        correlation_id: str,
+        window_seconds: float = 60.0,
+    ) -> Optional[dict[str, Any]]:
+        """Check GET /orders for an order matching correlationId from the last window_seconds."""
+        from tradingagents.utils.market_calendar import IST
+
+        orders_raw = await self._request_once("GET", "/orders", allow_refresh=False, retry_transient=False)
+        rows = orders_raw.get("data", []) if isinstance(orders_raw, dict) else orders_raw
+        if not isinstance(rows, list):
+            return None
+        now_ist = datetime.now(IST)
+        for o in rows:
+            if not isinstance(o, dict):
+                continue
+            if str(o.get("correlationId") or "").strip() != correlation_id:
+                continue
+            ts = self._parse_order_timestamp(o)
+            if ts is not None and abs((now_ist - ts).total_seconds()) > window_seconds:
+                continue
+            return o
+        return None
+
     async def _request_once(
         self,
         method: str,
@@ -193,6 +239,16 @@ class DhanClient(BaseBroker):
 
                     if await asyncio.to_thread(try_auto_refresh_totp, failed_token=self.cfg.access_token):
                         self.cfg = load_dhan_config()
+                        if method.upper() == "POST" and endpoint == "/orders" and body and body.get("correlationId"):
+                            corr_id = str(body["correlationId"]).strip()
+                            existing = await self._find_recent_order_by_correlation(corr_id)
+                            if existing is not None:
+                                _logger.info(
+                                    "Dhan verify-before-retry found existing orderId=%s for correlationId=%s; skipping duplicate POST",
+                                    existing.get("orderId"),
+                                    corr_id,
+                                )
+                                return existing
                         return await self._request_once(
                             method,
                             endpoint,
@@ -563,6 +619,7 @@ class DhanClient(BaseBroker):
         if otype == "LIMIT" and clean_price <= 0:
             raise DhanApiError("Limit price must be greater than zero for LIMIT orders.")
 
+        eff_corr_id = (str(correlation_id).strip() if correlation_id else "") or str(uuid.uuid4())
         payload: dict[str, Any] = {
             "dhanClientId": self.cfg.client_id,
             "transactionType": tx,
@@ -576,12 +633,20 @@ class DhanClient(BaseBroker):
             "price": clean_price,
             "triggerPrice": clean_trigger,
             "afterMarketOrder": bool(after_market_order),
+            "correlationId": eff_corr_id[:36],
         }
         if after_market_order:
             payload["amoTime"] = (amo_time or "OPEN").strip().upper()
-        if correlation_id:
-            payload["correlationId"] = str(correlation_id).strip()[:25]
 
+        _logger.info(
+            "Dhan place_order correlation_id=%s symbol=%s security_id=%s side=%s qty=%d price=%.2f",
+            payload["correlationId"],
+            symbol or sec_id,
+            sec_id,
+            tx,
+            qty,
+            clean_price,
+        )
         # Do not auto-retry POST /orders on network timeouts to avoid duplicate live orders.
         return await maybe_await(self.request("POST", "/orders", payload, retry_transient=False))
 

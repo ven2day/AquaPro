@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 from datetime import datetime, timezone
 from typing import Any, Optional
 from urllib.parse import parse_qs, urlsplit
+import uuid
 
 import httpx
 
@@ -46,6 +48,9 @@ class KiteApiError(RuntimeError):
 
 class KiteAuthError(RuntimeError):
     """Raised when Kite Connect authentication or session exchange fails."""
+
+
+_logger = logging.getLogger("aquapro.brokers.kite")
 
 
 def extract_request_token(raw_input: str) -> str:
@@ -299,11 +304,21 @@ class KiteClient(BaseBroker):
             form["price"] = clean_price
         if trigger_price and trigger_price > 0:
             form["trigger_price"] = round_to_tick(float(trigger_price), 0.05)
-        if tag:
-            clean_tag = re.sub(r"[^A-Za-z0-9_]", "", str(tag))[:20]
-            if clean_tag:
-                form["tag"] = clean_tag
+        raw_tag = (str(tag).strip() if tag else "") or uuid.uuid4().hex
+        clean_tag = re.sub(r"[^A-Za-z0-9_]", "", raw_tag)[:20]
+        if not clean_tag:
+            clean_tag = uuid.uuid4().hex[:20]
+        form["tag"] = clean_tag
 
+        _logger.info(
+            "Kite place_order correlation_id=%s tradingsymbol=%s exchange=%s side=%s qty=%d price=%.2f",
+            clean_tag,
+            sym,
+            exch,
+            tx,
+            qty,
+            clean_price,
+        )
         var = (variety or "regular").strip().lower()
         data = await maybe_await(self._request_post(f"/orders/{var}", form))
         return data if isinstance(data, dict) else {"order_id": str(data or "")}
