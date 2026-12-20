@@ -125,3 +125,49 @@ def test_task8_dhan_rate_limiter_50_concurrent_not_serialized(tmp_path, monkeypa
             await dhan_mod.close_dhan_http_client()
 
     asyncio.run(_run())
+
+
+def test_kite_client_inherits_base_broker_and_retries_transient_errors(tmp_path, monkeypatch):
+    from backend.brokers._base import BaseBroker
+    from backend.brokers import dhan as dhan_mod
+    from backend.brokers import kite as kite_mod
+    from backend.brokers.kite_config import KiteConfig
+
+    monkeypatch.setenv("AQUAPRO_HOME", str(tmp_path))
+    monkeypatch.setenv("TRADINGAGENTS_HOME", str(tmp_path))
+
+    assert issubclass(kite_mod.KiteClient, BaseBroker)
+    assert issubclass(dhan_mod.DhanClient, BaseBroker)
+
+    calls = {"count": 0}
+
+    async def _run():
+        async def _handler(request: httpx.Request) -> httpx.Response:
+            calls["count"] += 1
+            if calls["count"] < 2:
+                return httpx.Response(503, json={"status": "error", "message": "Service unavailable"})
+            return httpx.Response(200, json={"status": "success", "data": {"user_id": "AB1234"}})
+
+        mock_client = httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+        kite_mod._KITE_HTTP_HOLDER.set_for_testing(mock_client)
+        try:
+            kc = kite_mod.KiteClient(
+                KiteConfig(
+                    api_key="k_test",
+                    api_secret="s_test",
+                    api_base_url="https://api.kite.trade",
+                    login_base_url="https://kite.zerodha.com/connect/login",
+                    user_id="AB1234",
+                    user_name="Test User",
+                    access_token="tok_test",
+                    token_date="2026-12-20",
+                    timeout_seconds=2.0,
+                )
+            )
+            prof = await kc.get_profile()
+            assert prof["user_id"] == "AB1234"
+            assert calls["count"] == 2
+        finally:
+            await kite_mod.close_kite_http_client()
+
+    asyncio.run(_run())

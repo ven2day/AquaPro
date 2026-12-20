@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 
+from backend.brokers._base import AsyncRateLimiter, BaseBroker, _RetrySignal
 from backend.brokers._loop import AsyncClientHolder, maybe_await
 from backend.brokers.dhan_instruments import round_to_tick
 from backend.brokers.kite_config import (
@@ -26,16 +27,17 @@ from backend.brokers.kite_config import (
 
 
 _KITE_HTTP_HOLDER = AsyncClientHolder(max_connections=50, max_keepalive=20, timeout=15.0)
+_KITE_LIMITER = AsyncRateLimiter(max_concurrent_cap=5)
 
 
 def get_kite_http_client() -> httpx.AsyncClient:
     """Return lazily created module-level shared httpx.AsyncClient for Kite Connect."""
-    return _KITE_HTTP_HOLDER.get()
+    return KiteClient.get_http_client()
 
 
 async def close_kite_http_client() -> None:
     """Close shared Kite httpx.AsyncClient instance(s) on shutdown."""
-    await _KITE_HTTP_HOLDER.aclose_all()
+    await KiteClient.aclose_http_client()
 
 
 class KiteApiError(RuntimeError):
@@ -137,8 +139,15 @@ async def exchange_kite_request_token(
     }
 
 
-class KiteClient:
-    """Async HTTP client for Zerodha Kite Connect v3 backed by pooled httpx.AsyncClient."""
+class KiteClient(BaseBroker):
+    """Async HTTP client for Zerodha Kite Connect v3 backed by BaseBroker pooling, rate limiter & retry."""
+
+    _http_holder = _KITE_HTTP_HOLDER
+    _rate_limiter = _KITE_LIMITER
+    api_error_cls = KiteApiError
+    DEFAULT_MAX_RPS = 8.0
+    DEFAULT_MAX_CONCURRENT = 5
+    DEFAULT_MAX_ATTEMPTS = 3
 
     def __init__(self, cfg: Optional[KiteConfig] = None) -> None:
         self.cfg = cfg or load_kite_config()
@@ -154,11 +163,9 @@ class KiteClient:
         if not (self.cfg.api_key and self.cfg.access_token):
             raise KiteAuthError("Zerodha Kite session is not active. Complete Kite login in Portfolio.")
 
-    def _parse_response(self, resp: httpx.Response, endpoint: str) -> Any:
-        try:
-            payload = resp.json()
-        except Exception:
-            payload = {"message": resp.text}
+    def _parse_response(self, resp: httpx.Response, endpoint: str, payload: Any = None) -> Any:
+        if payload is None:
+            payload = self.parse_json_response(resp)
 
         if 200 <= resp.status_code < 300 and isinstance(payload, dict) and payload.get("status") != "error":
             return payload.get("data")
@@ -174,45 +181,56 @@ class KiteClient:
             raise KiteAuthError(f"Kite session expired or invalid: {msg}")
         raise KiteApiError(f"Kite API error {resp.status_code} ({endpoint}): {msg}")
 
-    async def _request_get(self, endpoint: str, timeout: Optional[float] = None) -> Any:
+    async def _request(
+        self,
+        method: str,
+        endpoint: str,
+        *,
+        form_data: Optional[dict[str, Any]] = None,
+        timeout: Optional[float] = None,
+        retry_transient: bool = True,
+    ) -> Any:
         self._require_auth()
         url = f"{self.cfg.api_base_url}{endpoint}"
-        try:
-            resp = await get_kite_http_client().get(
-                url,
-                headers=self._headers(),
-                timeout=timeout if timeout is not None else self.cfg.timeout_seconds,
-            )
-        except Exception as exc:
-            raise KiteApiError(f"Kite request failed ({endpoint}): {exc}") from exc
-        return self._parse_response(resp, endpoint)
+        eff_timeout = timeout if timeout is not None else self.cfg.timeout_seconds
+        m_low = method.lower()
 
-    async def _request_post(self, endpoint: str, form_data: dict[str, Any], timeout: Optional[float] = None) -> Any:
-        self._require_auth()
-        url = f"{self.cfg.api_base_url}{endpoint}"
-        try:
-            resp = await get_kite_http_client().post(
-                url,
-                headers=self._headers(),
-                data=form_data,
-                timeout=timeout if timeout is not None else self.cfg.timeout_seconds,
-            )
-        except Exception as exc:
-            raise KiteApiError(f"Kite request failed ({endpoint}): {exc}") from exc
-        return self._parse_response(resp, endpoint)
+        def _invoke(client: httpx.AsyncClient):
+            fn = getattr(client, m_low)
+            if form_data is not None:
+                return fn(url, headers=self._headers(), data=form_data, timeout=eff_timeout)
+            return fn(url, headers=self._headers(), timeout=eff_timeout)
+
+        def _handle(resp: httpx.Response, parsed: Any) -> Any:
+            if retry_transient and resp.status_code in self.retry_statuses:
+                raise _RetrySignal()
+            return self._parse_response(resp, endpoint, payload=parsed)
+
+        return await self._request_with_retry(
+            endpoint=endpoint,
+            client_factory=get_kite_http_client,
+            invoker=_invoke,
+            response_handler=_handle,
+            max_rps=self.DEFAULT_MAX_RPS,
+            max_concurrent=self.DEFAULT_MAX_CONCURRENT,
+            attempts=self.DEFAULT_MAX_ATTEMPTS if retry_transient else 1,
+            error_prefix="Kite",
+        )
+
+    async def _request_get(self, endpoint: str, timeout: Optional[float] = None) -> Any:
+        return await self._request("GET", endpoint, timeout=timeout, retry_transient=True)
+
+    async def _request_post(
+        self,
+        endpoint: str,
+        form_data: dict[str, Any],
+        timeout: Optional[float] = None,
+        retry_transient: bool = False,
+    ) -> Any:
+        return await self._request("POST", endpoint, form_data=form_data, timeout=timeout, retry_transient=retry_transient)
 
     async def _request_delete(self, endpoint: str, timeout: Optional[float] = None) -> Any:
-        self._require_auth()
-        url = f"{self.cfg.api_base_url}{endpoint}"
-        try:
-            resp = await get_kite_http_client().delete(
-                url,
-                headers=self._headers(),
-                timeout=timeout if timeout is not None else self.cfg.timeout_seconds,
-            )
-        except Exception as exc:
-            raise KiteApiError(f"Kite request failed ({endpoint}): {exc}") from exc
-        return self._parse_response(resp, endpoint)
+        return await self._request("DELETE", endpoint, timeout=timeout, retry_transient=True)
 
     async def get_profile(self, timeout: Optional[float] = None) -> dict[str, Any]:
         data = await maybe_await(self._request_get("/user/profile", timeout=timeout))

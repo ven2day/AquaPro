@@ -15,15 +15,14 @@ Enforces per-process token-bucket pacing & concurrency limits from DhanConfig.
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
-import time
 from datetime import date, datetime, timedelta
-from typing import Any, AsyncIterator, Iterable, Optional
+import time
+from typing import Any, Iterable, Optional
 
 import httpx
 import pandas as pd
 
+from backend.brokers._base import AsyncRateLimiter, BaseBroker, _RetrySignal
 from backend.brokers._loop import AsyncClientHolder, maybe_await
 from backend.brokers.dhan_config import (
     DhanConfig,
@@ -55,72 +54,25 @@ class DhanApiError(RuntimeError):
 
 
 DHAN_PUBLISHED_MAX_CONCURRENT = 5
-metrics: dict[str, int] = {"rate_limit_waits": 0}
+_LIMITER = AsyncRateLimiter(max_concurrent_cap=DHAN_PUBLISHED_MAX_CONCURRENT)
+metrics: dict[str, int] = _LIMITER.metrics
 
 
 def get_dhan_metrics() -> dict[str, int]:
     return dict(metrics)
 
 
-@dataclass
-class _LoopLimiterState:
-    sem_limit: int
-    sem: asyncio.Semaphore
-    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    next_slot: float = 0.0
-
-
-class _RateLimiter:
-    """Async Semaphore + token-bucket pacing limiter respecting Dhan API limits."""
-
-    def __init__(self) -> None:
-        self._states: dict[asyncio.AbstractEventLoop, _LoopLimiterState] = {}
-
-    def _get_state(self, max_concurrent: int) -> _LoopLimiterState:
-        loop = asyncio.get_running_loop()
-        for dead in [lp for lp in self._states if lp.is_closed()]:
-            self._states.pop(dead, None)
-        capped = max(1, min(int(max_concurrent), DHAN_PUBLISHED_MAX_CONCURRENT))
-        state = self._states.get(loop)
-        if state is None or state.sem_limit != capped:
-            state = _LoopLimiterState(sem_limit=capped, sem=asyncio.Semaphore(capped))
-            self._states[loop] = state
-        return state
-
-    @asynccontextmanager
-    async def slot(self, max_rps: float, max_concurrent: int) -> AsyncIterator[None]:
-        state = self._get_state(max_concurrent)
-        interval = 1.0 / max(0.5, float(max_rps))
-        async with state.lock:
-            now = time.monotonic()
-            if state.next_slot <= now:
-                state.next_slot = now + interval
-                wait_s = 0.0
-            else:
-                wait_s = state.next_slot - now
-                state.next_slot += interval
-        if wait_s > 0:
-            metrics["rate_limit_waits"] += 1
-            await asyncio.sleep(wait_s)
-        await state.sem.acquire()
-        try:
-            yield
-        finally:
-            state.sem.release()
-
-
-_LIMITER = _RateLimiter()
 _HTTP_HOLDER = AsyncClientHolder(max_connections=50, max_keepalive=20, timeout=15.0)
 
 
 def get_dhan_http_client() -> httpx.AsyncClient:
     """Return lazily created module-level shared httpx.AsyncClient for DhanHQ."""
-    return _HTTP_HOLDER.get()
+    return DhanClient.get_http_client()
 
 
 async def close_dhan_http_client() -> None:
     """Close shared Dhan httpx.AsyncClient instance(s) on shutdown."""
-    await _HTTP_HOLDER.aclose_all()
+    await DhanClient.aclose_http_client()
 
 
 def _period_to_days(period: str) -> int:
@@ -138,8 +90,12 @@ def _interval_to_dhan_minutes(interval: str) -> Optional[int]:
     return mapping.get(i)
 
 
-class DhanClient:
-    """Async HTTP client for DhanHQ v2 REST & Data APIs backed by pooled httpx.AsyncClient."""
+class DhanClient(BaseBroker):
+    """Async HTTP client for DhanHQ v2 REST & Data APIs backed by BaseBroker pooling & limiter."""
+
+    _http_holder = _HTTP_HOLDER
+    _rate_limiter = _LIMITER
+    api_error_cls = DhanApiError
 
     def __init__(self, cfg: Optional[DhanConfig] = None) -> None:
         self.cfg = cfg or load_dhan_config()
@@ -220,36 +176,11 @@ class DhanClient:
 
         timeout = httpx.Timeout(timeout=self.cfg.timeout_seconds, connect=self.cfg.connect_timeout_seconds)
         attempts = self.cfg.max_attempts if retry_transient else 1
-        last_err: Optional[Exception] = None
-        for attempt in range(attempts):
-            try:
-                async with _LIMITER.slot(self.cfg.max_requests_per_second, self.cfg.max_concurrent_requests):
-                    client = get_dhan_http_client()
-                    resp = await client.request(
-                        method=method.upper(),
-                        url=url,
-                        json=body,
-                        headers=self._headers(),
-                        timeout=timeout,
-                    )
-            except Exception as exc:
-                last_err = exc
-                if attempt + 1 < attempts:
-                    await asyncio.sleep(0.4 * (2 ** attempt))
-                    continue
-                raise DhanApiError(f"Dhan request failed ({endpoint}): {exc}") from exc
 
-            try:
-                data = resp.json()
-            except Exception:
-                data = {"raw": resp.text}
-
+        async def _handle_resp(resp: httpx.Response, parsed: Any) -> dict[str, Any]:
             if 200 <= resp.status_code < 300:
-                return data if isinstance(data, dict) else {"data": data}
-
-            if not isinstance(data, dict):
-                data = {"data": data}
-
+                return parsed if isinstance(parsed, dict) else {"data": parsed}
+            data = parsed if isinstance(parsed, dict) else {"data": parsed}
             msg = data.get("errorMessage") or data.get("message") or str(data)
             if self._is_auth_error(resp.status_code, data, msg):
                 mark_dhan_token_invalid(
@@ -270,14 +201,26 @@ class DhanClient:
                             retry_transient=retry_transient,
                         )
                 raise DhanApiError(f"Dhan API error {resp.status_code} ({endpoint}): {msg}")
-
-            if resp.status_code in (429, 500, 502, 503, 504) and attempt + 1 < attempts:
-                await asyncio.sleep(0.5 * (2 ** attempt))
-                continue
-
+            if resp.status_code in self.retry_statuses:
+                raise _RetrySignal()
             raise DhanApiError(f"Dhan API error {resp.status_code} ({endpoint}): {msg}")
 
-        raise DhanApiError(f"Dhan request exhausted retries ({endpoint}): {last_err}")
+        return await self._request_with_retry(
+            endpoint=endpoint,
+            client_factory=get_dhan_http_client,
+            invoker=lambda client: client.request(
+                method=method.upper(),
+                url=url,
+                json=body,
+                headers=self._headers(),
+                timeout=timeout,
+            ),
+            response_handler=_handle_resp,
+            max_rps=self.cfg.max_requests_per_second,
+            max_concurrent=self.cfg.max_concurrent_requests,
+            attempts=attempts,
+            error_prefix="Dhan",
+        )
 
     def _resolve(self, symbol_or_id: str, exchange_segment: Optional[str] = None) -> DhanInstrument:
         inst = resolve_instrument(symbol_or_id, exchange_segment=exchange_segment)
