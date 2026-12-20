@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   authDhanTotp,
+  executePendingKiteAutoSell,
   getAquaProPortfolioProtection,
   getAquaProSavings,
   getDhanStatus,
@@ -605,6 +606,7 @@ function EquityPortfolioAnalysisContent() {
     if (kiteResult === "connected") {
       const cntTxt = kiteSynced ? ` (${kiteSynced} holdings synced automatically)` : " (holdings synced automatically)";
       toast.success(`Zerodha Kite connected${cntTxt}`);
+      void executePendingKiteAutoSell().catch(() => {});
       if (typeof window !== "undefined") {
         window.history.replaceState({}, "", window.location.pathname);
       }

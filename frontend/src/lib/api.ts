@@ -1097,6 +1097,9 @@ export const disconnectKiteSession = () => fetchAPI(`/api/kite/session`, { metho
 
 export const syncKitePositions = () => fetchAPI(`/api/kite/positions/sync`, { method: "POST", body: JSON.stringify({}) });
 
+export const executePendingKiteAutoSell = () =>
+  fetchAPI(`/api/kite/execute-pending`, { method: "POST", body: JSON.stringify({}) });
+
 export const refreshPortfolioLive = () =>
   fetchAPI(`/api/positions/refresh-prices`, { method: "POST", body: JSON.stringify({}) });
 

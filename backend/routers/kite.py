@@ -6,7 +6,7 @@ import asyncio
 from typing import Optional
 from urllib.parse import quote_plus
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 
@@ -133,15 +133,24 @@ async def oauth_callback(
             synced_suffix = f"&kite_synced={int(sync_res.get('synced_count') or 0)}"
         except Exception:
             pass
-        try:
-            from backend.auto_sell import execute_pending_kite_on_login
-
-            await asyncio.to_thread(execute_pending_kite_on_login)
-        except Exception:
-            pass
         return RedirectResponse(url=f"{target}{sep}kite=connected{synced_suffix}", status_code=302)
     except Exception as exc:
         return RedirectResponse(url=f"{target}{sep}kite_error={quote_plus(str(exc))}", status_code=302)
+
+
+@router.post("/execute-pending")
+async def execute_pending(request: Request):
+    """Explicitly replay pending Kite auto-sell orders after OAuth login completion."""
+    from backend.auth import auth_required, csrf_valid
+    from backend.auto_sell import execute_pending_kite_on_login
+
+    if auth_required() and not csrf_valid(request.scope):
+        raise HTTPException(status_code=403, detail="CSRF validation failed")
+    try:
+        res = await asyncio.to_thread(execute_pending_kite_on_login)
+        return {"status": "ok", "auto_sell": res}
+    except Exception as exc:
+        raise _handle_kite_error(exc)
 
 
 @router.post("/positions/sync")
