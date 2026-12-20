@@ -119,6 +119,26 @@ def fresh_test_client() -> Iterator:
     from fastapi.testclient import TestClient
     from backend.app import app
 
+    saved = {
+        k: os.environ.get(k)
+        for k in (
+            "TRADINGAGENTS_ENV",
+            "TRADINGAGENTS_AUTH_MODE",
+            "TRADINGAGENTS_AUTH_SECRET",
+            "TRADINGAGENTS_AUTH_USERNAME",
+            "TRADINGAGENTS_AUTH_PASSWORD",
+            "TRADINGAGENTS_LOCAL_AUTH_SECRET",
+            "FRONTEND_URL",
+            "TRADINGAGENTS_FRONTEND_URL",
+        )
+    }
     configure_local_auth_environment()
-    with TestClient(app) as client:
-        yield client
+    try:
+        with TestClient(app) as client:
+            yield client
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v

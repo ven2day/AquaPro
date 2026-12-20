@@ -247,7 +247,7 @@ def get_stockstats_indicator(
 
 def get_fundamentals(
     ticker: Annotated[str, "ticker symbol of the company"],
-    curr_date: Annotated[str, "current date (not used for yfinance)"] = None
+    curr_date: Annotated[str, "current date (not used for yfinance)"] = None  # type: ignore[assignment]  # TODO: fix pre-existing mypy error
 ):
     """Get company fundamentals overview from yfinance."""
     try:
@@ -305,7 +305,7 @@ def get_fundamentals(
 def get_balance_sheet(
     ticker: Annotated[str, "ticker symbol of the company"],
     freq: Annotated[str, "frequency of data: 'annual' or 'quarterly'"] = "quarterly",
-    curr_date: Annotated[str, "current date in YYYY-MM-DD format"] = None
+    curr_date: Annotated[str, "current date in YYYY-MM-DD format"] = None  # type: ignore[assignment]  # TODO: fix pre-existing mypy error
 ):
     """Get balance sheet data from yfinance."""
     try:
@@ -337,7 +337,7 @@ def get_balance_sheet(
 def get_cashflow(
     ticker: Annotated[str, "ticker symbol of the company"],
     freq: Annotated[str, "frequency of data: 'annual' or 'quarterly'"] = "quarterly",
-    curr_date: Annotated[str, "current date in YYYY-MM-DD format"] = None
+    curr_date: Annotated[str, "current date in YYYY-MM-DD format"] = None  # type: ignore[assignment]  # TODO: fix pre-existing mypy error
 ):
     """Get cash flow data from yfinance."""
     try:
@@ -369,7 +369,7 @@ def get_cashflow(
 def get_income_statement(
     ticker: Annotated[str, "ticker symbol of the company"],
     freq: Annotated[str, "frequency of data: 'annual' or 'quarterly'"] = "quarterly",
-    curr_date: Annotated[str, "current date in YYYY-MM-DD format"] = None
+    curr_date: Annotated[str, "current date in YYYY-MM-DD format"] = None  # type: ignore[assignment]  # TODO: fix pre-existing mypy error
 ):
     """Get income statement data from yfinance."""
     try:

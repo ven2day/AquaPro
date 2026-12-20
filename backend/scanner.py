@@ -227,7 +227,7 @@ def scan_breakouts(stocks_data: list[dict], lookback_days: int = 20) -> list[dic
 
 def run_scan(
     universe: str = "nifty50",
-    strategies: list[str] = None,
+    strategies: list[str] | None = None,
     gap_threshold: float = 2.0,
     volume_multiplier: float = 2.0,
     breakout_lookback: int = 20,

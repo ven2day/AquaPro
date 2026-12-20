@@ -337,7 +337,7 @@ def poll_telegram_once(*, long_poll_seconds: int = 0) -> dict[str, Any]:
             uid = upd.get("update_id")
             if isinstance(uid, int):
                 max_uid = uid if max_uid is None else max(max_uid, uid)
-            msg = upd.get("message")
+            msg = upd.get("message")  # type: ignore[assignment]  # TODO: fix pre-existing mypy error
             if not isinstance(msg, dict):
                 continue
             msg_text = str(msg.get("text") or "")

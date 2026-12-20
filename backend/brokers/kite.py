@@ -7,8 +7,8 @@ import json
 import logging
 import re
 from datetime import datetime, timezone
-from typing import Any, Optional
-from urllib.parse import parse_qs, urlsplit
+from typing import Any, Iterable, Optional
+from urllib.parse import parse_qs, urlsplit, urlencode
 import uuid
 
 import httpx
@@ -123,7 +123,7 @@ async def exchange_kite_request_token(
         msg = (payload.get("message") if isinstance(payload, dict) else None) or str(payload)
         raise KiteAuthError(f"Kite session rejected: {msg}")
 
-    returned_uid = str(data.get("user_id") or "").strip().upper()
+    returned_uid = str((data or {}).get("user_id") or "").strip().upper()
     if target_uid and returned_uid and returned_uid != target_uid:
         raise KiteAuthError(
             f"Logged-in Zerodha account ({returned_uid}) does not match configured ZERODHA_CLIENT_ID ({target_uid})."
@@ -132,7 +132,7 @@ async def exchange_kite_request_token(
     now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
     save_kite_credentials(
         user_id=returned_uid or target_uid or None,
-        user_name=str(data.get("user_name") or data.get("user_shortname") or "").strip() or None,
+        user_name=str((data or {}).get("user_name") or (data or {}).get("user_shortname") or "").strip() or None,
         access_token=access_token,
         token_date=current_ist_date(),
         token_updated_at=now_iso,
@@ -247,6 +247,14 @@ class KiteClient(BaseBroker):
 
     async def get_positions(self) -> dict[str, Any]:
         data = await maybe_await(self._request_get("/portfolio/positions"))
+        return data if isinstance(data, dict) else {}
+
+    async def get_ltp(self, instruments: Iterable[str]) -> dict[str, Any]:
+        items = [str(x).strip() for x in instruments if str(x).strip()]
+        if not items:
+            return {}
+        qs = urlencode([("i", sym) for sym in items])
+        data = await maybe_await(self._request_get(f"/quote/ltp?{qs}"))
         return data if isinstance(data, dict) else {}
 
     async def get_orders(self) -> list[dict[str, Any]]:

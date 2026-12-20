@@ -501,24 +501,24 @@ def analyze_quant_factors(universe: str = ALL_CSV_SECTORS_SLUG, force_refresh: b
     for cfg in configs:
         net_r, gross_r, avg_to, drag = _run_portfolio_sim(
             daily_ret,
-            cfg["rebals"],
-            cfg["scores"],
+            cfg["rebals"],  # type: ignore[arg-type]  # TODO: fix pre-existing mypy error
+            cfg["scores"],  # type: ignore[arg-type]  # TODO: fix pre-existing mypy error
             top_n=top_n,
-            eligible_mask=cfg["elig"],
+            eligible_mask=cfg["elig"],  # type: ignore[arg-type]  # TODO: fix pre-existing mypy error
             one_way_cost=_ONE_WAY_DELIVERY_COST,
         )
         # Align all curves onto sim_dates cleanly
-        offset = sim_start - cfg["rebals"][0]
+        offset = sim_start - cfg["rebals"][0]  # type: ignore[index]  # TODO: fix pre-existing mypy error
         if offset > 0:
             net_r = net_r[offset:]
             gross_r = gross_r[offset:]
         st_net = _perf_stats(net_r, years=yrs)
         st_gross = _perf_stats(gross_r, years=yrs)
-        curve_cols[cfg["key"]] = 100.0 * np.cumprod(1.0 + net_r)
+        curve_cols[cfg["key"]] = 100.0 * np.cumprod(1.0 + net_r)  # type: ignore[index]  # TODO: fix pre-existing mypy error
 
         # Live top-12 picks at T - 1
-        sc_last = cfg["scores"][:, -1]
-        elig_last = cfg["elig"][:, -1] & np.isfinite(sc_last)
+        sc_last = cfg["scores"][:, -1]  # type: ignore[index]  # TODO: fix pre-existing mypy error
+        elig_last = cfg["elig"][:, -1] & np.isfinite(sc_last)  # type: ignore[index]  # TODO: fix pre-existing mypy error
         v_idx = np.flatnonzero(elig_last)
         if len(v_idx) == 0:
             v_idx = np.flatnonzero(np.isfinite(sc_last))

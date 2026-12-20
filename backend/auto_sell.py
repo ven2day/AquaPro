@@ -28,7 +28,7 @@ from typing import Any, Optional
 
 from backend.brokers._base import assert_live_enabled
 from backend.brokers._loop import run_sync
-from backend.brokers.dhan import DhanApiError, get_dhan_client
+from backend.brokers.dhan import get_dhan_client
 from backend.brokers.dhan_auth import ensure_dhan_token_fresh
 from backend.brokers.dhan_config import get_dhan_status
 from backend.brokers.dhan_instruments import resolve_instrument, round_to_tick
@@ -409,7 +409,7 @@ def create_auto_sell_rule(data: dict[str, Any]) -> dict[str, Any]:
         qty_value=data.get("qty_value"),
         limit_price=_num(data.get("limit_price"), 0.0),
         order_timing=str(data.get("order_timing") or "MARKET_OPEN_DAY"),
-        priority=int(data.get("priority") if data.get("priority") is not None else 100),
+        priority=int(data["priority"] if data.get("priority") is not None else 100),
     )
     enabled = 1 if data.get("enabled", True) else 0
     notes = (str(data.get("notes") or "")).strip()[:240] or None
@@ -451,7 +451,7 @@ def update_auto_sell_rule(rule_id: int, updates: dict[str, Any]) -> dict[str, An
         qty_value=_num(updates.get("qty_value") if updates.get("qty_value") is not None else existing["qty_value"]),
         limit_price=_num(updates.get("limit_price") if updates.get("limit_price") is not None else existing["limit_price"]),
         order_timing=str(updates.get("order_timing") if updates.get("order_timing") is not None else existing["order_timing"]),
-        priority=int(updates.get("priority") if updates.get("priority") is not None else existing["priority"]),
+        priority=int(updates["priority"] if updates.get("priority") is not None else existing["priority"]),
     )
     enabled = 1 if (updates["enabled"] if updates.get("enabled") is not None else existing["enabled"]) else 0
     notes = (
@@ -725,15 +725,15 @@ def _normalize_kite_sell_orders(
         g_status = str(g.get("status") or "").lower()
         cond = g.get("condition") if isinstance(g.get("condition"), dict) else {}
         orders = g.get("orders") if isinstance(g.get("orders"), list) else []
-        for idx, ord_leg in enumerate(orders):
+        for idx, ord_leg in enumerate(orders or []):
             if not isinstance(ord_leg, dict):
                 continue
             if str(ord_leg.get("transaction_type") or "").upper() != "SELL":
                 continue
             if str(ord_leg.get("product") or "CNC").upper() != "CNC":
                 continue
-            sym, _ = _clean_symbol(str(ord_leg.get("tradingsymbol") or cond.get("tradingsymbol") or ""))
-            exch = str(ord_leg.get("exchange") or cond.get("exchange") or "NSE").upper()
+            sym, _ = _clean_symbol(str(ord_leg.get("tradingsymbol") or (cond or {}).get("tradingsymbol") or ""))
+            exch = str(ord_leg.get("exchange") or (cond or {}).get("exchange") or "NSE").upper()
             seg = "BSE_EQ" if "BSE" in exch else "NSE_EQ"
             qty = int(max(0, math.floor(_num(ord_leg.get("quantity")))))
             is_active = g_status == "active"
@@ -817,9 +817,9 @@ def _compute_plan(
             open_rem_by_key[k] = open_rem_by_key.get(k, 0) + int(o["remaining_qty"])
 
     remaining_by_key: dict[tuple[str, str], int] = {}
-    for (brk, sym), h in holdings_by_broker_sym.items():
-        avail = int(h["available_qty"])
-        dp_minus_coll = max(0, int(h["dp_qty"]) - int(h["collateral_qty"]))
+    for (brk, sym), h_item in holdings_by_broker_sym.items():
+        avail = int(h_item["available_qty"])
+        dp_minus_coll = max(0, int(h_item["dp_qty"]) - int(h_item["collateral_qty"]))
         already_blocked = max(0, dp_minus_coll - avail) if dp_minus_coll > 0 else 0
         unblocked_open = max(0, open_rem_by_key.get((brk, sym), 0) - already_blocked)
         remaining_by_key[(brk, sym)] = max(0, avail - unblocked_open)
@@ -841,7 +841,7 @@ def _compute_plan(
             continue
 
         sym = r["symbol"]
-        h = holdings_by_broker_sym.get((brk, sym))
+        h: Optional[dict[str, Any]] = holdings_by_broker_sym.get((brk, sym))
         avail_qty = int(h["available_qty"]) if h else 0
         rem_before = remaining_by_key.get((brk, sym), 0) if h else 0
         seg = r["exchange_segment"]
@@ -852,7 +852,7 @@ def _compute_plan(
 
         corr_id = _correlation_id_for(brk, rid, trade_date)
         want_gtt = r["order_timing"] == "GTT"
-        dup_order = next(
+        dup_order: Optional[dict[str, Any]] = next(
             (
                 o
                 for o in active_orders
@@ -1240,7 +1240,7 @@ def execute_auto_sell(
                         "counts": {"total": len(rules), "placed": 0, "dry_run": 0, "skipped": 0, "errors": 0, "needs_edis": 0},
                         "results": [],
                     }
-            if broker_ready.get("KITE", True):
+            if broker_ready.get("KITE", True) and kite_client is not None:
                 try:
                     k_orders = run_sync(kite_client.get_orders())
                     k_gtts = run_sync(kite_client.get_gtt_triggers())

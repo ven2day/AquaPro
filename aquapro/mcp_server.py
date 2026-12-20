@@ -5,7 +5,7 @@ from __future__ import annotations
 try:
     from mcp.server.mcpserver import MCPServer as _MCPServer
 except ImportError:
-    from mcp.server.fastmcp import FastMCP as _MCPServer
+    from mcp.server.fastmcp import FastMCP as _MCPServer  # type: ignore[attr-defined, no-redef]  # TODO: fix pre-existing mypy error
 
 from aquapro.indicators import analyze_symbol_technicals
 from aquapro.protection import PositionIntel, evaluate_protection

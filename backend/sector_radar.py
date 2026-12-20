@@ -228,7 +228,7 @@ def _score_stock_move(
     high_52w = float(np.max(stock_data["high"][-min(252, n) :]))
     dist_52w_pct = round(((cur / high_52w) - 1.0) * 100.0, 2) if high_52w > 0 else 0.0
 
-    rsi_14 = round(wilder_rsi(closes, period=14), 1)
+    rsi_14 = round(wilder_rsi(closes, period=14), 1)  # type: ignore[arg-type]  # TODO: fix pre-existing mypy error
     avg_vol20 = float(np.mean(vols[-21:-1])) if n >= 22 else float(np.mean(vols[:-1])) if n >= 2 else 0.0
     vol_ratio = round(float(vols[-1]) / avg_vol20, 2) if avg_vol20 > 0 and vols[-1] > 0 else 1.0
 
@@ -517,8 +517,8 @@ def compute_sector_radar(force_refresh: bool = False) -> dict[str, Any]:
                 continue
 
             if bench_dates is not None and bench_closes is not None and len(bench_dates) >= 40:
-                sec_curve = _build_sector_index_closes(constituents, bench_dates)
-                rrg = _compute_rrg_metrics(sec_curve, bench_closes)
+                sec_curve = _build_sector_index_closes(constituents, bench_dates)  # type: ignore[arg-type]  # TODO: fix pre-existing mypy error
+                rrg = _compute_rrg_metrics(sec_curve, bench_closes)  # type: ignore[arg-type]  # TODO: fix pre-existing mypy error
             else:
                 rrg = {
                     "rs_ratio": 100.0,
@@ -540,8 +540,8 @@ def compute_sector_radar(force_refresh: bool = False) -> dict[str, Any]:
                     sector_slug=slug,
                     sector_name=meta["short_name"],
                     stock_data=sdata,
-                    bench_closes=bench_closes,
-                    bench_dates=bench_dates,
+                    bench_closes=bench_closes,  # type: ignore[arg-type]  # TODO: fix pre-existing mypy error
+                    bench_dates=bench_dates,  # type: ignore[arg-type]  # TODO: fix pre-existing mypy error
                     deliv_info=deliv_map.get(s),
                 )
                 if st:
@@ -677,7 +677,7 @@ def compute_sector_radar(force_refresh: bool = False) -> dict[str, Any]:
             try:
                 from backend.fast_store import fast_set
 
-                fast_set(fast_key, payload, ttl_seconds=ttl_s)
+                fast_set(fast_key, payload, ttl_seconds=ttl_s)  # type: ignore[arg-type]  # TODO: fix pre-existing mypy error
             except Exception:
                 pass
 

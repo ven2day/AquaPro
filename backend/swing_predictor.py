@@ -874,7 +874,7 @@ def evaluate_swing_arrays(
     rs = compute_mansfield_rs(closes, dates, bench_closes, bench_dates)
     compression = compute_squeeze_and_vcp(highs, lows, closes, volumes)
     divs = compute_divergences(highs, lows, closes, volumes)
-    smc = analyze_smc_structure(opens, highs, lows, closes, timestamps=dates)
+    smc = analyze_smc_structure(opens, highs, lows, closes, timestamps=dates)  # type: ignore[arg-type]  # TODO: fix pre-existing mypy error
     hmm = fit_gaussian_hmm_regime(closes)
 
     # Aggregate directional prior log-odds from the 4 edge modules

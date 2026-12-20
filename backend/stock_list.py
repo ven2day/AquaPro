@@ -202,5 +202,5 @@ def search_stocks(query: str, limit: int = 10) -> list[dict]:
                 "score": score,
             })
 
-    results.sort(key=lambda x: -x["score"])
+    results.sort(key=lambda x: -x["score"])  # type: ignore[operator]  # TODO: fix pre-existing mypy error
     return results[:limit]

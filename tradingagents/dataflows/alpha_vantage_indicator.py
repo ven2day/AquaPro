@@ -150,7 +150,7 @@ def get_indicator(
             return f"Error: Indicator {indicator} not implemented yet."
 
         # Parse CSV data and extract values for the date range
-        lines = data.strip().split('\n')
+        lines = data.strip().split('\n')  # type: ignore[union-attr]  # TODO: fix pre-existing mypy error
         if len(lines) < 2:
             return f"Error: No data returned for {indicator}"
 

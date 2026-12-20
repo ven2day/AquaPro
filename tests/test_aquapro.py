@@ -234,7 +234,18 @@ def test_mcp_server_registers_tools():
     assert len(tools) >= 10
 
 
-def test_backend_architecture_hardening_and_wal(isolated_home):
+def test_backend_architecture_hardening_and_wal(isolated_home, monkeypatch):
+    for key in (
+        "TRADINGAGENTS_ENV",
+        "TRADINGAGENTS_AUTH_MODE",
+        "TRADINGAGENTS_AUTH_SECRET",
+        "TRADINGAGENTS_AUTH_USERNAME",
+        "TRADINGAGENTS_AUTH_PASSWORD",
+        "TRADINGAGENTS_LOCAL_AUTH_SECRET",
+        "FRONTEND_URL",
+        "TRADINGAGENTS_FRONTEND_URL",
+    ):
+        monkeypatch.delenv(key, raising=False)
     from backend.db import ensure_db, get_db
     from backend.market_cache import cache_stats, clear_cache, get_history
     from tests._support import fresh_test_client
@@ -1177,7 +1188,8 @@ def test_large_universe_cache_and_400_dhan_quote_batching():
 def test_swing_movers_endpoint(isolated_home, monkeypatch):
     import numpy as np
     import pandas as pd
-    from backend.market_cache import _persist_batch_to_db
+    from backend.market_cache import _store_cached, expected_latest_trading_day
+    import time
     from tests._support import csrf_headers, fresh_test_client, login
 
     monkeypatch.delenv("TRADINGAGENTS_AUTH_PASSWORD", raising=False)
@@ -1187,7 +1199,7 @@ def test_swing_movers_endpoint(isolated_home, monkeypatch):
     monkeypatch.setenv("TRADINGAGENTS_AUTH_SECRET", "test-auth-secret-not-for-production")
     monkeypatch.setenv("TRADINGAGENTS_AUTH_USERNAME", "test-user")
 
-    idx = pd.date_range("2026-01-01", periods=100, freq="B")
+    idx = pd.bdate_range(end=expected_latest_trading_day(), periods=100)
     wild_close = 100.0 + np.cumsum(np.where(np.arange(100) % 2 == 0, 4.5, -4.0))
     wild_df = pd.DataFrame(
         {
@@ -1210,12 +1222,9 @@ def test_swing_movers_endpoint(isolated_home, monkeypatch):
         },
         index=idx,
     )
-    _persist_batch_to_db(
-        [
-            (("STLTECH.NS", "1y", "1d"), wild_df, {"source": "test", "bars": 100}),
-            (("ITC.NS", "1y", "1d"), calm_df, {"source": "test", "bars": 100}),
-        ]
-    )
+    now_m = time.monotonic()
+    _store_cached(("STLTECH.NS", "1y", "1d"), now_m, wild_df, source="test")
+    _store_cached(("ITC.NS", "1y", "1d"), now_m, calm_df, source="test")
 
     with fresh_test_client() as client:
         login(client)

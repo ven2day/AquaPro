@@ -199,7 +199,7 @@ def compute_calibration(
             "gap": round(actual_wr - pred_avg, 3),
         })
 
-    bins_out.sort(key=lambda b: b["low"])
+    bins_out.sort(key=lambda b: b["low"])  # type: ignore[arg-type, return-value]  # TODO: fix pre-existing mypy error
 
     overall_pred = sum(p * w for p, _, w in observations) / total_w
     overall_actual = sum(o * w for _, o, w in observations) / total_w

@@ -54,7 +54,7 @@ def login(data: LoginRequest, request: Request):
     expected_username = (os.getenv("TRADINGAGENTS_AUTH_USERNAME") or "").strip()
     username_ok = (
         bool(expected_username and data.username and data.password)
-        and secrets.compare_digest(data.username, expected_username)
+        and secrets.compare_digest(data.username, expected_username)  # type: ignore[type-var]  # TODO: fix pre-existing mypy error
         and secret_matches(data.password)
     )
     secret_ok = secret_matches(data.secret)

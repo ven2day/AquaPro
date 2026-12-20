@@ -12,8 +12,10 @@ from typing import Any, Optional
 
 from backend.db import get_db
 
+_BASE_SECTORS: dict[str, str]
 try:
-    from backend.concentration import SECTOR_MAP as _BASE_SECTORS
+    from backend.concentration import TICKER_TO_SECTOR as _IMPORTED_SECTORS
+    _BASE_SECTORS = _IMPORTED_SECTORS
 except Exception:
     _BASE_SECTORS = {}
 

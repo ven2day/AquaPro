@@ -24,7 +24,7 @@ def get_config() -> Dict:
     """Get the current configuration."""
     if _config is None:
         initialize_config()
-    return _config.copy()
+    return _config.copy()  # type: ignore[union-attr]  # TODO: fix pre-existing mypy error
 
 
 # Initialize with default config

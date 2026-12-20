@@ -207,9 +207,9 @@ def _compute_watchlist_intel(symbol: str, hist_1y: Any, price: float, latest_bar
         can_buy_now = True
         entry_ob = best_bull
         if bull_status == "IN_ZONE":
-            reasons.append(f"Price is inside Bullish OB ₹{best_bull['bot']}–₹{best_bull['top']} (Q{bull_q})")
+            reasons.append(f"Price is inside Bullish OB ₹{best_bull['bot']}–₹{best_bull['top']} (Q{bull_q})")  # type: ignore[index]  # TODO: fix pre-existing mypy error
         else:
-            reasons.append(f"Near Bullish OB ₹{best_bull['bot']}–₹{best_bull['top']} ({bull_dist:.1f}% away, Q{bull_q})")
+            reasons.append(f"Near Bullish OB ₹{best_bull['bot']}–₹{best_bull['top']} ({bull_dist:.1f}% away, Q{bull_q})")  # type: ignore[index]  # TODO: fix pre-existing mypy error
     elif bear_active and (bear_status == "IN_ZONE" or (bear_dist is not None and bear_dist <= 2.0)) and not (
         bull_active and bull_dist is not None and bull_dist <= 2.5
     ):
@@ -217,13 +217,13 @@ def _compute_watchlist_intel(symbol: str, hist_1y: Any, price: float, latest_bar
         label = "Bearish OB / Avoid"
         can_buy_now = False
         entry_ob = best_bear
-        reasons.append(f"Near Bearish Supply OB ₹{best_bear['bot']}–₹{best_bear['top']} ({bear_status})")
+        reasons.append(f"Near Bearish Supply OB ₹{best_bear['bot']}–₹{best_bear['top']} ({bear_status})")  # type: ignore[index]  # TODO: fix pre-existing mypy error
     elif bull_active and bull_dist is not None and bull_dist > 2.2:
         verdict = "WAIT_PULLBACK"
         label = "Wait OB Pullback"
         can_buy_now = False
         entry_ob = best_bull
-        reasons.append(f"Extended {bull_dist:.1f}% above Bullish OB ₹{best_bull['bot']}–₹{best_bull['top']}")
+        reasons.append(f"Extended {bull_dist:.1f}% above Bullish OB ₹{best_bull['bot']}–₹{best_bull['top']}")  # type: ignore[index]  # TODO: fix pre-existing mypy error
     elif flow_side == "BEAR" and bear_checks >= 3:
         verdict = "AVOID_BEARISH"
         label = "Bearish Flow / Wait"

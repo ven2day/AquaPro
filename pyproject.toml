@@ -63,3 +63,12 @@ include = ["tradingagents*", "cli*", "aquapro*", "backend*"]
 
 [tool.setuptools.package-data]
 cli = ["static/*"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+extend-exclude = ["frontend", "skills", "artifacts"]
+
+[tool.ruff.lint]
+select = ["E7", "F"]
+ignore = ["E731", "E741", "F401", "F403", "F405", "F541", "F811", "F841"]

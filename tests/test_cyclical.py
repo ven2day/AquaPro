@@ -96,7 +96,9 @@ def test_day_of_week_and_sector_rotation_ytd_only():
     assert sec["end_date"] == "2026-12-11"
 
 
-def test_scan_seasonal_opportunities_classifies_buy_and_avoid():
+def test_scan_seasonal_opportunities_classifies_buy_and_avoid(tmp_path, monkeypatch):
+    monkeypatch.setenv("TRADINGAGENTS_HOME", str(tmp_path))
+    monkeypatch.setenv("AQUAPRO_HOME", str(tmp_path))
     from backend.cyclical import IST, _OPPORTUNITIES_CACHE, scan_seasonal_opportunities
 
     _OPPORTUNITIES_CACHE.clear()

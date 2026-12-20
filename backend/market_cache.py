@@ -530,9 +530,11 @@ def _overlay_dhan_live_quotes_common(
             if not isinstance(q, dict):
                 continue
 
-            ohlc = q.get("ohlc") if isinstance(q.get("ohlc"), dict) else {}
+            ohlc_raw = q.get("ohlc")
+            ohlc: dict[str, Any] = ohlc_raw if isinstance(ohlc_raw, dict) else {}
             try:
-                ltp = float(q.get("last_price") or ohlc.get("close") or 0.0)
+                q_dict: dict[str, Any] = q
+                ltp = float(q_dict.get("last_price") or ohlc.get("close") or 0.0)
             except Exception:
                 ltp = 0.0
             if ltp <= 0:
@@ -1286,7 +1288,7 @@ def get_history_meta(
         }
 
     explicit_ttl = ttl_seconds is not None
-    ttl = ttl_seconds if explicit_ttl else _ttl_seconds()
+    ttl: int = ttl_seconds if explicit_ttl and ttl_seconds is not None else _ttl_seconds()
     key = (symbol, period, interval)
     now = time.monotonic()
 
@@ -1317,9 +1319,9 @@ def get_history_meta(
                 if not sliced.empty:
                     stored_meta = _store_cached(
                         key,
-                        float(meta_1y.get("mono_ts") or now),
+                        float((meta_1y or {}).get("mono_ts") or now),
                         sliced,
-                        source=str(meta_1y.get("source") or "yfinance"),
+                        source=str((meta_1y or {}).get("source") or "yfinance"),
                         persist=False,
                     )
                     stored_meta["symbol"] = symbol
@@ -1801,7 +1803,7 @@ def prefetch_histories(
 
     _ensure_hydrated()
     explicit_ttl = ttl_seconds is not None
-    ttl = ttl_seconds if explicit_ttl else _ttl_seconds()
+    ttl: int = ttl_seconds if explicit_ttl and ttl_seconds is not None else _ttl_seconds()
     now = time.monotonic()
     symbols = [normalize_yf_symbol(t) for t in tickers if t]
     symbols = list(dict.fromkeys(symbols))

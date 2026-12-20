@@ -162,10 +162,10 @@ def backfill_outcomes(max_age_days: int = 30) -> dict:
             outcome = _classify_outcome(r["verdict"], ret_pct)
             updates[col] = close
             updates[ret_col] = round(ret_pct, 3)
-            updates[outcome_col] = outcome
+            updates[outcome_col] = outcome  # type: ignore[assignment]  # TODO: fix pre-existing mypy error
 
         if updates:
-            updates["updated_at"] = datetime.now().isoformat(timespec="seconds")
+            updates["updated_at"] = datetime.now().isoformat(timespec="seconds")  # type: ignore[assignment]  # TODO: fix pre-existing mypy error
             set_clause = ", ".join(f"{k} = ?" for k in updates)
             params = list(updates.values()) + [r["snapshot_date"]]
             with get_db() as conn:

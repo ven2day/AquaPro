@@ -74,9 +74,9 @@ class GoogleClient(BaseLLMClient):
                 llm_kwargs["thinking_level"] = thinking_level
             else:
                 # Gemini 2.5: map to thinking_budget
-                llm_kwargs["thinking_budget"] = -1 if thinking_level == "high" else 0
+                llm_kwargs["thinking_budget"] = -1 if thinking_level == "high" else 0  # type: ignore[assignment]  # TODO: fix pre-existing mypy error
 
-        return NormalizedChatGoogleGenerativeAI(**llm_kwargs)
+        return NormalizedChatGoogleGenerativeAI(**llm_kwargs)  # type: ignore[arg-type]  # TODO: fix pre-existing mypy error
 
     def validate_model(self) -> bool:
         """Validate model for Google."""

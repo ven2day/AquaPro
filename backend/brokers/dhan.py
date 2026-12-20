@@ -15,7 +15,7 @@ Enforces per-process token-bucket pacing & concurrency limits from DhanConfig.
 from __future__ import annotations
 
 import asyncio
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 import logging
 import time
 from typing import Any, Iterable, Optional

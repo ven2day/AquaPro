@@ -45,7 +45,7 @@ def get_sources():
 def update_sources(data: NewsSourcesUpdate):
     """Update news sources configuration."""
     try:
-        save_news_sources_config(rss_feeds=data.rss_feeds, yf_queries=data.yf_queries)
+        save_news_sources_config(rss_feeds=data.rss_feeds, yf_queries=data.yf_queries)  # type: ignore[arg-type]  # TODO: fix pre-existing mypy error
     except UnsafeFeedURL as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return {"status": "saved", "config": get_news_sources_config()}

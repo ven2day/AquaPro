@@ -747,7 +747,7 @@ def get_watchlist() -> list[dict]:
         return [dict(r) for r in rows]
 
 
-def add_to_watchlist(ticker: str, exchange: str = "NSE", name: str = None):
+def add_to_watchlist(ticker: str, exchange: str = "NSE", name: str | None = None):
     with get_db() as conn:
         conn.execute(
             "INSERT OR REPLACE INTO watchlist (ticker, exchange, name) VALUES (?, ?, ?)",
@@ -1122,7 +1122,8 @@ def list_equity_portfolio_reviews(limit: int = 30) -> list[dict]:
             "SELECT * FROM equity_portfolio_reviews ORDER BY rowid DESC LIMIT ?",
             (limit,),
         ).fetchall()
-        return [_decode_equity_portfolio_review(row) for row in rows]
+        decoded = [_decode_equity_portfolio_review(row) for row in rows]
+        return [d for d in decoded if d is not None]
 
 
 # --- Paper Trades ---

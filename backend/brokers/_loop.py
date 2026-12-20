@@ -52,7 +52,7 @@ def run_sync(val: Any) -> Any:
     if not inspect.isawaitable(val):
         return val
     loop = get_bg_loop()
-    return asyncio.run_coroutine_threadsafe(val, loop).result()
+    return asyncio.run_coroutine_threadsafe(val, loop).result()  # type: ignore[arg-type]  # TODO: fix pre-existing mypy error
 
 
 class AsyncClientHolder:

@@ -386,7 +386,7 @@ def _analyze_ob_symbol(
         and ((aligned_side == "BULL" and float(raw_ob_sl) < ltp) or (aligned_side == "BEAR" and float(raw_ob_sl) > ltp))
     )
     sl_price = (
-        float(raw_ob_sl)
+        float(raw_ob_sl)  # type: ignore[arg-type]  # TODO: fix pre-existing mypy error
         if valid_ob_sl
         else round(ltp - 1.5 * atr14 if aligned_side == "BULL" else ltp + 1.5 * atr14, 2)
     )

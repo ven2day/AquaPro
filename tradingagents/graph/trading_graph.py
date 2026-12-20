@@ -48,7 +48,7 @@ class TradingAgentsGraph:
         self,
         selected_analysts=["market", "social", "news", "fundamentals"],
         debug=False,
-        config: Dict[str, Any] = None,
+        config: Dict[str, Any] = None,  # type: ignore[assignment]  # TODO: fix pre-existing mypy error
         callbacks: Optional[List] = None,
     ):
         """Initialize the trading agents graph and components.
@@ -67,8 +67,8 @@ class TradingAgentsGraph:
         set_config(self.config)
 
         # Create necessary directories
-        os.makedirs(self.config["data_cache_dir"], exist_ok=True)
-        os.makedirs(self.config["results_dir"], exist_ok=True)
+        os.makedirs(self.config["data_cache_dir"], exist_ok=True)  # type: ignore[arg-type]  # TODO: fix pre-existing mypy error
+        os.makedirs(self.config["results_dir"], exist_ok=True)  # type: ignore[arg-type]  # TODO: fix pre-existing mypy error
 
         # Initialize LLMs with provider-specific thinking configuration
         llm_kwargs = self._get_provider_kwargs()
@@ -78,15 +78,15 @@ class TradingAgentsGraph:
             llm_kwargs["callbacks"] = self.callbacks
 
         deep_client = create_llm_client(
-            provider=self.config["llm_provider"],
-            model=self.config["deep_think_llm"],
-            base_url=self.config.get("backend_url"),
+            provider=self.config["llm_provider"],  # type: ignore[arg-type]  # TODO: fix pre-existing mypy error
+            model=self.config["deep_think_llm"],  # type: ignore[arg-type]  # TODO: fix pre-existing mypy error
+            base_url=self.config.get("backend_url"),  # type: ignore[arg-type]  # TODO: fix pre-existing mypy error
             **llm_kwargs,
         )
         quick_client = create_llm_client(
-            provider=self.config["llm_provider"],
-            model=self.config["quick_think_llm"],
-            base_url=self.config.get("backend_url"),
+            provider=self.config["llm_provider"],  # type: ignore[arg-type]  # TODO: fix pre-existing mypy error
+            model=self.config["quick_think_llm"],  # type: ignore[arg-type]  # TODO: fix pre-existing mypy error
+            base_url=self.config.get("backend_url"),  # type: ignore[arg-type]  # TODO: fix pre-existing mypy error
             **llm_kwargs,
         )
 
@@ -127,7 +127,7 @@ class TradingAgentsGraph:
         # State tracking
         self.curr_state = None
         self.ticker = None
-        self.log_states_dict = {}  # date to full state dict
+        self.log_states_dict = {}  # date to full state dict  # type: ignore[var-annotated]  # TODO: fix pre-existing mypy error
 
         # Set up the graph
         self.graph = self.graph_setup.setup_graph(selected_analysts)
@@ -135,7 +135,7 @@ class TradingAgentsGraph:
     def _get_provider_kwargs(self) -> Dict[str, Any]:
         """Get provider-specific kwargs for LLM client creation."""
         kwargs = {}
-        provider = self.config.get("llm_provider", "").lower()
+        provider = self.config.get("llm_provider", "").lower()  # type: ignore[union-attr]  # TODO: fix pre-existing mypy error
 
         if provider == "google":
             thinking_level = self.config.get("google_thinking_level")

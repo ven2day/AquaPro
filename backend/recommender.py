@@ -15,6 +15,7 @@ import yfinance as yf
 import numpy as np
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Any
 from backend.scanner import NIFTY_50, NIFTY_100, BSE_250, UNIVERSES
 from backend.market_cache import (
     _ttl_seconds,
@@ -240,7 +241,7 @@ def _analyze_stock(
     interval: str = "1d",
     include_forming: bool = True,
     weights_override: dict[str, float] | None = None,
-    prefetched_hist: object = None,
+    prefetched_hist: Any = None,
 ) -> dict | None:
     """Analyze a single stock and return signals + score + data freshness."""
     try:
@@ -940,14 +941,14 @@ def recommend(
 
     if use_fast and not force_refresh:
         cached_payload = fast_get(fast_key)
-        if _is_cached_usable(cached_payload):
+        if isinstance(cached_payload, dict) and _is_cached_usable(cached_payload):
             return cached_payload
 
     lock = _get_recommend_lock(fast_key)
     with lock:
         if use_fast and not force_refresh:
             cached_payload = fast_get(fast_key)
-            if _is_cached_usable(cached_payload):
+            if isinstance(cached_payload, dict) and _is_cached_usable(cached_payload):
                 return cached_payload
         if force_refresh:
             fast_invalidate("recommend:")

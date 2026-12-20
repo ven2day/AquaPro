@@ -45,7 +45,7 @@ class AzureOpenAIClient(BaseLLMClient):
             if key in self.kwargs:
                 llm_kwargs[key] = self.kwargs[key]
 
-        return NormalizedAzureChatOpenAI(**llm_kwargs)
+        return NormalizedAzureChatOpenAI(**llm_kwargs)  # type: ignore[arg-type]  # TODO: fix pre-existing mypy error
 
     def validate_model(self) -> bool:
         """Azure accepts any deployed model name."""

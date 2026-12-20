@@ -55,24 +55,24 @@ def test_extract_latest_bar_converts_utc_intraday_to_ist():
 
 
 def test_post_close_settled_ttl_logic(isolated_home):
-    from backend.market_cache import IST, _is_meta_within_ttl, _localize_ist
+    from backend.market_cache import IST, _is_meta_within_ttl, _localize_ist, expected_latest_trading_day
 
     now_mono = 10000.0
-    exp_day = date(2026, 12, 11)
+    exp_day = expected_latest_trading_day()
     # 17:11 IST = 11:41 UTC (post-close settled)
-    settled_iso = _localize_ist(datetime(2026, 12, 11, 17, 11, 0)).astimezone(timezone.utc).isoformat()
+    settled_iso = _localize_ist(datetime(exp_day.year, exp_day.month, exp_day.day, 17, 11, 0)).astimezone(timezone.utc).isoformat()
     # 14:46 IST = 09:16 UTC (pre-close)
-    preclose_iso = _localize_ist(datetime(2026, 12, 11, 14, 46, 0)).astimezone(timezone.utc).isoformat()
+    preclose_iso = _localize_ist(datetime(exp_day.year, exp_day.month, exp_day.day, 14, 46, 0)).astimezone(timezone.utc).isoformat()
 
     settled_meta = {
         "mono_ts": now_mono - 5400.0,  # older than 1800s default TTL
         "fetched_at": settled_iso,
-        "latest_bar": "2026-12-11",
+        "latest_bar": exp_day.isoformat(),
     }
     preclose_meta = {
         "mono_ts": now_mono - 5400.0,
         "fetched_at": preclose_iso,
-        "latest_bar": "2026-12-11",
+        "latest_bar": exp_day.isoformat(),
     }
 
     with (
@@ -157,19 +157,21 @@ def test_freshness_report_4h_uses_1h_cache_and_newer_timestamp(isolated_home):
         _LAST_BULK_REFRESH,
         _ensure_hydrated,
         _localize_ist,
+        expected_latest_trading_day,
         get_data_freshness_report,
     )
 
     _ensure_hydrated()
-    exp_day = date(2026, 12, 11)
-    settled_dt = _localize_ist(datetime(2026, 12, 11, 17, 15, 0)).astimezone(timezone.utc)
-    older_bulk_dt = _localize_ist(datetime(2026, 12, 11, 14, 46, 44)).astimezone(timezone.utc)
+    exp_day = expected_latest_trading_day()
+    settled_dt = _localize_ist(datetime(exp_day.year, exp_day.month, exp_day.day, 17, 15, 0)).astimezone(timezone.utc)
+    older_bulk_dt = _localize_ist(datetime(exp_day.year, exp_day.month, exp_day.day, 14, 46, 44)).astimezone(timezone.utc)
+    bar_str = f"{exp_day.isoformat()} 15:15"
 
     _HISTORY_META[("TCS.NS", "6mo", "1h")] = {
         "source": "dhan",
         "fetched_at": settled_dt.isoformat(),
         "fetched_at_ist": settled_dt.astimezone(IST).strftime("%Y-%m-%d %H:%M:%S IST"),
-        "latest_bar": "2026-12-11 15:15",
+        "latest_bar": bar_str,
         "bars": 500,
         "mono_ts": time.monotonic() - 3600.0,
         "is_stale_bar": False,
@@ -193,7 +195,7 @@ def test_freshness_report_4h_uses_1h_cache_and_newer_timestamp(isolated_home):
     cov = report["universe_coverage"]
     assert cov["fresh_symbols"] == 1
     assert cov["stale_symbols"] == 0
-    assert cov["symbols"][0]["latest_bar"] == "2026-12-11 15:15"
+    assert cov["symbols"][0]["latest_bar"] == bar_str
 
 
 def test_recommend_live_mode_bypasses_stale_fast_store(isolated_home, monkeypatch):

@@ -1,6 +1,7 @@
 """Indian market calendar utilities — NSE/BSE trading hours, holidays, sessions."""
 
 from datetime import date, datetime, time, timedelta
+from typing import Optional
 import pytz
 
 IST = pytz.timezone("Asia/Kolkata")
@@ -67,7 +68,7 @@ NSE_HOLIDAYS = {
 }
 
 
-def is_market_open(dt: datetime = None) -> bool:
+def is_market_open(dt: Optional[datetime] = None) -> bool:
     """Check if the Indian stock market is currently open."""
     if dt is None:
         dt = datetime.now(IST)
@@ -81,7 +82,7 @@ def is_market_open(dt: datetime = None) -> bool:
     return MARKET_OPEN <= current_time <= MARKET_CLOSE
 
 
-def is_trading_day(d: date = None) -> bool:
+def is_trading_day(d: Optional[date] = None) -> bool:
     """Check if a given date is a trading day (weekday + not a holiday)."""
     if d is None:
         d = datetime.now(IST).date()
@@ -94,7 +95,7 @@ def is_trading_day(d: date = None) -> bool:
     return True
 
 
-def next_trading_day(d: date = None) -> date:
+def next_trading_day(d: Optional[date] = None) -> date:
     """Get the next trading day after the given date."""
     if d is None:
         d = datetime.now(IST).date()
@@ -104,7 +105,7 @@ def next_trading_day(d: date = None) -> date:
     return candidate
 
 
-def previous_trading_day(d: date = None) -> date:
+def previous_trading_day(d: Optional[date] = None) -> date:
     """Get the previous trading day before the given date."""
     if d is None:
         d = datetime.now(IST).date()
@@ -114,7 +115,7 @@ def previous_trading_day(d: date = None) -> date:
     return candidate
 
 
-def get_market_session(dt: datetime = None) -> str:
+def get_market_session(dt: Optional[datetime] = None) -> str:
     """Get the current market session.
 
     Returns one of: "pre_market", "open", "closing_hour", "post_market", "closed"

@@ -80,9 +80,9 @@ class OpenAIClient(BaseLLMClient):
         # Native OpenAI: use Responses API for consistent behavior across
         # all model families. Third-party providers use Chat Completions.
         if self.provider == "openai":
-            llm_kwargs["use_responses_api"] = True
+            llm_kwargs["use_responses_api"] = True  # type: ignore[assignment]  # TODO: fix pre-existing mypy error
 
-        return NormalizedChatOpenAI(**llm_kwargs)
+        return NormalizedChatOpenAI(**llm_kwargs)  # type: ignore[arg-type]  # TODO: fix pre-existing mypy error
 
     def validate_model(self) -> bool:
         """Validate model for the provider."""

@@ -22,7 +22,9 @@ import sqlite3
 import sys
 import threading
 import time
+from collections.abc import Mapping
 from http.cookies import SimpleCookie
+from typing import Any
 from urllib.parse import urlsplit
 
 from starlette.responses import JSONResponse
@@ -382,20 +384,20 @@ def secret_matches(value: str | None) -> bool:
     return hmac.compare_digest(value.encode(), auth_secret().encode())
 
 
-def _headers(scope: dict) -> dict[str, str]:
+def _headers(scope: Mapping[str, Any]) -> dict[str, str]:
     return {
         key.decode("latin1").lower(): value.decode("latin1")
         for key, value in scope.get("headers", [])
     }
 
 
-def cookies(scope: dict) -> dict[str, str]:
+def cookies(scope: Mapping[str, Any]) -> dict[str, str]:
     parsed = SimpleCookie()
     parsed.load(_headers(scope).get("cookie", ""))
     return {key: morsel.value for key, morsel in parsed.items()}
 
 
-def authenticate_scope(scope: dict) -> tuple[bool, bool]:
+def authenticate_scope(scope: Mapping[str, Any]) -> tuple[bool, bool]:
     """Return ``(authenticated, uses_cookie)`` without disclosing why failed."""
     session = cookies(scope).get(SESSION_COOKIE)
     return valid_session(session), True
@@ -405,7 +407,7 @@ def _is_allowed_origin(value: str | None) -> bool:
     return bool(value and value in allowed_origins())
 
 
-def csrf_valid(scope: dict) -> bool:
+def csrf_valid(scope: Mapping[str, Any]) -> bool:
     """Validate Origin and double-submit token for cookie-authenticated writes."""
     headers = _headers(scope)
     origin = headers.get("origin")
@@ -415,7 +417,7 @@ def csrf_valid(scope: dict) -> bool:
     # retained for same-origin command-line/test clients; an explicit foreign
     # Origin is never accepted. Public deployments always require Origin.
     origin_ok = _is_allowed_origin(origin) or (origin is None and _env_mode() not in PUBLIC_MODES)
-    return origin_ok and bool(token and cookie_token) and hmac.compare_digest(token, cookie_token)
+    return origin_ok and bool(token and cookie_token) and hmac.compare_digest(token or "", cookie_token or "")
 
 
 def _is_public_http(scope: dict) -> bool:
@@ -502,7 +504,7 @@ def _request_hostname(scope: dict) -> str | None:
 
 def _local_host_allowed(scope: dict) -> bool:
     hostname = _request_hostname(scope)
-    return bool(hostname) and (hostname in allowed_local_hosts() or hostname.endswith(".localhost"))
+    return bool(hostname and (hostname in allowed_local_hosts() or hostname.endswith(".localhost")))
 
 
 def _same_origin(scope: dict, origin: str) -> bool:

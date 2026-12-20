@@ -172,7 +172,7 @@ def get_chart_data(
 
     bar_status = "FORMING" if is_bar_forming(hist.index[-1], iv) else "CLOSED"
 
-    ob_info = {"primary": None, "zones": []}
+    ob_info = {"primary": None, "zones": []}  # type: ignore[var-annotated]  # TODO: fix pre-existing mypy error
     try:
         from backend.orderblocks import locate_actionable_order_block
 

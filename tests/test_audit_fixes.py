@@ -278,6 +278,7 @@ def test_merged_nifty100_plus_csv_universe_and_canonical_signals(monkeypatch):
                 assert rec["total_analyzed"] == 3  # RELIANCE, TCS + DIXON
                 assert rec["universe_breakdown"] == {
                     "total_symbols": 3,
+                    "nifty50_symbols": 1,
                     "nifty100_symbols": 2,
                     "custom_csv_symbols": 2,
                     "custom_lists_count": 1,

@@ -18,7 +18,7 @@ router = APIRouter(prefix="/api/analysis", tags=["analysis"])
 _tasks: dict[str, dict] = {}
 
 
-def _run_analysis_sync(task_id: str, ticker: str, trade_date: str, config: dict, selected_analysts: list[str] = None):
+def _run_analysis_sync(task_id: str, ticker: str, trade_date: str, config: dict, selected_analysts: list[str] = None):  # type: ignore[assignment]  # TODO: fix pre-existing mypy error
     """Run the trading agent analysis in a background thread."""
     import asyncio
     from tradingagents.graph.trading_graph import TradingAgentsGraph
@@ -267,7 +267,7 @@ def update_pnl(task_id: str, data: PnLUpdate):
 
     # Open trade (entry only, no exit yet)
     if data.exit_price is None:
-        update_analysis_pnl(task_id, data.entry_price, None, None, None, "open")
+        update_analysis_pnl(task_id, data.entry_price, None, None, None, "open")  # type: ignore[arg-type]  # TODO: fix pre-existing mypy error
         return {
             "status": "updated",
             "pnl_status": "open",
@@ -330,8 +330,8 @@ def _reflect_on_analysis(analysis: dict, pnl_amount: float) -> dict:
 
         # Create LLM client
         quick_client = create_llm_client(
-            provider=DEFAULT_CONFIG["llm_provider"],
-            model=DEFAULT_CONFIG["quick_think_llm"],
+            provider=DEFAULT_CONFIG["llm_provider"],  # type: ignore[arg-type]  # TODO: fix pre-existing mypy error
+            model=DEFAULT_CONFIG["quick_think_llm"],  # type: ignore[arg-type]  # TODO: fix pre-existing mypy error
         )
         quick_llm = quick_client.get_llm()
 

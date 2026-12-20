@@ -15,7 +15,7 @@ class ConditionalLogic:
         """Determine if market analysis should continue."""
         messages = state["messages"]
         last_message = messages[-1]
-        if last_message.tool_calls:
+        if last_message.tool_calls:  # type: ignore[union-attr]  # TODO: fix pre-existing mypy error
             return "tools_market"
         return "Msg Clear Market"
 
@@ -23,7 +23,7 @@ class ConditionalLogic:
         """Determine if social media analysis should continue."""
         messages = state["messages"]
         last_message = messages[-1]
-        if last_message.tool_calls:
+        if last_message.tool_calls:  # type: ignore[union-attr]  # TODO: fix pre-existing mypy error
             return "tools_social"
         return "Msg Clear Social"
 
@@ -31,7 +31,7 @@ class ConditionalLogic:
         """Determine if news analysis should continue."""
         messages = state["messages"]
         last_message = messages[-1]
-        if last_message.tool_calls:
+        if last_message.tool_calls:  # type: ignore[union-attr]  # TODO: fix pre-existing mypy error
             return "tools_news"
         return "Msg Clear News"
 
@@ -39,7 +39,7 @@ class ConditionalLogic:
         """Determine if fundamentals analysis should continue."""
         messages = state["messages"]
         last_message = messages[-1]
-        if last_message.tool_calls:
+        if last_message.tool_calls:  # type: ignore[union-attr]  # TODO: fix pre-existing mypy error
             return "tools_fundamentals"
         return "Msg Clear Fundamentals"
 

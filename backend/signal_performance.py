@@ -295,7 +295,7 @@ def compute_signal_performance_by_regime(
                 regime,
                 {"eff_wins": 0.0, "eff_n": 0.0, "raw_wins": 0, "raw_n": 0, "return_sum": 0.0, "label": sig_type},
             )
-            won = _is_win_for_signal(sig_dir, raw_stock_ret)
+            won = _is_win_for_signal(sig_dir, raw_stock_ret)  # type: ignore[arg-type]  # TODO: fix pre-existing mypy error
             aligned_ret = raw_stock_ret if (sig_dir or "").upper() == "BULLISH" else -raw_stock_ret
             r_bucket["eff_n"] += w_sample
             r_bucket["raw_n"] += 1
@@ -354,7 +354,7 @@ def compute_signal_performance_by_regime(
             "is_regime_dependent": is_dependent,
         })
 
-    out_signals.sort(key=lambda s: (-(s["regime_spread"] or 0), -s["total_n"]))
+    out_signals.sort(key=lambda s: (-(s["regime_spread"] or 0), -s["total_n"]))  # type: ignore[operator]  # TODO: fix pre-existing mypy error
 
     return {
         "lookback_days": window_days,
@@ -417,7 +417,7 @@ def compute_signal_performance(
                     "label": sig_type,
                 },
             )
-            won = _is_win_for_signal(sig_dir, raw_stock_ret)
+            won = _is_win_for_signal(sig_dir, raw_stock_ret)  # type: ignore[arg-type]  # TODO: fix pre-existing mypy error
             aligned_ret = raw_stock_ret if (sig_dir or "").upper() == "BULLISH" else -raw_stock_ret
             bucket["eff_n"] += w_sample
             bucket["n"] += 1
@@ -435,7 +435,7 @@ def compute_signal_performance(
     # Build per-signal report
     out_signals = []
     for key, default_w in DEFAULT_WEIGHTS.items():
-        bucket = agg.get(key)
+        bucket = agg.get(key)  # type: ignore[assignment]  # TODO: fix pre-existing mypy error
         label = bucket["label"] if bucket else _key_to_label(key)
         n = bucket["n"] if bucket else 0
         eff_n = bucket["eff_n"] if bucket else 0.0
@@ -482,7 +482,7 @@ def compute_signal_performance(
         })
 
     # Sort: most-observed signals first, then by absolute delta
-    out_signals.sort(key=lambda s: (-s["n"], -abs(s["delta"])))
+    out_signals.sort(key=lambda s: (-s["n"], -abs(s["delta"])))  # type: ignore[arg-type, operator]  # TODO: fix pre-existing mypy error
 
     return {
         "lookback_days": window_days,

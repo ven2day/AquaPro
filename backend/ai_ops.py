@@ -43,7 +43,7 @@ def get_budget_config() -> dict[str, Any]:
                 cfg.update(parsed)
         except Exception:
             pass
-    cfg["budget_limit_usd"] = max(0.0, round(float(cfg.get("budget_limit_usd") if cfg.get("budget_limit_usd") is not None else 30.0), 4))
+    cfg["budget_limit_usd"] = max(0.0, round(float(cfg.get("budget_limit_usd") if cfg.get("budget_limit_usd") is not None else 30.0), 4))  # type: ignore[arg-type]  # TODO: fix pre-existing mypy error
     cfg["hard_stop_on_limit"] = bool(cfg.get("hard_stop_on_limit", True))
     cfg["warn_at_pct"] = max(10.0, min(99.0, float(cfg.get("warn_at_pct") or 80.0)))
     cfg["usd_to_inr"] = max(1.0, float(cfg.get("usd_to_inr") or USD_TO_INR))

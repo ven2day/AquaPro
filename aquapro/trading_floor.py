@@ -20,7 +20,7 @@ from backend.db import get_db
 from backend.market_cache import get_latest_price, normalize_yf_symbol
 
 try:
-    from tradingagents.utils.market_calendar import is_nse_open
+    from tradingagents.utils.market_calendar import is_nse_open  # type: ignore[attr-defined]  # TODO: fix pre-existing mypy error
 except Exception:
     def is_nse_open() -> bool:
         return False

@@ -81,8 +81,8 @@ def _extract_ytd_baseline(hist, current_year: int) -> dict | None:
             "signal": "BULLISH" if ret > 1 else ("BEARISH" if ret < -1 else "NEUTRAL"),
         })
 
-    best_m = max(ytd_months, key=lambda x: x["return_pct"]) if ytd_months else None
-    worst_m = min(ytd_months, key=lambda x: x["return_pct"]) if ytd_months else None
+    best_m = max(ytd_months, key=lambda x: x["return_pct"]) if ytd_months else None  # type: ignore[arg-type, return-value]  # TODO: fix pre-existing mypy error
+    worst_m = min(ytd_months, key=lambda x: x["return_pct"]) if ytd_months else None  # type: ignore[arg-type, return-value]  # TODO: fix pre-existing mypy error
 
     return {
         "year": int(current_year),
@@ -92,8 +92,8 @@ def _extract_ytd_baseline(hist, current_year: int) -> dict | None:
         "start_price": round(ytd_anchor, 2),
         "latest_price": round(latest_price, 2),
         "trading_days": int(len(ytd_df)),
-        "positive_months": sum(1 for x in ytd_months if x["return_pct"] > 0),
-        "negative_months": sum(1 for x in ytd_months if x["return_pct"] < 0),
+        "positive_months": sum(1 for x in ytd_months if x["return_pct"] > 0),  # type: ignore[misc, operator]  # TODO: fix pre-existing mypy error
+        "negative_months": sum(1 for x in ytd_months if x["return_pct"] < 0),  # type: ignore[misc, operator]  # TODO: fix pre-existing mypy error
         "best_month": best_m,
         "worst_month": worst_m,
         "months": ytd_months,
@@ -205,7 +205,7 @@ def analyze_monthly_seasonality(ticker: str, years: int = 5, ytd: bool = False) 
         })
 
     current_stats = next((m for m in months if m["month"] == current_month), None)
-    sorted_months = sorted(months, key=lambda x: x["avg_return_pct"], reverse=True)
+    sorted_months = sorted(months, key=lambda x: x["avg_return_pct"], reverse=True)  # type: ignore[arg-type, return-value]  # TODO: fix pre-existing mypy error
 
     return {
         "ticker": symbol,
@@ -396,7 +396,7 @@ def analyze_sector_rotation(months: int = 3, ytd: bool = False) -> dict:
                 "signal": "STRONG" if avg_return > 5 else ("BULLISH" if avg_return > 0 else ("BEARISH" if avg_return > -5 else "WEAK")),
             })
 
-    sector_performance.sort(key=lambda x: x["avg_return_pct"], reverse=True)
+    sector_performance.sort(key=lambda x: x["avg_return_pct"], reverse=True)  # type: ignore[arg-type, return-value]  # TODO: fix pre-existing mypy error
 
     payload = {
         "period_months": months_int,
@@ -460,7 +460,7 @@ def backtest_seasonal_strategy(ticker: str, buy_months: list[int], sell_months: 
 
                 exit_price = float(sell_data["Close"].iloc[-1])
                 pnl_pct = round((exit_price / entry_price - 1) * 100, 2)
-                total_return += pnl_pct
+                total_return += pnl_pct  # type: ignore[assignment]  # TODO: fix pre-existing mypy error
 
                 trades.append({
                     "entry_date": f"{year}-{buy_month:02d}",

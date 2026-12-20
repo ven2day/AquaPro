@@ -41,7 +41,7 @@ class AnthropicClient(BaseLLMClient):
             if key in self.kwargs:
                 llm_kwargs[key] = self.kwargs[key]
 
-        return NormalizedChatAnthropic(**llm_kwargs)
+        return NormalizedChatAnthropic(**llm_kwargs)  # type: ignore[arg-type]  # TODO: fix pre-existing mypy error
 
     def validate_model(self) -> bool:
         """Validate model for Anthropic."""

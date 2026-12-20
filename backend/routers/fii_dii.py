@@ -54,10 +54,10 @@ def add_manual_entry(req: ManualEntryRequest):
         date_str=req.date,
         fii_net=req.fii_net,
         dii_net=req.dii_net,
-        fii_buy=req.fii_buy,
-        fii_sell=req.fii_sell,
-        dii_buy=req.dii_buy,
-        dii_sell=req.dii_sell,
+        fii_buy=req.fii_buy,  # type: ignore[arg-type]  # TODO: fix pre-existing mypy error
+        fii_sell=req.fii_sell,  # type: ignore[arg-type]  # TODO: fix pre-existing mypy error
+        dii_buy=req.dii_buy,  # type: ignore[arg-type]  # TODO: fix pre-existing mypy error
+        dii_sell=req.dii_sell,  # type: ignore[arg-type]  # TODO: fix pre-existing mypy error
     )
 
 

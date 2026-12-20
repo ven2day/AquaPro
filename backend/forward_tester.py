@@ -217,7 +217,7 @@ def get_forward_test_config() -> dict[str, Any]:
     cfg["hold_days"] = max(1, min(15, int(cfg.get("hold_days") or 3)))
     cfg["stop_loss_pct"] = max(0.5, min(20.0, float(cfg.get("stop_loss_pct") or 3.0)))
     cfg["target_pct"] = max(0.5, min(30.0, float(cfg.get("target_pct") or 5.0)))
-    cfg["slippage_pct"] = max(0.0, min(2.0, float(cfg.get("slippage_pct") if cfg.get("slippage_pct") is not None else 0.15)))
+    cfg["slippage_pct"] = max(0.0, min(2.0, float(cfg.get("slippage_pct") if cfg.get("slippage_pct") is not None else 0.15)))  # type: ignore[arg-type]  # TODO: fix pre-existing mypy error
     cfg["max_open_trades"] = max(1, min(25, int(cfg.get("max_open_trades") or 2)))
     cfg["wallet_capital_inr"] = max(5000.0, min(5000000.0, float(cfg.get("wallet_capital_inr") or DEFAULT_WALLET_CAPITAL_INR)))
     cfg["isolated_wallets"] = bool(cfg.get("isolated_wallets", True))

@@ -1015,7 +1015,7 @@ def enrich_universe_with_dhan_intelligence(
                 new_signals.append({
                     "type": "Dhan Mover (NSE Top Gainer)",
                     "direction": "BULLISH",
-                    "value": f"Rank #{mv.get('rank', '-')} NSE Gainer",
+                    "value": f"Rank #{mv.get('rank', '-')} NSE Gainer",  # type: ignore[union-attr]  # TODO: fix pre-existing mypy error
                     "weight": 0.0,
                     "evidence_only": True,
                 })
@@ -1023,13 +1023,13 @@ def enrich_universe_with_dhan_intelligence(
                 new_signals.append({
                     "type": "Dhan Mover (NSE Top Loser)",
                     "direction": "BEARISH",
-                    "value": f"Rank #{mv.get('rank', '-')} NSE Loser",
+                    "value": f"Rank #{mv.get('rank', '-')} NSE Loser",  # type: ignore[union-attr]  # TODO: fix pre-existing mypy error
                     "weight": 0.0,
                     "evidence_only": True,
                 })
 
             if "OI_GAINER" in mover_tags:
-                oi_pct = mv.get("oi_change_pct")
+                oi_pct = mv.get("oi_change_pct")  # type: ignore[union-attr]  # TODO: fix pre-existing mypy error
                 oi_label = f"OI +{oi_pct:.1f}%" if oi_pct is not None else "High F&O OI Surge"
                 if chg_pct >= 0.35:
                     w = round(float(weights.get("dhan_oi_long_buildup", 1.25)) * scale, 2)

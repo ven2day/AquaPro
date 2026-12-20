@@ -159,7 +159,7 @@ def refresh_shadow_prices() -> dict:
                 updates[f"pnl_{horizon_label}_pct"] = round(pnl_pct, 3)
 
         if updates:
-            updates["updated_at"] = datetime.now().isoformat(timespec="seconds")
+            updates["updated_at"] = datetime.now().isoformat(timespec="seconds")  # type: ignore[assignment]  # TODO: fix pre-existing mypy error
             set_clause = ", ".join(f"{k} = ?" for k in updates)
             params = list(updates.values()) + [r["ticker"], r["signal_date"]]
             with get_db() as conn:
