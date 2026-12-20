@@ -10,7 +10,9 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import logging
 import os
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -19,6 +21,14 @@ from typing import Any
 import requests
 
 from backend.db import get_db
+
+_logger = logging.getLogger("aquapro.ai_council")
+_GEMINI_KEY_RE = re.compile(r"AIza[0-9A-Za-z_\-]{35}")
+
+
+def redact_key(s: str) -> str:
+    """Redact Google/Gemini API keys matching AIza... from strings and logs."""
+    return _GEMINI_KEY_RE.sub("AIza***", str(s))
 
 _IST_TZ = timezone(timedelta(hours=5, minutes=30))
 _DEFAULT_CONSENSUS_TTL_SECONDS = 900.0
@@ -177,7 +187,9 @@ class AICouncil:
                     res = fut.result()
                     votes[mid] = res or {"action": "HOLD", "confidence": 30, "reason": "no valid JSON"}
                 except Exception as exc:
-                    votes[mid] = {"action": "HOLD", "confidence": 20, "reason": f"error: {str(exc)[:40]}"}
+                    safe_err = redact_key(str(exc))
+                    _logger.warning("AI council member %s failed: %s", mid, safe_err)
+                    votes[mid] = {"action": "HOLD", "confidence": 20, "reason": f"error: {safe_err[:40]}"}
 
         result = self._judge(symbol, votes, weights)
         if ttl > 0:
@@ -276,8 +288,8 @@ class AICouncil:
                     act = "HOLD"
                 conf = max(10, min(100, int(d.get("confidence", 50))))
                 return {"action": act, "confidence": conf, "reason": str(d.get("reason", ""))[:80]}
-        except Exception:
-            pass
+        except Exception as exc:
+            _logger.warning("Failed parsing AI vote JSON: %s", redact_key(str(exc)))
         return None
 
     def _query_gemini(self, model_id: str, prompt: str) -> dict[str, Any] | None:
@@ -285,18 +297,23 @@ class AICouncil:
         if not key:
             return None
         model_name = DEFAULT_COUNCIL_MEMBERS[model_id]["model_name"]
-        resp = requests.post(
-            f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent",
-            headers={
-                "x-goog-api-key": key,
-                "Content-Type": "application/json",
-            },
-            json={"contents": [{"parts": [{"text": prompt}]}]},
-            timeout=15,
-        )
-        resp.raise_for_status()
-        text = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
-        return self._parse_json_vote(text)
+        try:
+            resp = requests.post(
+                f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent",
+                headers={
+                    "x-goog-api-key": key,
+                    "Content-Type": "application/json",
+                },
+                json={"contents": [{"parts": [{"text": prompt}]}]},
+                timeout=15,
+            )
+            resp.raise_for_status()
+            text = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+            return self._parse_json_vote(text)
+        except Exception as exc:
+            safe_msg = redact_key(str(exc))
+            _logger.error("Gemini request failed for %s: %s", model_id, safe_msg)
+            raise RuntimeError(safe_msg) from None
 
 
 # ---------------------------------------------------------------------------
