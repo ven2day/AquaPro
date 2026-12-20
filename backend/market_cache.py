@@ -244,6 +244,8 @@ def _persist_batch_to_db(items: list[tuple[tuple, pd.DataFrame, Dict[str, Any]]]
             )
         _redis_set_ohlcv_batch(redis_items)
         with get_db() as conn:
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
             conn.executemany(
                 """INSERT INTO market_ohlcv_cache
                    (cache_key, symbol, period, interval, source, fetched_at, fetched_at_ist, latest_bar, bars, ohlcv_json, updated_at)
@@ -258,6 +260,7 @@ def _persist_batch_to_db(items: list[tuple[tuple, pd.DataFrame, Dict[str, Any]]]
                        updated_at = datetime('now')""",
                 rows,
             )
+            conn.commit()
     except Exception:
         pass
 
@@ -750,34 +753,8 @@ def _ensure_hydrated() -> None:
 
 
 def _load_df_from_db(key: tuple) -> Optional[pd.DataFrame]:
-    """Lazily decode a single symbol's cached OHLCV frame from Redis L2 or SQLite."""
-    symbol, period, interval = key
-    try:
-        redis_hits = _redis_get_ohlcv_batch([key])
-        if key in redis_hits:
-            df_r = _sanitize_ohlcv_df(_json_to_df(redis_hits[key]))
-            if not df_r.empty:
-                return df_r
-    except Exception:
-        pass
-    try:
-        from backend.db import get_db
-
-        with get_db() as conn:
-            row = conn.execute(
-                "SELECT ohlcv_json FROM market_ohlcv_cache WHERE cache_key = ?",
-                (f"{symbol}|{period}|{interval}",),
-            ).fetchone()
-        if not row or not row["ohlcv_json"]:
-            return None
-        raw_json = row["ohlcv_json"]
-        df = _sanitize_ohlcv_df(_json_to_df(raw_json))
-        if not df.empty:
-            _redis_set_ohlcv_batch([(key, str(raw_json))])
-            return df
-        return None
-    except Exception:
-        return None
+    """Lazily decode a single symbol's cached OHLCV frame via batch L2/SQLite loader."""
+    return _load_batch_from_db([key]).get(key)
 
 
 def _load_batch_from_db(keys: list[tuple]) -> dict[tuple, pd.DataFrame]:
@@ -876,6 +853,8 @@ def _store_cached(
     df: pd.DataFrame,
     source: str = "yfinance",
     persist: bool = True,
+    batch: Optional[list[tuple[tuple, pd.DataFrame, Dict[str, Any]]]] = None,
+    batch_lock: Optional[threading.Lock] = None,
 ) -> Dict[str, Any]:
     """Insert frame + wall-clock freshness metadata into bounded LRU cache."""
     now_utc = datetime.now(timezone.utc)
@@ -899,8 +878,14 @@ def _store_cached(
             evicted_key, _ = _HISTORY_CACHE.popitem(last=False)
             _HISTORY_META.pop(evicted_key, None)
             _STATS["evictions"] += 1
-    if persist:
-        _persist_entry_to_db(key, df, meta)
+    if batch is not None:
+        if batch_lock is not None:
+            with batch_lock:
+                batch.append((key, df, meta))
+        else:
+            batch.append((key, df, meta))
+    elif persist:
+        _persist_batch_to_db([(key, df, meta)])
     return dict(meta)
 
 
@@ -1092,6 +1077,8 @@ def get_history_meta(
     interval: str = "1d",
     ttl_seconds: Optional[int] = None,
     force_refresh: bool = False,
+    _persist_batch: Optional[list[tuple[tuple, pd.DataFrame, Dict[str, Any]]]] = None,
+    _persist_lock: Optional[threading.Lock] = None,
 ) -> tuple[pd.DataFrame, Dict[str, Any]]:
     """Fetch OHLCV history plus wall-clock freshness & provenance metadata."""
     if interval in ("2h", "4h"):
@@ -1356,7 +1343,15 @@ def get_history_meta(
         df = _sanitize_ohlcv_df(df)
         if not df.empty:
             _clear_unavailable(symbol)
-            stored_meta = _store_cached(key, time.monotonic(), df, source=source)
+            stored_meta = _store_cached(
+                key,
+                time.monotonic(),
+                df,
+                source=source,
+                persist=(_persist_batch is None),
+                batch=_persist_batch,
+                batch_lock=_persist_lock,
+            )
             stored_meta["symbol"] = symbol
             stored_meta["cache_hit"] = False
             stored_meta["age_seconds"] = 0.0
@@ -1409,6 +1404,8 @@ def get_history(
     interval: str = "1d",
     ttl_seconds: Optional[int] = None,
     force_refresh: bool = False,
+    _persist_batch: Optional[list[tuple[tuple, pd.DataFrame, Dict[str, Any]]]] = None,
+    _persist_lock: Optional[threading.Lock] = None,
 ) -> pd.DataFrame:
     """Fetch OHLCV history with thread-safe TTL caching (optional force_refresh)."""
     df, _ = get_history_meta(
@@ -1417,6 +1414,8 @@ def get_history(
         interval=interval,
         ttl_seconds=ttl_seconds,
         force_refresh=force_refresh,
+        _persist_batch=_persist_batch,
+        _persist_lock=_persist_lock,
     )
     return df
 
@@ -1776,6 +1775,7 @@ def _prefetch_histories_impl(
         return extracted
 
     # Step 1: Ultra-fast incremental update for cached >=180-bar daily or >=100-bar 1h symbols
+    pending_lock = threading.Lock()
     if incremental_syms:
         unpatched_inc = list(incremental_syms)
         if dhan_enabled and interval in ("1d", "1h"):
@@ -1787,8 +1787,10 @@ def _prefetch_histories_impl(
             )
             for sym, patched_df in patched.items():
                 k = (sym, period, interval)
-                m = _store_cached(k, ts, patched_df, source="dhan_quote", persist=False)
-                pending_db.append((k, patched_df, m))
+                _store_cached(
+                    k, ts, patched_df, source="dhan_quote", persist=False,
+                    batch=pending_db, batch_lock=pending_lock,
+                )
                 results[sym] = patched_df
                 _clear_unavailable(sym)
             unpatched_inc = [s for s in incremental_syms if s not in results]
@@ -1806,8 +1808,10 @@ def _prefetch_histories_impl(
                     full_syms.append(sym)
                 elif not merged.empty:
                     k = (sym, period, interval)
-                    m = _store_cached(k, ts, merged, source="yfinance_incremental", persist=False)
-                    pending_db.append((k, merged, m))
+                    _store_cached(
+                        k, ts, merged, source="yfinance_incremental", persist=False,
+                        batch=pending_db, batch_lock=pending_lock,
+                    )
                     results[sym] = merged
                     _clear_unavailable(sym)
 
@@ -1826,6 +1830,8 @@ def _prefetch_histories_impl(
                     interval=interval,
                     ttl_seconds=ttl,
                     force_refresh=True,
+                    _persist_batch=pending_db,
+                    _persist_lock=pending_lock,
                 )
                 if df_first is not None and not df_first.empty:
                     results[first_sym] = df_first
@@ -1843,6 +1849,8 @@ def _prefetch_histories_impl(
                             interval=interval,
                             ttl_seconds=ttl,
                             force_refresh=True,
+                            _persist_batch=pending_db,
+                            _persist_lock=pending_lock,
                         ): sym
                         for sym in remaining_yf_syms[1:]
                     }
@@ -1864,8 +1872,10 @@ def _prefetch_histories_impl(
             ts_full = time.monotonic()
             for sym, sub in downloaded_map.items():
                 k = (sym, period, interval)
-                m = _store_cached(k, ts_full, sub, source="yfinance", persist=False)
-                pending_db.append((k, sub, m))
+                _store_cached(
+                    k, ts_full, sub, source="yfinance", persist=False,
+                    batch=pending_db, batch_lock=pending_lock,
+                )
                 results[sym] = sub
                 _clear_unavailable(sym)
 
@@ -1884,6 +1894,8 @@ def _prefetch_histories_impl(
                             interval=interval,
                             ttl_seconds=ttl,
                             force_refresh=True,
+                            _persist_batch=pending_db,
+                            _persist_lock=pending_lock,
                         ): sym
                         for sym in backfill_syms
                     }
@@ -1912,11 +1924,11 @@ def _prefetch_histories_impl(
             ts_live = time.monotonic()
             for sym, p_df in patched_live.items():
                 k = (sym, period, interval)
-                m = _store_cached(k, ts_live, p_df, source="dhan_quote", persist=False)
-                pending_db.append((k, p_df, m))
+                _store_cached(
+                    k, ts_live, p_df, source="dhan_quote", persist=False,
+                    batch=pending_db, batch_lock=pending_lock,
+                )
                 results[sym] = p_df
-
-    _persist_batch_to_db(pending_db)
 
     # Fallback individual fetch for remaining missing symbols (bounded & skipping already tried/cooled symbols)
     still_missing = [sym for sym in missing if sym not in results]
@@ -1939,6 +1951,8 @@ def _prefetch_histories_impl(
                         interval=interval,
                         ttl_seconds=ttl,
                         force_refresh=True,
+                        _persist_batch=pending_db,
+                        _persist_lock=pending_lock,
                     ): sym
                     for sym in retry_syms
                 }
@@ -1950,6 +1964,10 @@ def _prefetch_histories_impl(
                             results[sym] = df
                     except Exception:
                         pass
+
+    if pending_db:
+        deduped = list({item[0]: item for item in pending_db}.values())
+        _persist_batch_to_db(deduped)
 
     return results
 
