@@ -123,6 +123,9 @@ def check_nse_holiday_calendar(today: object = None) -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    from backend.auth import validate_startup_auth
+
+    validate_startup_auth()
     check_nse_holiday_calendar()
     ensure_db()
     from aquapro.risk_state import rollover_risk_states

@@ -15,9 +15,11 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import os
 import secrets
 import sqlite3
+import sys
 import threading
 import time
 from http.cookies import SimpleCookie
@@ -431,6 +433,55 @@ def _is_api(scope: dict) -> bool:
 
 
 LOCAL_HOSTNAMES = {"localhost", "127.0.0.1", "::1"}
+_AUTH_LOGGER = logging.getLogger("aquapro.auth")
+
+
+def has_configured_auth_secret() -> bool:
+    """Return True if any server auth credential/secret env var is non-empty."""
+    return bool(
+        (os.getenv("TRADINGAGENTS_AUTH_PASSWORD") or "").strip()
+        or (os.getenv("TRADINGAGENTS_AUTH_SECRET") or "").strip()
+        or (os.getenv("TRADINGAGENTS_LOCAL_AUTH_SECRET") or "").strip()
+    )
+
+
+def resolve_bind_host() -> str:
+    """Determine uvicorn/server bind host from uvicorn/CLI args or HOST/UVICORN_HOST env."""
+    env_host = (os.getenv("HOST") or os.getenv("UVICORN_HOST") or "").strip()
+    if env_host:
+        return env_host
+    argv = list(sys.argv or ())
+    for i, arg in enumerate(argv):
+        if arg == "--host" and i + 1 < len(argv) and argv[i + 1].strip():
+            return argv[i + 1].strip()
+        if arg.startswith("--host="):
+            val = arg.split("=", 1)[1].strip()
+            if val:
+                return val
+    return "127.0.0.1"
+
+
+def validate_startup_auth(bind_host: str | None = None) -> str:
+    """Log bind host, warn on open loopback, and fail closed for non-loopback binds without auth secret."""
+    host = (bind_host if bind_host is not None else resolve_bind_host()).strip().lower() or "127.0.0.1"
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    has_secret = has_configured_auth_secret()
+    _AUTH_LOGGER.info("AquaPro server startup bind_host=%s auth_configured=%s", host, has_secret)
+
+    if host not in LOCAL_HOSTNAMES and not has_secret:
+        msg = (
+            f"REFUSING TO START: bind host '{host}' is non-loopback and no auth secret is configured. "
+            "Set TRADINGAGENTS_LOCAL_AUTH_SECRET, TRADINGAGENTS_AUTH_SECRET, or TRADINGAGENTS_AUTH_PASSWORD."
+        )
+        _AUTH_LOGGER.error(msg)
+        raise SystemExit(1)
+
+    if not has_secret:
+        _AUTH_LOGGER.warning(
+            "Auth is OPEN on loopback. Set `TRADINGAGENTS_LOCAL_AUTH_SECRET` to enable password auth."
+        )
+    return host
 
 
 def allowed_local_hosts() -> set[str]:
