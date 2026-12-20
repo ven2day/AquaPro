@@ -82,7 +82,9 @@ def test_round_to_tick_and_place_order_no_retry(auto_sell_env, monkeypatch):
 
 def test_sequential_percentage_allocation_and_duplicate_guard(auto_sell_env, monkeypatch):
     monkeypatch.setenv("AQUAPRO_LIVE_ENABLED", "true")
-    from backend.auto_sell import create_auto_sell_rule, execute_auto_sell, get_auto_sell_overview
+    from backend.auto_sell import create_auto_sell_rule, execute_auto_sell, get_auto_sell_overview, save_auto_sell_config
+
+    save_auto_sell_config({"dry_run": False})
 
     r1 = create_auto_sell_rule(
         {"symbol": "AVANTIFEED", "qty_mode": "PERCENT", "qty_value": 50, "limit_price": 865, "priority": 10}
@@ -167,8 +169,10 @@ def test_sequential_percentage_allocation_and_duplicate_guard(auto_sell_env, mon
 
 def test_edis_error_classification(auto_sell_env, monkeypatch):
     monkeypatch.setenv("AQUAPRO_LIVE_ENABLED", "true")
-    from backend.auto_sell import create_auto_sell_rule, execute_auto_sell
+    from backend.auto_sell import create_auto_sell_rule, execute_auto_sell, save_auto_sell_config
     from backend.brokers.dhan import DhanApiError
+
+    save_auto_sell_config({"dry_run": False})
 
     create_auto_sell_rule({"symbol": "RELIANCE", "qty_mode": "ALL", "qty_value": 100, "limit_price": 1500})
 
@@ -321,7 +325,9 @@ def test_auto_sell_api_routes(auto_sell_env, monkeypatch):
 
 def test_kite_auto_sell_day_and_gtt_modes(auto_sell_env, monkeypatch):
     monkeypatch.setenv("AQUAPRO_LIVE_ENABLED", "true")
-    from backend.auto_sell import cancel_auto_sell_order, create_auto_sell_rule, execute_auto_sell
+    from backend.auto_sell import cancel_auto_sell_order, create_auto_sell_rule, execute_auto_sell, save_auto_sell_config
+
+    save_auto_sell_config({"dry_run": False})
 
     r_day = create_auto_sell_rule(
         {

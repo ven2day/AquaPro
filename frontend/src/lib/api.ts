@@ -1048,11 +1048,11 @@ export const deleteDhanAutoSellRule = (ruleId: number) =>
   fetchAPI(`/api/dhan/auto-sell/rules/${ruleId}`, { method: "DELETE" });
 
 export const executeDhanAutoSell = (data: {
-  dry_run?: boolean;
+  dry_run: boolean;
   timing_filter?: string;
   broker_filter?: string;
   rule_ids?: number[];
-} = {}) => fetchAPI(`/api/dhan/auto-sell/execute`, { method: "POST", body: JSON.stringify(data) });
+}) => fetchAPI(`/api/dhan/auto-sell/execute`, { method: "POST", body: JSON.stringify(data) });
 
 export const cancelDhanOrder = (orderId: string, broker = "DHAN", variety = "regular") =>
   fetchAPI(

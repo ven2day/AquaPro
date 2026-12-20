@@ -249,13 +249,79 @@ def get_auto_sell_rule(rule_id: int) -> Optional[dict[str, Any]]:
     return _row_to_rule(row) if row else None
 
 
+def _extract_ltp_from_payload(payload: Any) -> float:
+    """Recursively scan broker quote/LTP dict for a positive last_price/ltp value."""
+    if isinstance(payload, dict):
+        for key in ("last_price", "lastTradedPrice", "ltp", "LTP", "close"):
+            val = _num(payload.get(key), 0.0)
+            if val > 0:
+                return val
+        for sub in payload.values():
+            val = _extract_ltp_from_payload(sub)
+            if val > 0:
+                return val
+    elif isinstance(payload, list):
+        for item in payload:
+            val = _extract_ltp_from_payload(item)
+            if val > 0:
+                return val
+    return 0.0
+
+
+def _fetch_symbol_ltp(broker: str, symbol: str, exchange_segment: str) -> float:
+    """Resolve current LTP from local OHLCV cache first, then synchronous broker/quote fetch."""
+    try:
+        from backend.market_cache import get_cached_history_only, get_history
+
+        for per in ("1mo", "1y", "5d"):
+            cached = get_cached_history_only(symbol, period=per, interval="1d")
+            if cached is not None and not cached.empty and "Close" in cached.columns:
+                last_c = _num(cached["Close"].iloc[-1], 0.0)
+                if last_c > 0:
+                    return last_c
+    except Exception:
+        pass
+
+    brk = (broker or "DHAN").strip().upper()
+    try:
+        if brk == "DHAN":
+            from backend.brokers.dhan import dhan_ready
+
+            if dhan_ready():
+                raw = run_sync(get_dhan_client().get_ltp([symbol], exchange_segment=exchange_segment))
+                val = _extract_ltp_from_payload(raw)
+                if val > 0:
+                    return val
+        elif brk == "KITE":
+            if get_kite_status(verify=False).get("session_valid"):
+                exch = "BSE" if exchange_segment == "BSE_EQ" else "NSE"
+                raw = run_sync(get_kite_client().get_ltp([f"{exch}:{symbol}"]))
+                val = _extract_ltp_from_payload(raw)
+                if val > 0:
+                    return val
+    except Exception:
+        pass
+
+    try:
+        from backend.market_cache import get_history
+
+        hist = get_history(symbol, period="5d", interval="1d")
+        if hist is not None and not hist.empty and "Close" in hist.columns:
+            last_c = _num(hist["Close"].iloc[-1], 0.0)
+            if last_c > 0:
+                return last_c
+    except Exception:
+        pass
+    return 0.0
+
+
 def _validate_rule_payload(
     *,
     broker: str,
     symbol: str,
     exchange_segment: Optional[str],
-    qty_mode: str,
-    qty_value: float,
+    qty_mode: Optional[str],
+    qty_value: Optional[float],
     limit_price: float,
     order_timing: str,
     priority: int,
@@ -276,10 +342,12 @@ def _validate_rule_payload(
     if seg not in VALID_SEGMENTS:
         raise AutoSellValidationError("exchange_segment must be NSE_EQ or BSE_EQ.")
 
-    mode = (qty_mode or "PERCENT").strip().upper()
-    if mode not in VALID_QTY_MODES:
-        raise AutoSellValidationError("qty_mode must be ALL, PERCENT, or FIXED.")
+    mode = str(qty_mode or "").strip().upper()
+    if not mode or mode not in VALID_QTY_MODES:
+        raise AutoSellValidationError("qty_mode is required and must be ALL, PERCENT, or FIXED.")
 
+    if qty_value is None:
+        raise AutoSellValidationError("qty_value is required.")
     qval = _num(qty_value, 0.0)
     if mode == "ALL":
         qval = 100.0
@@ -301,6 +369,15 @@ def _validate_rule_payload(
     clean_price = round_to_tick(price, tick)
     if clean_price <= 0:
         clean_price = round(price, 2)
+
+    ltp = _fetch_symbol_ltp(brk, clean_sym, seg)
+    if ltp > 0:
+        band_pct = max(0.1, _num(os.getenv("AQUAPRO_AUTOSELL_LTP_BAND_PCT", "5.0"), 5.0))
+        deviation_pct = abs(clean_price - ltp) / ltp * 100.0
+        if deviation_pct > band_pct:
+            raise AutoSellValidationError(
+                f"LTP_BAND: limit_price ₹{clean_price:.2f} deviates {deviation_pct:.1f}% from LTP ₹{ltp:.2f} (max ±{band_pct:.1f}%)."
+            )
 
     timing = (order_timing or "MARKET_OPEN_DAY").strip().upper()
     if timing not in VALID_ORDER_TIMINGS:
@@ -328,8 +405,8 @@ def create_auto_sell_rule(data: dict[str, Any]) -> dict[str, Any]:
         broker=str(data.get("broker") or "DHAN"),
         symbol=str(data.get("symbol") or ""),
         exchange_segment=data.get("exchange_segment"),
-        qty_mode=str(data.get("qty_mode") or "PERCENT"),
-        qty_value=_num(data.get("qty_value"), 100.0),
+        qty_mode=data.get("qty_mode"),
+        qty_value=data.get("qty_value"),
         limit_price=_num(data.get("limit_price"), 0.0),
         order_timing=str(data.get("order_timing") or "MARKET_OPEN_DAY"),
         priority=int(data.get("priority") if data.get("priority") is not None else 100),
@@ -1059,7 +1136,9 @@ def execute_auto_sell(
 
     with _EXEC_LOCK:
         cfg = get_auto_sell_config()
-        is_dry = cfg["dry_run"] if dry_run is None else bool(dry_run)
+        # config.dry_run acts as an upper-bound paper safety lock (never allows request to force live over paper config)
+        req_dry = True if dry_run is None else bool(dry_run)
+        is_dry = bool(cfg["dry_run"]) or req_dry
         now_ist = datetime.now(IST)
         today_str = now_ist.date().isoformat()
         run_id = f"as_{now_ist.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
@@ -1104,57 +1183,83 @@ def execute_auto_sell(
                 dhan_client = get_dhan_client()
                 for sym, row in _normalize_dhan_holdings(run_sync(dhan_client.get_holdings())).items():
                     holdings_by_key[("DHAN", sym)] = row
+            except Exception as exc:
+                _RUNTIME_STATUS["last_error"] = str(exc)
+                _persist_runtime()
+                logger.error("Aborting auto-sell execution: DHAN live holdings read failed (%s)", exc)
+                return {
+                    "status": "aborted",
+                    "reason": "live_order_read_failed",
+                    "error": str(exc),
+                    "run_id": run_id,
+                    "trade_date": today_str,
+                    "dry_run": is_dry,
+                    "trigger": trigger,
+                    "counts": {"total": len(rules), "placed": 0, "dry_run": 0, "skipped": 0, "errors": 0, "needs_edis": 0},
+                    "results": [],
+                }
+            try:
                 sell_orders.extend(_normalize_dhan_sell_orders(run_sync(dhan_client.get_orders())))
             except Exception as exc:
-                if is_dry:
-                    cached_d = _cached_holdings_fallback("DHAN")
-                    if cached_d:
-                        for sym, row in cached_d.items():
-                            holdings_by_key[("DHAN", sym)] = row
-                    else:
-                        if not has_kite:
-                            raise
-                        broker_ready["DHAN"] = False
-                        broker_fetch_err["DHAN"] = str(exc)
-                else:
-                    if not has_kite:
-                        _RUNTIME_STATUS["last_error"] = str(exc)
-                        _persist_runtime()
-                        raise
-                    broker_ready["DHAN"] = False
-                    broker_fetch_err["DHAN"] = str(exc)
+                _RUNTIME_STATUS["last_error"] = str(exc)
+                _persist_runtime()
+                logger.error("Aborting auto-sell execution: DHAN live /orders read failed (%s)", exc)
+                return {
+                    "status": "aborted",
+                    "reason": "live_order_read_failed",
+                    "error": str(exc),
+                    "run_id": run_id,
+                    "trade_date": today_str,
+                    "dry_run": is_dry,
+                    "trigger": trigger,
+                    "counts": {"total": len(rules), "placed": 0, "dry_run": 0, "skipped": 0, "errors": 0, "needs_edis": 0},
+                    "results": [],
+                }
 
         if has_kite:
             try:
                 kite_client = get_kite_client()
                 for sym, row in _normalize_kite_holdings(run_sync(kite_client.get_holdings())).items():
                     holdings_by_key[("KITE", sym)] = row
-                k_gtts = []
-                try:
-                    k_gtts = run_sync(kite_client.get_gtt_triggers())
-                except Exception:
-                    k_gtts = []
-                sell_orders.extend(_normalize_kite_sell_orders(run_sync(kite_client.get_orders()), k_gtts))
             except Exception as exc:
-                if is_dry:
-                    cached_k = _cached_holdings_fallback("KITE")
-                    if cached_k:
-                        for sym, row in cached_k.items():
-                            holdings_by_key[("KITE", sym)] = row
-                    else:
-                        if not has_dhan:
-                            raise
-                        broker_ready["KITE"] = False
-                        broker_fetch_err["KITE"] = str(exc)
-                else:
+                if isinstance(exc, KiteAuthError):
                     broker_ready["KITE"] = False
                     broker_fetch_err["KITE"] = str(exc)
-                    if isinstance(exc, KiteAuthError) and not has_dhan:
-                        pass  # Log cleanly as SKIPPED_KITE_LOGIN_NEEDED per rule instead of 500
-                    elif not has_dhan and trigger == "manual" and not isinstance(exc, KiteAuthError):
-                        _RUNTIME_STATUS["last_error"] = str(exc)
-                        _persist_runtime()
-                        raise
+                else:
+                    _RUNTIME_STATUS["last_error"] = str(exc)
+                    _persist_runtime()
+                    logger.error("Aborting auto-sell execution: KITE live holdings read failed (%s)", exc)
+                    return {
+                        "status": "aborted",
+                        "reason": "live_order_read_failed",
+                        "error": str(exc),
+                        "run_id": run_id,
+                        "trade_date": today_str,
+                        "dry_run": is_dry,
+                        "trigger": trigger,
+                        "counts": {"total": len(rules), "placed": 0, "dry_run": 0, "skipped": 0, "errors": 0, "needs_edis": 0},
+                        "results": [],
+                    }
+            if broker_ready.get("KITE", True):
+                try:
+                    k_orders = run_sync(kite_client.get_orders())
+                    k_gtts = run_sync(kite_client.get_gtt_triggers())
+                    sell_orders.extend(_normalize_kite_sell_orders(k_orders, k_gtts))
+                except Exception as exc:
+                    _RUNTIME_STATUS["last_error"] = str(exc)
+                    _persist_runtime()
+                    logger.error("Aborting auto-sell execution: KITE live /orders read failed (%s)", exc)
+                    return {
+                        "status": "aborted",
+                        "reason": "live_order_read_failed",
+                        "error": str(exc),
+                        "run_id": run_id,
+                        "trade_date": today_str,
+                        "dry_run": is_dry,
+                        "trigger": trigger,
+                        "counts": {"total": len(rules), "placed": 0, "dry_run": 0, "skipped": 0, "errors": 0, "needs_edis": 0},
+                        "results": [],
+                    }
 
         plan = _compute_plan(
             rules=rules,

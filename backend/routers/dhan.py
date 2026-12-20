@@ -100,8 +100,8 @@ class AutoSellRuleCreateRequest(BaseModel):
     broker: str = "DHAN"
     symbol: str
     exchange_segment: Optional[str] = "NSE_EQ"
-    qty_mode: str = "PERCENT"
-    qty_value: float = 100.0
+    qty_mode: str
+    qty_value: float
     limit_price: float
     order_timing: str = "MARKET_OPEN_DAY"
     priority: int = 100
@@ -123,7 +123,7 @@ class AutoSellRuleUpdateRequest(BaseModel):
 
 
 class AutoSellExecuteRequest(BaseModel):
-    dry_run: Optional[bool] = None
+    dry_run: bool
     timing_filter: Optional[str] = None
     broker_filter: Optional[str] = None
     rule_ids: Optional[list[int]] = None

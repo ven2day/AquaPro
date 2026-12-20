@@ -45,8 +45,9 @@ def test_default_off_blocks_kite_place_order_and_gtt(isolated_kill_env):
 
 
 def test_default_off_blocks_auto_sell_execute_live(isolated_kill_env):
-    from backend.auto_sell import create_auto_sell_rule, execute_auto_sell
+    from backend.auto_sell import create_auto_sell_rule, execute_auto_sell, save_auto_sell_config
 
+    save_auto_sell_config({"dry_run": False})
     create_auto_sell_rule(
         {"broker": "DHAN", "symbol": "RELIANCE", "qty_mode": "ALL", "qty_value": 100, "limit_price": 1500.0}
     )
