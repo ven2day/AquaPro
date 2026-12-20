@@ -31,6 +31,8 @@ def test_task4_batch_100_symbols_single_sqlite_tx_and_redis_pipeline(tmp_path, m
     monkeypatch.setenv("TRADINGAGENTS_HOME", str(tmp_path))
     mc.clear_cache()
     db_mod.ensure_db()
+    mc._ensure_hydrated()
+    db_mod.ensure_db()
 
     symbols = [f"SYM{i:03d}" for i in range(100)]
     sample_df = _make_ohlcv(120)
@@ -117,6 +119,8 @@ def test_task5_concurrent_store_cached_and_key_locks_no_deadlock(tmp_path, monke
     monkeypatch.setenv("AQUAPRO_HOME", str(tmp_path))
     monkeypatch.setenv("TRADINGAGENTS_HOME", str(tmp_path))
     mc.clear_cache()
+    db_mod.ensure_db()
+    mc._ensure_hydrated()
 
     df = _make_ohlcv(250)
     pending: list = []
@@ -193,3 +197,99 @@ def test_task6_vectorized_merge_byte_for_byte_parity():
     split_h = tail_h.copy()
     split_h.iloc[0, split_h.columns.get_loc("Close")] *= 0.5
     assert mc._merge_intraday_incremental_tail(base_h, split_h) is None
+
+
+def test_task13_hoist_calendar_dedupe_sanitize_and_consolidate_overlays(tmp_path, monkeypatch):
+    from datetime import date, datetime, timedelta, timezone
+    from unittest.mock import MagicMock, patch
+
+    monkeypatch.setenv("AQUAPRO_HOME", str(tmp_path))
+    monkeypatch.setenv("TRADINGAGENTS_HOME", str(tmp_path))
+    mc.clear_cache()
+    db_mod.ensure_db()
+    mc._ensure_hydrated()
+
+    # 1. Second _sanitize_ohlcv_df pass skips re-work via aquapro_sanitized attr
+    raw_df = _make_ohlcv(25)
+    s1 = mc._sanitize_ohlcv_df(raw_df)
+    assert s1.attrs.get("aquapro_sanitized") is True
+    s2 = mc._sanitize_ohlcv_df(s1)
+    assert s2 is s1
+
+    # 2. _parse_dhan_quote_date dispatches to _parse_dhan_quote_datetime_ist
+    dt_ist = mc._parse_dhan_quote_datetime_ist("07/12/2026 15:45:12")
+    assert dt_ist.year == 2026 and dt_ist.month == 12 and dt_ist.day == 7 and dt_ist.hour == 15
+    assert mc._parse_dhan_quote_date("07/12/2026 15:45:12") == pd.Timestamp("2026-12-07")
+
+    # 3. Calendar calls hoisted to 1 per batch across 40 symbols in _prefetch_histories_impl & get_data_freshness_report
+    syms = [f"H{i:02d}" for i in range(40)]
+    old_ts = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+    for sym in syms:
+        k = (f"{sym}.NS", "1y", "1d")
+        mc._HISTORY_META[k] = {
+            "source": "test",
+            "fetched_at": old_ts,
+            "fetched_at_ist": "2026-12-19 16:00:00 IST",
+            "latest_bar": "2026-12-18",
+            "bars": 200,
+            "mono_ts": 0.0,  # forces post-close TTL branch which checks is_nse_open/expected_latest_trading_day
+            "is_stale_bar": False,
+        }
+        mc._HISTORY_CACHE[k] = (0.0, s1.copy())
+
+    cal_counts = {"open": 0, "exp": 0}
+
+    def counted_open():
+        cal_counts["open"] += 1
+        return False
+
+    def counted_exp():
+        cal_counts["exp"] += 1
+        return date(2026, 12, 18)
+
+    with (
+        patch("backend.market_cache.is_nse_open", side_effect=counted_open),
+        patch("backend.market_cache.expected_latest_trading_day", side_effect=counted_exp),
+        patch("backend.universe_store.resolve_universe_tickers", return_value=syms),
+    ):
+        report = mc.get_data_freshness_report(universe="mini", period="1y", interval="1d")
+        assert report["universe_coverage"]["total_symbols"] == 40
+        assert cal_counts["open"] <= 4  # O(1), not O(N=40)
+        assert cal_counts["exp"] <= 4
+
+        cal_counts["open"] = 0
+        cal_counts["exp"] = 0
+        prefetched = mc.prefetch_histories(syms, period="1y", interval="1d", max_workers=2)
+        assert len(prefetched) == 40
+        assert cal_counts["open"] <= 2
+        assert cal_counts["exp"] == 1
+
+    # 4. Shared _overlay_dhan_live_quotes_common powers both daily & intraday overlays
+    from backend.brokers.dhan_instruments import DhanInstrument, register_instruments
+
+    register_instruments([DhanInstrument("RELIANCE", "2885", "NSE_EQ", "EQUITY", "Reliance")])
+    mock_client = MagicMock()
+    mock_client._resolve.return_value = DhanInstrument("RELIANCE", "2885", "NSE_EQ", "EQUITY", "Reliance")
+    mock_client.get_quote.return_value = {
+        "data": {
+            "NSE_EQ": {
+                "2885": {
+                    "last_price": 146.0,
+                    "volume": 500000,
+                    "last_trade_time": "20/02/2026 14:20:00",
+                    "ohlc": {"open": 125.0, "high": 147.0, "low": 124.0, "close": 145.0},
+                }
+            }
+        }
+    }
+    daily_base = _make_ohlcv(10, start="2026-02-05", freq="B", base=100.0)
+    with (
+        patch("backend.brokers.dhan.dhan_ready", return_value=True),
+        patch("backend.brokers.dhan.get_dhan_client", return_value=mock_client),
+    ):
+        patched_d = mc.overlay_dhan_live_quotes({"RELIANCE.NS": daily_base})
+        assert "RELIANCE.NS" in patched_d and float(patched_d["RELIANCE.NS"]["Close"].iloc[-1]) == 146.0
+
+        h1 = _make_ohlcv(5, start="2026-02-20 09:15", freq="1h", base=120.0)
+        patched_h = mc.overlay_dhan_live_quotes_intraday({"RELIANCE.NS": h1})
+        assert "RELIANCE.NS" in patched_h and float(patched_h["RELIANCE.NS"]["Close"].iloc[-1]) == 146.0

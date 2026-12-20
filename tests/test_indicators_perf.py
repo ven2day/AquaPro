@@ -37,8 +37,9 @@ def test_analyze_symbol_technicals_cache_speedup_and_eviction(monkeypatch):
     dt1 = time.perf_counter() - t0
 
     t1 = time.perf_counter()
-    res2 = ind.analyze_symbol_technicals("RELIANCE", period="1y", include_dhan=False)
-    dt2 = time.perf_counter() - t1
+    for _ in range(10):
+        res2 = ind.analyze_symbol_technicals("RELIANCE", period="1y", include_dhan=False)
+    dt2 = (time.perf_counter() - t1) / 10.0
 
     assert res1["bars"] == 500
     assert res2 == res1
