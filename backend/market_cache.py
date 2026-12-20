@@ -564,7 +564,11 @@ def _patch_daily_quote(
     open_p = float(ohlc.get("open") or ltp)
     high_p = max(float(ohlc.get("high") or ltp), ltp)
     low_p = min(float(ohlc.get("low") or ltp), ltp)
-    quote_ts = _parse_dhan_quote_date(q.get("last_trade_time"))
+    try:
+        quote_ts = _parse_dhan_quote_date(q.get("last_trade_time"))
+    except ValueError as exc:
+        _logger.warning("Skipping daily quote overlay due to unparseable timestamp %r: %s", q.get("last_trade_time"), exc)
+        return None
     if base_df is not None and not base_df.empty:
         base_last = pd.Timestamp(base_df.index[-1]).date()
         q_day = quote_ts.date()
@@ -648,7 +652,7 @@ def _localize_ist(naive: datetime) -> datetime:
 
 
 def _parse_dhan_quote_datetime_ist(raw_time: Any) -> datetime:
-    """Parse Dhan last_trade_time into an IST datetime."""
+    """Parse Dhan last_trade_time into an IST datetime; raise ValueError if unparseable."""
     if raw_time:
         text = str(raw_time).strip()
         for fmt in ("%d/%m/%Y %H:%M:%S", "%Y-%m-%d %H:%M:%S", "%d/%m/%Y", "%Y-%m-%d"):
@@ -657,7 +661,7 @@ def _parse_dhan_quote_datetime_ist(raw_time: Any) -> datetime:
                 return _localize_ist(naive)
             except Exception:
                 continue
-    return datetime.now(IST)
+    raise ValueError(f"unparseable Dhan quote timestamp: {raw_time!r}")
 
 
 def _nse_1h_bucket_ts(dt_ist: datetime) -> pd.Timestamp:
@@ -683,7 +687,11 @@ def _patch_intraday_quote(
     ltp: float,
 ) -> Optional[pd.DataFrame]:
     last_idx = base_df.index[-1]
-    q_dt = _parse_dhan_quote_datetime_ist(q.get("last_trade_time"))
+    try:
+        q_dt = _parse_dhan_quote_datetime_ist(q.get("last_trade_time"))
+    except ValueError as exc:
+        _logger.warning("Skipping intraday quote overlay due to unparseable timestamp %r: %s", q.get("last_trade_time"), exc)
+        return None
     bucket_ts = _nse_1h_bucket_ts(q_dt)
     if bucket_ts < last_idx:
         # Quote is from an older session than cached bars
