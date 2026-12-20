@@ -108,3 +108,34 @@ def test_task4_batch_100_symbols_single_sqlite_tx_and_redis_pipeline(tmp_path, m
     loaded = mc._load_df_from_db(("SYM000.NS", "1y", "1d"))
     assert loaded is not None and len(loaded) == 120
     assert seen_batch == [[("SYM000.NS", "1y", "1d")]]
+
+
+def test_task5_concurrent_store_cached_and_key_locks_no_deadlock(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import time
+
+    monkeypatch.setenv("AQUAPRO_HOME", str(tmp_path))
+    monkeypatch.setenv("TRADINGAGENTS_HOME", str(tmp_path))
+    mc.clear_cache()
+
+    df = _make_ohlcv(250)
+    pending: list = []
+
+    def worker(i: int):
+        lk = mc._get_key_lock((f"C{i}.NS", "1y", "1d"))
+        with lk:
+            return mc._store_cached((f"C{i}.NS", "1y", "1d"), time.monotonic(), df, persist=False, batch=pending)
+
+    # _get_key_lock must not acquire _CACHE_LOCK (no deadlock if _CACHE_LOCK is held)
+    with mc._CACHE_LOCK:
+        lk_test = mc._get_key_lock(("OUTSIDE.NS", "1y", "1d"))
+        assert lk_test is not None
+
+    t0 = time.perf_counter()
+    with ThreadPoolExecutor(max_workers=16) as ex:
+        metas = list(ex.map(worker, range(50)))
+    elapsed = time.perf_counter() - t0
+    assert len(metas) == 50
+    assert elapsed < 2.0
+    for i in range(50):
+        assert (f"C{i}.NS", "1y", "1d") in mc._HISTORY_CACHE

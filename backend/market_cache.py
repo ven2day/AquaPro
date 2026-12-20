@@ -53,6 +53,7 @@ except Exception:
 MAX_CACHE_ENTRIES = 3072
 _CACHE_LOCK = threading.Lock()
 _HYDRATE_LOCK = threading.Lock()
+_KEY_LOCKS_LOCK = threading.Lock()
 _KEY_LOCKS: Dict[tuple, threading.Lock] = {}
 _HISTORY_CACHE: OrderedDict[tuple, tuple[float, pd.DataFrame]] = OrderedDict()
 _HISTORY_META: Dict[tuple, Dict[str, Any]] = {}
@@ -860,19 +861,20 @@ def _store_cached(
     now_utc = datetime.now(timezone.utc)
     now_ist = now_utc.astimezone(IST)
     latest_bar = _extract_latest_bar(df)
+    df_copy = df.copy()
     meta = {
         "source": source,
         "fetched_at": now_utc.isoformat(),
         "fetched_at_ist": now_ist.strftime("%Y-%m-%d %H:%M:%S IST"),
         "latest_bar": latest_bar,
-        "bars": int(len(df)),
+        "bars": int(len(df_copy)),
         "mono_ts": ts,
         "is_stale_bar": is_bar_date_stale(latest_bar),
     }
     with _CACHE_LOCK:
         if key in _HISTORY_CACHE:
             _HISTORY_CACHE.move_to_end(key)
-        _HISTORY_CACHE[key] = (ts, df.copy())
+        _HISTORY_CACHE[key] = (ts, df_copy)
         _HISTORY_META[key] = meta
         while len(_HISTORY_CACHE) > MAX_CACHE_ENTRIES:
             evicted_key, _ = _HISTORY_CACHE.popitem(last=False)
@@ -881,11 +883,11 @@ def _store_cached(
     if batch is not None:
         if batch_lock is not None:
             with batch_lock:
-                batch.append((key, df, meta))
+                batch.append((key, df_copy, meta))
         else:
-            batch.append((key, df, meta))
+            batch.append((key, df_copy, meta))
     elif persist:
-        _persist_batch_to_db([(key, df, meta)])
+        _persist_batch_to_db([(key, df_copy, meta)])
     return dict(meta)
 
 
@@ -931,7 +933,7 @@ def _is_meta_within_ttl(
 
 
 def _get_key_lock(key: tuple) -> threading.Lock:
-    with _CACHE_LOCK:
+    with _KEY_LOCKS_LOCK:
         if len(_KEY_LOCKS) > MAX_CACHE_ENTRIES * 2:
             # Prune unheld locks to bound auxiliary lock table size
             stale = [k for k, lk in _KEY_LOCKS.items() if k != key and not lk.locked()]
