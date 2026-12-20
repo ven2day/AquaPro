@@ -13,7 +13,9 @@ from fastapi.testclient import TestClient
 
 
 def _sample_ohlcv(n: int = 80, trend: str = "up") -> pd.DataFrame:
-    dates = pd.date_range("2026-01-01", periods=n, freq="B")
+    from backend.market_cache import expected_latest_trading_day
+
+    dates = pd.bdate_range(end=expected_latest_trading_day(), periods=n)
     base = 100.0
     closes = []
     for i in range(n):

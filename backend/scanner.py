@@ -9,7 +9,7 @@ from tradingagents.utils.ticker import normalize_ticker
 from backend.market_cache import (
     expected_latest_trading_day,
     get_history,
-    is_bar_date_stale,
+    is_bar_stale,
     peek_history_meta,
     prefetch_histories,
 )
@@ -111,7 +111,7 @@ def _fetch_stock_data(ticker: str, period: str = "1y", force_refresh: bool = Fal
             "latest_bar_date": latest_bar_date,
             "data_fetched_at": (meta or {}).get("fetched_at"),
             "data_source": (meta or {}).get("source") or "direct",
-            "is_stale_bar": is_bar_date_stale(latest_bar_date),
+            "is_stale_bar": is_bar_stale(latest_bar_date, interval="1d"),
         }
     except Exception:
         return None

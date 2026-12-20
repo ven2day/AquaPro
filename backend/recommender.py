@@ -20,7 +20,7 @@ from backend.market_cache import (
     _ttl_seconds,
     get_cached_history_only,
     get_history,
-    is_bar_date_stale,
+    is_bar_stale,
     normalize_yf_symbol,
     peek_history_meta,
     prefetch_histories,
@@ -293,7 +293,7 @@ def _analyze_stock(
         data_fetched_at_ist = (meta or {}).get("fetched_at_ist") or now_utc.astimezone(IST).strftime("%Y-%m-%d %H:%M:%S IST")
         data_source = (meta or {}).get("source") or ("dhan_or_cache" if real_mc else "direct")
         cache_hit = False if force_refresh else bool((meta or {}).get("age_seconds", 0) > 1.0)
-        stale_bar = is_bar_date_stale(latest_bar_date)
+        stale_bar = is_bar_stale(latest_bar_date, interval=iv)
 
         opens = hist["Open"].values
         closes = hist["Close"].values

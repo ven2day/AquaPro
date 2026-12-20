@@ -725,7 +725,8 @@ def _ensure_hydrated() -> None:
                     "latest_bar": latest_bar,
                     "bars": int(r["bars"] or 0),
                     "mono_ts": mono_ts,
-                    "is_stale_bar": is_bar_date_stale(latest_bar),
+                    "is_stale_bar": is_bar_stale(latest_bar, interval=str(r["interval"] or "1d")),
+                    "interval": str(r["interval"] or "1d"),
                 }
 
         _HYDRATED_DB_PATH = cur_path
@@ -804,12 +805,30 @@ def _extract_latest_bar(df: pd.DataFrame) -> Optional[str]:
         return None
 
 
-def expected_latest_trading_day() -> date:
+_INTERVAL_SECONDS: Dict[str, int] = {
+    "1m": 60,
+    "3m": 180,
+    "5m": 300,
+    "15m": 900,
+    "30m": 1800,
+    "1h": 3600,
+    "2h": 7200,
+    "4h": 14400,
+}
+
+
+def expected_latest_trading_day(now_ist: Optional[Any] = None) -> date:
     """Most recent trading day expected to have completed or active candle data."""
-    now_ist = datetime.now(IST)
-    today_d = now_ist.date()
+    if now_ist is None:
+        cur_ist = datetime.now(IST)
+    elif isinstance(now_ist, datetime):
+        cur_ist = IST.localize(now_ist) if now_ist.tzinfo is None else now_ist.astimezone(IST)
+    else:
+        ts = pd.Timestamp(now_ist)
+        cur_ist = (ts.tz_localize(IST) if ts.tzinfo is None else ts.tz_convert(IST)).to_pydatetime()
+    today_d = cur_ist.date()
     if is_trading_day(today_d):
-        if now_ist.time() >= dtime(15, 35):
+        if cur_ist.time() >= dtime(15, 35):
             return today_d
         return previous_trading_day(today_d)
     return previous_trading_day(today_d)
@@ -825,8 +844,68 @@ def expected_previous_trading_day(now_ist: Optional[datetime] = None) -> date:
     return previous_trading_day(latest_d)
 
 
+def _coerce_ist_ts(val: Any) -> Optional[pd.Timestamp]:
+    if val is None:
+        return None
+    if isinstance(val, str) and not val.strip():
+        return None
+    try:
+        if isinstance(val, date) and not isinstance(val, datetime):
+            ts = pd.Timestamp(datetime.combine(val, dtime(0, 0)))
+        else:
+            ts = pd.Timestamp(val)
+        if pd.isna(ts):
+            return None
+        if ts.tzinfo is None:
+            return ts.tz_localize(IST)
+        return ts.tz_convert(IST)
+    except Exception:
+        return None
+
+
+def is_bar_stale(
+    latest_bar_ts: Any,
+    interval: str = "1d",
+    now_ist: Optional[Any] = None,
+    *,
+    nse_open: Optional[bool] = None,
+    exp_day: Optional[date] = None,
+) -> bool:
+    """Measure bar staleness by bar age (intraday during session) or latest closed bar / session."""
+    bar_ts = _coerce_ist_ts(latest_bar_ts)
+    if bar_ts is None:
+        return True
+
+    if now_ist is None:
+        now_ts = pd.Timestamp(datetime.now(IST))
+        market_open = is_nse_open() if nse_open is None else bool(nse_open)
+        target_day = exp_day if exp_day is not None else expected_latest_trading_day()
+    else:
+        now_ts = _coerce_ist_ts(now_ist)
+        if now_ts is None:
+            now_ts = pd.Timestamp(datetime.now(IST))
+        market_open = is_nse_open(now_ts.to_pydatetime()) if nse_open is None else bool(nse_open)
+        target_day = exp_day if exp_day is not None else expected_latest_trading_day(now_ts.to_pydatetime())
+
+    eff_interval = str(interval or "1d").strip().lower()
+    interval_sec = _INTERVAL_SECONDS.get(eff_interval)
+
+    if interval_sec is not None:
+        if market_open:
+            return (now_ts - bar_ts).total_seconds() > 2 * interval_sec
+        if bar_ts.date() < target_day:
+            return True
+        session_day = bar_ts.date()
+        session_close = pd.Timestamp(_localize_ist(datetime.combine(session_day, dtime(15, 30))))
+        if session_close > now_ts:
+            return True
+        return (session_close - bar_ts).total_seconds() > 2 * interval_sec
+
+    return bar_ts.date() < target_day
+
+
 def is_bar_date_stale(latest_bar: Optional[str], *, exp_day: Optional[date] = None) -> bool:
-    """Return True if latest_bar is missing or older than the expected trading day."""
+    """Deprecated alias for daily bar staleness; prefer is_bar_stale()."""
     if not latest_bar:
         return True
     try:
@@ -855,12 +934,13 @@ def _store_cached(
     df_copy = df.copy()
     meta = {
         "source": source,
+        "interval": str(key[2] or "1d"),
         "fetched_at": now_utc.isoformat(),
         "fetched_at_ist": now_ist.strftime("%Y-%m-%d %H:%M:%S IST"),
         "latest_bar": latest_bar,
         "bars": int(len(df_copy)),
         "mono_ts": ts,
-        "is_stale_bar": is_bar_date_stale(latest_bar, exp_day=exp_day),
+        "is_stale_bar": is_bar_stale(latest_bar, interval=str(key[2] or "1d"), exp_day=exp_day),
     }
     with _CACHE_LOCK:
         if key in _HISTORY_CACHE:
@@ -897,9 +977,20 @@ def _is_meta_within_ttl(
     *,
     nse_open: Optional[bool] = None,
     exp_day: Optional[date] = None,
+    interval: Optional[str] = None,
+    now_ist: Optional[Any] = None,
 ) -> bool:
-    """Return True if cached entry is within active TTL or already settled post-close for expected trading day."""
+    """Return True if cached bar is not stale AND entry is within TTL or post-close settled."""
     if not meta:
+        return False
+    eff_interval = str(interval or meta.get("interval") or "1d").strip().lower()
+    if is_bar_stale(
+        meta.get("latest_bar"),
+        interval=eff_interval,
+        now_ist=now_ist,
+        nse_open=nse_open,
+        exp_day=exp_day,
+    ):
         return False
     mono_ts = float(meta.get("mono_ts") or 0.0)
     age = max(0.0, now_mono - mono_ts)
@@ -912,8 +1003,6 @@ def _is_meta_within_ttl(
         if market_open:
             return False
         resolved_exp_day = expected_latest_trading_day() if exp_day is None else exp_day
-        if is_bar_date_stale(meta.get("latest_bar"), exp_day=resolved_exp_day):
-            return False
         fetched_raw = str(meta.get("fetched_at") or "").strip()
         if not fetched_raw:
             return False
@@ -1134,10 +1223,10 @@ def get_history_meta(
                 m1y_check = dict(m1y or {})
                 if c1y and "mono_ts" not in m1y_check:
                     m1y_check["mono_ts"] = c1y[0]
-                if c1y and _is_meta_within_ttl(m1y_check, ttl, now, respect_explicit_ttl=explicit_ttl):
+                if c1y and _is_meta_within_ttl(m1y_check, ttl, now, respect_explicit_ttl=explicit_ttl, interval="1d"):
                     bar_1y = str((m1y or {}).get("latest_bar") or "")
                     bar_cur = str((mcur or {}).get("latest_bar") or "")
-                    if not mcur or not _is_meta_within_ttl(mcur, ttl, now, respect_explicit_ttl=explicit_ttl) or bar_1y > bar_cur:
+                    if not mcur or not _is_meta_within_ttl(mcur, ttl, now, respect_explicit_ttl=explicit_ttl, interval=interval) or bar_1y > bar_cur:
                         df_1y = c1y[1].copy()
                         meta_1y = dict(m1y or {})
             if df_1y is not None and not df_1y.empty:
@@ -1162,7 +1251,7 @@ def get_history_meta(
             if cached:
                 m_check = dict(meta_row or {})
                 m_check["mono_ts"] = cached[0]
-                if _is_meta_within_ttl(m_check, ttl, now, respect_explicit_ttl=explicit_ttl):
+                if _is_meta_within_ttl(m_check, ttl, now, respect_explicit_ttl=explicit_ttl, interval=interval):
                     _HISTORY_CACHE.move_to_end(key)
                     _STATS["hits"] += 1
                     meta = dict(meta_row or {})
@@ -1171,7 +1260,7 @@ def get_history_meta(
                     meta["age_seconds"] = round(now - cached[0], 1)
                     return cached[1].copy(), meta
 
-            if meta_row and _is_meta_within_ttl(meta_row, ttl, now, respect_explicit_ttl=explicit_ttl):
+            if meta_row and _is_meta_within_ttl(meta_row, ttl, now, respect_explicit_ttl=explicit_ttl, interval=interval):
                 lazy_df = _load_df_from_db(key)
                 if lazy_df is not None and not lazy_df.empty:
                     _HISTORY_CACHE[key] = (float(meta_row["mono_ts"]), lazy_df)
@@ -1206,7 +1295,7 @@ def get_history_meta(
                 if cached:
                     m_check = dict(meta_row or {})
                     m_check["mono_ts"] = cached[0]
-                    if _is_meta_within_ttl(m_check, ttl, now, respect_explicit_ttl=explicit_ttl):
+                    if _is_meta_within_ttl(m_check, ttl, now, respect_explicit_ttl=explicit_ttl, interval=interval):
                         _HISTORY_CACHE.move_to_end(key)
                         _STATS["hits"] += 1
                         meta = dict(meta_row or {})
@@ -1493,8 +1582,14 @@ def peek_history_meta(
             respect_explicit_ttl=False,
             nse_open=eff_nse_open,
             exp_day=eff_exp_day,
+            interval=interval,
         )
-        out["is_stale_bar"] = is_bar_date_stale(out.get("latest_bar"), exp_day=eff_exp_day)
+        out["is_stale_bar"] = is_bar_stale(
+            out.get("latest_bar"),
+            interval=interval,
+            nse_open=eff_nse_open,
+            exp_day=eff_exp_day,
+        )
         return out
 
 
@@ -1692,6 +1787,7 @@ def _prefetch_histories_impl(
                     respect_explicit_ttl=explicit_ttl,
                     nse_open=batch_nse_open,
                     exp_day=batch_exp_day,
+                    interval=interval,
                 ):
                     _HISTORY_CACHE.move_to_end(key)
                     _STATS["hits"] += 1
@@ -1704,6 +1800,7 @@ def _prefetch_histories_impl(
                 respect_explicit_ttl=explicit_ttl,
                 nse_open=batch_nse_open,
                 exp_day=batch_exp_day,
+                interval=interval,
             ):
                 need_db_keys.append(key)
             elif not force_refresh and _is_unavailable_cooled(sym, now):
