@@ -15,7 +15,8 @@ load_dotenv(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file_
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import JSONResponse, ORJSONResponse
 from contextlib import asynccontextmanager
 from backend.db import ensure_db, get_db
 from backend.auth import AuthMiddleware, allowed_origins
@@ -107,6 +108,7 @@ app = FastAPI(
     title="AquaPro Trading Suite",
     description="Unified Multi-Agent AI Trading, 20+ Technicals, 8-Layer Protection & Trading Floor for NSE/BSE",
     version="1.0.0",
+    default_response_class=ORJSONResponse,
     lifespan=lifespan,
 )
 
@@ -122,6 +124,7 @@ app.add_middleware(
 # WebSocket failures are sent as a close frame before endpoint code can accept
 # the connection, so analysis/backtest/scanner streams cannot bypass auth.
 app.add_middleware(AuthMiddleware)
+app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 _logger = logging.getLogger("aquapro.api")
 _SAFE_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
