@@ -96,8 +96,34 @@ async def _run_staggered_warmup(spacing_seconds: float = 6.0) -> None:
             pass
 
 
+def check_nse_holiday_calendar(today: object = None) -> None:
+    """Validate NSE_HOLIDAYS coverage at startup: warn <90d, refuse boot <14d."""
+    from datetime import date, datetime
+    from tradingagents.utils.market_calendar import IST, NSE_HOLIDAYS
+
+    ref_day = today if isinstance(today, date) else datetime.now(IST).date()
+    if not NSE_HOLIDAYS:
+        raise RuntimeError("NSE_HOLIDAYS is empty; refusing to start without a market calendar.")
+    max_holiday = max(NSE_HOLIDAYS)
+    days_remaining = (max_holiday - ref_day).days
+    if days_remaining < 14:
+        msg = (
+            f"NSE_HOLIDAYS last date ({max_holiday}) is only {days_remaining}d ahead "
+            "(minimum 14d required). Extend tradingagents/utils/market_calendar.py before booting."
+        )
+        _logger.error(msg)
+        raise RuntimeError(msg)
+    if days_remaining < 90:
+        _logger.warning(
+            "NSE_HOLIDAYS coverage ends on %s (%d days remaining < 90d threshold); update calendar soon.",
+            max_holiday,
+            days_remaining,
+        )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    check_nse_holiday_calendar()
     ensure_db()
     from aquapro.trading_floor import FloorAccount
 

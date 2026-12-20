@@ -21,33 +21,13 @@ import orjson
 import pandas as pd
 import yfinance as yf
 
-try:
-    from tradingagents.utils.market_calendar import (
-        IST,
-        is_market_open as is_nse_open,
-        is_trading_day,
-        previous_trading_day,
-    )
-except Exception:
-    import pytz
-
-    IST = pytz.timezone("Asia/Kolkata")
-
-    def is_nse_open() -> bool:
-        return True
-
-    def is_trading_day(d: Optional[date] = None) -> bool:
-        d = d or datetime.now(IST).date()
-        return d.weekday() < 5
-
-    def previous_trading_day(d: Optional[date] = None) -> date:
-        from datetime import timedelta
-
-        d = d or datetime.now(IST).date()
-        cand = d - timedelta(days=1)
-        while cand.weekday() >= 5:
-            cand -= timedelta(days=1)
-        return cand
+# Fail closed: backend must not run with an always-open calendar fallback.
+from tradingagents.utils.market_calendar import (
+    IST,
+    is_market_open as is_nse_open,
+    is_trading_day,
+    previous_trading_day,
+)
 
 
 MAX_CACHE_ENTRIES = 3072

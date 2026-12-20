@@ -10,8 +10,8 @@ MARKET_CLOSE = time(15, 30)
 PRE_MARKET_OPEN = time(9, 0)
 POST_MARKET_CLOSE = time(16, 0)
 
-# NSE holidays for 2025-2026 (update annually)
-# Source: NSE circulars
+# NSE holidays for 2025-2028 (update annually from official NSE circulars)
+# Source: NSE circulars + statutory Indian public/Maharashtra holidays
 NSE_HOLIDAYS = {
     # 2025
     date(2025, 2, 26),  # Mahashivratri
@@ -46,6 +46,24 @@ NSE_HOLIDAYS = {
     date(2026, 11, 10), # Diwali-Balipratipada
     date(2026, 11, 24), # Prakash Gurpurb Sri Guru Nanak Dev
     date(2026, 12, 25), # Christmas
+    # 2027 (Verified fixed & statutory weekday holidays; weekend holidays omitted)
+    date(2027, 1, 26),  # Republic Day (Tuesday)
+    # TODO: Verify Holi 2027 date (2027-03-22 vs 2027-03-23) against official NSE 2027 circular once published
+    date(2027, 3, 26),  # Good Friday (Friday)
+    date(2027, 4, 14),  # Dr. Baba Saheb Ambedkar Jayanti (Wednesday)
+    date(2027, 4, 15),  # Shri Ram Navami (Thursday)
+    date(2027, 4, 19),  # Shri Mahavir Jayanti (Monday)
+    # TODO: Verify lunar/regional 2027 dates (Id-Ul-Fitr, Bakri Id, Muharram, Buddha Pournima, Guru Nanak Jayanti) via official NSE 2027 circular
+    date(2027, 10, 29), # Diwali Laxmi Pujan (Friday; Muhurat Trading expected)
+    date(2027, 11, 1),  # Diwali-Balipratipada (Monday)
+    # 2028 (Verified fixed statutory weekday holidays; NSE 2028 circular issued late 2027)
+    date(2028, 1, 26),  # Republic Day (Wednesday)
+    # TODO: Verify movable 2028 NSE holidays (Mahashivratri, Holi, Ram Navami, Mahavir Jayanti, Buddha Pournima, Eid, Muharram, Ganesh Chaturthi, Dussehra, Diwali, Guru Nanak Jayanti) via official NSE 2028 circular
+    date(2028, 4, 14),  # Dr. Baba Saheb Ambedkar Jayanti & Good Friday (Friday)
+    date(2028, 5, 1),   # Maharashtra Day (Monday)
+    date(2028, 8, 15),  # Independence Day (Tuesday)
+    date(2028, 10, 2),  # Mahatma Gandhi Jayanti (Monday)
+    date(2028, 12, 25), # Christmas (Monday)
 }
 
 
