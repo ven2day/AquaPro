@@ -30,6 +30,9 @@ from tradingagents.utils.ticker import InvalidTickerError
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     ensure_db()
+    from aquapro.trading_floor import FloorAccount
+
+    FloorAccount.ensure_defaults()
     # Load API keys from DB (UI takes priority over .env)
     load_api_keys_into_env()
     # Apply saved LLM config to DEFAULT_CONFIG

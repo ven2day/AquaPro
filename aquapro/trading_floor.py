@@ -153,7 +153,9 @@ class FloorAccount:
                 ("gemini-3.8-flash",),
             )
             # Remove any historical NaN log entries and sanitize non-finite portfolio series values
-            conn.execute("DELETE FROM aquapro_floor_logs WHERE message LIKE '%₹nan%' OR message LIKE '%nan%' AND log_type = 'snapshot'")
+            conn.execute(
+                "DELETE FROM aquapro_floor_logs WHERE (message LIKE '%₹nan%' OR message LIKE '%nan%') AND log_type = 'snapshot'"
+            )
             acct_rows = conn.execute("SELECT name, portfolio_series_json, initial_balance FROM aquapro_floor_accounts").fetchall()
             for ar in acct_rows:
                 try:
@@ -174,8 +176,21 @@ class FloorAccount:
                     pass
 
     @classmethod
+    def _from_row(cls, row: Any) -> "FloorAccount":
+        return cls(
+            name=row["name"],
+            persona=row["persona"],
+            model_name=row["model_name"],
+            balance=row["balance"],
+            initial_balance=row["initial_balance"],
+            strategy=row["strategy"],
+            holdings=json.loads(row["holdings_json"] or "{}"),
+            transactions=json.loads(row["transactions_json"] or "[]"),
+            portfolio_series=json.loads(row["portfolio_series_json"] or "[]"),
+        )
+
+    @classmethod
     def get(cls, name: str) -> "FloorAccount":
-        cls.ensure_defaults()
         key = name.strip().lower()
         with get_db() as conn:
             row = conn.execute(
@@ -204,24 +219,17 @@ class FloorAccount:
                     (key,),
                 ).fetchone()
 
-        return cls(
-            name=row["name"],
-            persona=row["persona"],
-            model_name=row["model_name"],
-            balance=row["balance"],
-            initial_balance=row["initial_balance"],
-            strategy=row["strategy"],
-            holdings=json.loads(row["holdings_json"] or "{}"),
-            transactions=json.loads(row["transactions_json"] or "[]"),
-            portfolio_series=json.loads(row["portfolio_series_json"] or "[]"),
-        )
+        return cls._from_row(row)
 
     @classmethod
     def list_all(cls) -> list["FloorAccount"]:
-        cls.ensure_defaults()
         with get_db() as conn:
-            rows = conn.execute("SELECT name FROM aquapro_floor_accounts ORDER BY name").fetchall()
-        return [cls.get(r["name"]) for r in rows]
+            rows = conn.execute("SELECT * FROM aquapro_floor_accounts ORDER BY name").fetchall()
+        if not rows or any(not str(r["model_name"] or "").startswith("gemini-") for r in rows):
+            cls.ensure_defaults()
+            with get_db() as conn:
+                rows = conn.execute("SELECT * FROM aquapro_floor_accounts ORDER BY name").fetchall()
+        return [cls._from_row(r) for r in rows]
 
     def save(self) -> None:
         with get_db() as conn:
@@ -553,5 +561,5 @@ def run_floor_tick(
         "market_open": is_open,
         "regime": regime_info.get("regime", "UNKNOWN"),
         "actions": actions,
-        "accounts": [a.summary() for a in FloorAccount.list_all()],
+        "accounts": [a.summary() for a in accounts],
     }
