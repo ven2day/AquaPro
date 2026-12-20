@@ -52,7 +52,7 @@ def test_round_to_tick_and_place_order_no_retry(auto_sell_env, monkeypatch):
     mock_http.request = AsyncMock(side_effect=TimeoutError("read timed out"))
     with patch("backend.brokers.dhan.get_dhan_http_client", return_value=mock_http):
         with pytest.raises(DhanApiError):
-            asyncio.run(client.place_order(symbol="AVANTIFEED", quantity=10, price=865.03))
+            asyncio.run(client.place_order(symbol="AVANTIFEED", transaction_type="SELL", quantity=10, price=865.03))
         assert mock_http.request.call_count == 1
 
         # Normal success payload formatting
@@ -60,7 +60,15 @@ def test_round_to_tick_and_place_order_no_retry(auto_sell_env, monkeypatch):
         ok_resp.status_code = 200
         ok_resp.json.return_value = {"orderId": "ORD-123", "orderStatus": "TRANSIT"}
         mock_http.request = AsyncMock(return_value=ok_resp)
-        res = asyncio.run(client.place_order(symbol="AVANTIFEED", quantity=25, price=865.03, correlation_id="ap_as_1_20261217"))
+        res = asyncio.run(
+            client.place_order(
+                symbol="AVANTIFEED",
+                transaction_type="SELL",
+                quantity=25,
+                price=865.03,
+                correlation_id="ap_as_1_20261217",
+            )
+        )
         assert res["orderId"] == "ORD-123"
         sent_json = mock_http.request.call_args.kwargs["json"]
         assert sent_json["transactionType"] == "SELL"

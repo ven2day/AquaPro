@@ -29,7 +29,7 @@ def test_default_off_blocks_dhan_place_order(isolated_kill_env):
 
     client = DhanClient()
     with pytest.raises(RuntimeError, match="AQUAPRO_LIVE_ENABLED is false"):
-        asyncio.run(client.place_order(symbol="RELIANCE", security_id="2885", quantity=1, price=1500.0))
+        asyncio.run(client.place_order(symbol="RELIANCE", security_id="2885", transaction_type="SELL", quantity=1, price=1500.0))
 
 
 def test_default_off_blocks_kite_place_order_and_gtt(isolated_kill_env):
@@ -37,7 +37,7 @@ def test_default_off_blocks_kite_place_order_and_gtt(isolated_kill_env):
 
     client = KiteClient()
     with pytest.raises(RuntimeError, match="AQUAPRO_LIVE_ENABLED is false"):
-        asyncio.run(client.place_order(tradingsymbol="RELIANCE", quantity=1, price=1500.0))
+        asyncio.run(client.place_order(tradingsymbol="RELIANCE", transaction_type="SELL", quantity=1, price=1500.0))
     with pytest.raises(RuntimeError, match="AQUAPRO_LIVE_ENABLED is false"):
         asyncio.run(
             client.place_gtt_single_sell(tradingsymbol="RELIANCE", quantity=1, limit_price=1500.0, last_price=1450.0)
@@ -76,7 +76,7 @@ def test_flipping_env_to_true_unblocks_live_orders(isolated_kill_env, monkeypatc
 
     with patch("backend.brokers.dhan.get_dhan_http_client", return_value=d_http):
         res_d = asyncio.run(
-            DhanClient().place_order(symbol="RELIANCE", security_id="2885", quantity=1, price=1500.0)
+            DhanClient().place_order(symbol="RELIANCE", security_id="2885", transaction_type="SELL", quantity=1, price=1500.0)
         )
     assert res_d["orderId"] == "D-OK"
 
@@ -86,5 +86,5 @@ def test_flipping_env_to_true_unblocks_live_orders(isolated_kill_env, monkeypatc
     k_http.post = AsyncMock(return_value=k_resp)
 
     with patch("backend.brokers.kite.get_kite_http_client", return_value=k_http):
-        res_k = asyncio.run(KiteClient().place_order(tradingsymbol="RELIANCE", quantity=1, price=1500.0))
+        res_k = asyncio.run(KiteClient().place_order(tradingsymbol="RELIANCE", transaction_type="SELL", quantity=1, price=1500.0))
     assert res_k["order_id"] == "K-OK"

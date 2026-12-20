@@ -523,7 +523,7 @@ class DhanClient(BaseBroker):
         symbol: Optional[str] = None,
         security_id: Optional[str] = None,
         exchange_segment: Optional[str] = None,
-        transaction_type: str = "SELL",
+        transaction_type: str,
         quantity: int,
         price: float = 0.0,
         order_type: str = "LIMIT",
@@ -536,6 +536,9 @@ class DhanClient(BaseBroker):
         correlation_id: Optional[str] = None,
     ) -> dict[str, Any]:
         assert_live_enabled("DhanClient.place_order")
+        tx = str(transaction_type or "").strip().upper()
+        if tx not in {"BUY", "SELL"}:
+            raise ValueError("transaction_type is required and must be BUY or SELL")
         qty = int(quantity)
         if qty <= 0:
             raise DhanApiError("Order quantity must be greater than zero.")
@@ -550,7 +553,6 @@ class DhanClient(BaseBroker):
             seg = inst.exchange_segment
             tick = inst.tick_size
 
-        tx = transaction_type.strip().upper()
         otype = order_type.strip().upper()
         prod = product_type.strip().upper()
         val = validity.strip().upper()

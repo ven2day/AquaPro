@@ -248,12 +248,19 @@ class KiteClient(BaseBroker):
         data = await maybe_await(self._request_get("/orders"))
         return data if isinstance(data, list) else []
 
+    @staticmethod
+    def _validate_exchange(exchange: Optional[str]) -> str:
+        exch = str(exchange or "").strip().upper()
+        if exch not in {"NSE", "BSE"}:
+            raise ValueError(f"Unsupported exchange: {exchange}")
+        return exch
+
     async def place_order(
         self,
         *,
         tradingsymbol: str,
         exchange: str = "NSE",
-        transaction_type: str = "SELL",
+        transaction_type: str,
         quantity: int,
         price: float = 0.0,
         order_type: str = "LIMIT",
@@ -265,11 +272,14 @@ class KiteClient(BaseBroker):
         tag: Optional[str] = None,
     ) -> dict[str, Any]:
         assert_live_enabled("KiteClient.place_order")
+        tx = str(transaction_type or "").strip().upper()
+        if tx not in {"BUY", "SELL"}:
+            raise ValueError("transaction_type is required and must be BUY or SELL")
         qty = int(quantity)
         if qty <= 0:
             raise KiteApiError("Order quantity must be greater than zero.")
         sym = tradingsymbol.strip().upper()
-        exch = "BSE" if "BSE" in (exchange or "").upper() else "NSE"
+        exch = self._validate_exchange(exchange)
         otype = order_type.strip().upper()
         clean_price = round_to_tick(float(price), 0.05) if otype in {"LIMIT", "SL"} else 0.0
         if otype == "LIMIT" and clean_price <= 0:
@@ -278,7 +288,7 @@ class KiteClient(BaseBroker):
         form: dict[str, Any] = {
             "tradingsymbol": sym,
             "exchange": exch,
-            "transaction_type": transaction_type.strip().upper(),
+            "transaction_type": tx,
             "order_type": otype,
             "quantity": qty,
             "product": product.strip().upper(),
@@ -326,7 +336,7 @@ class KiteClient(BaseBroker):
         if qty <= 0:
             raise KiteApiError("GTT quantity must be greater than zero.")
         sym = tradingsymbol.strip().upper()
-        exch = "BSE" if "BSE" in (exchange or "").upper() else "NSE"
+        exch = self._validate_exchange(exchange)
         clean_limit = round_to_tick(float(limit_price), 0.05)
         clean_trig = round_to_tick(float(trigger_price if trigger_price else limit_price), 0.05)
         ltp = round(float(last_price or clean_limit), 2)
