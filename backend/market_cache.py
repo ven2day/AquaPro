@@ -349,6 +349,42 @@ def _normalize_daily_index(df: pd.DataFrame) -> pd.DataFrame:
     return out[~out.index.duplicated(keep="last")].sort_index()
 
 
+def _merge_ohlcv_tail(
+    base_df: pd.DataFrame,
+    delta_df: pd.DataFrame,
+    normalizer: Any,
+    max_rows: Optional[int],
+) -> Optional[pd.DataFrame]:
+    """Vectorized tail merge with >25% corporate-action divergence detection."""
+    base = normalizer(_sanitize_ohlcv_df(base_df))
+    delta = normalizer(_sanitize_ohlcv_df(delta_df))
+    if base.empty or delta.empty:
+        return base if not base.empty else delta
+
+    cols = ["Open", "High", "Low", "Close", "Volume"]
+    base_sub = base[cols].copy()
+    delta_sub = delta[cols]
+
+    overlap = base_sub.index.intersection(delta_sub.index)
+    if len(overlap) > 0:
+        b_close = base_sub.loc[overlap, "Close"].to_numpy(dtype=float)
+        d_close = delta_sub.loc[overlap, "Close"].to_numpy(dtype=float)
+        valid = b_close > 0
+        if np.any(valid) and bool(np.any(np.abs(d_close[valid] - b_close[valid]) / b_close[valid] > 0.25)):
+            return None
+        base_sub.update(delta_sub)
+
+    extra = delta_sub.loc[~delta_sub.index.isin(base_sub.index)]
+    combined = base_sub if extra.empty else pd.concat([base_sub, extra])
+    if getattr(combined.index, "freq", None) is not None:
+        combined.index.freq = None
+    if not combined.index.is_monotonic_increasing:
+        combined = combined.sort_index()
+    if max_rows is not None and len(combined) > max_rows:
+        combined = combined.iloc[-max_rows:]
+    return _sanitize_ohlcv_df(combined)
+
+
 def _merge_incremental_tail(
     base_df: pd.DataFrame,
     delta_df: pd.DataFrame,
@@ -359,27 +395,7 @@ def _merge_incremental_tail(
     Returns None when overlapping dates diverge by > 25% (corporate split/bonus),
     signaling the caller to perform a full-period re-download.
     """
-    base = _normalize_daily_index(_sanitize_ohlcv_df(base_df))
-    delta = _normalize_daily_index(_sanitize_ohlcv_df(delta_df))
-    if base.empty or delta.empty:
-        return base if not base.empty else delta
-
-    overlap = base.index.intersection(delta.index)
-    for dt in overlap:
-        try:
-            b_close = float(base.loc[dt, "Close"])
-            d_close = float(delta.loc[dt, "Close"])
-            if b_close > 0 and abs(d_close - b_close) / b_close > 0.25:
-                return None
-        except Exception:
-            continue
-
-    cols = ["Open", "High", "Low", "Close", "Volume"]
-    combined = pd.concat([base[cols], delta[cols]])
-    combined = combined[~combined.index.duplicated(keep="last")].sort_index()
-    if max_rows is not None and len(combined) > max_rows:
-        combined = combined.iloc[-max_rows:]
-    return _sanitize_ohlcv_df(combined)
+    return _merge_ohlcv_tail(base_df, delta_df, _normalize_daily_index, max_rows=max_rows)
 
 
 def _parse_dhan_quote_date(raw_time: Any) -> pd.Timestamp:
@@ -514,27 +530,7 @@ def _merge_intraday_incremental_tail(
     max_rows: Optional[int] = 1000,
 ) -> Optional[pd.DataFrame]:
     """Patch recent 1h intraday bars onto an existing base OHLCV frame in IST."""
-    base = _normalize_intraday_index(_sanitize_ohlcv_df(base_df))
-    delta = _normalize_intraday_index(_sanitize_ohlcv_df(delta_df))
-    if base.empty or delta.empty:
-        return base if not base.empty else delta
-
-    overlap = base.index.intersection(delta.index)
-    for dt in overlap:
-        try:
-            b_close = float(base.loc[dt, "Close"])
-            d_close = float(delta.loc[dt, "Close"])
-            if b_close > 0 and abs(d_close - b_close) / b_close > 0.25:
-                return None
-        except Exception:
-            continue
-
-    cols = ["Open", "High", "Low", "Close", "Volume"]
-    combined = pd.concat([base[cols], delta[cols]])
-    combined = combined[~combined.index.duplicated(keep="last")].sort_index()
-    if max_rows is not None and len(combined) > max_rows:
-        combined = combined.iloc[-max_rows:]
-    return _sanitize_ohlcv_df(combined)
+    return _merge_ohlcv_tail(base_df, delta_df, _normalize_intraday_index, max_rows=max_rows)
 
 
 def _localize_ist(naive: datetime) -> datetime:

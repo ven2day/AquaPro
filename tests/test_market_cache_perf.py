@@ -139,3 +139,57 @@ def test_task5_concurrent_store_cached_and_key_locks_no_deadlock(tmp_path, monke
     assert elapsed < 2.0
     for i in range(50):
         assert (f"C{i}.NS", "1y", "1d") in mc._HISTORY_CACHE
+
+
+def _reference_merge(base_df: pd.DataFrame, delta_df: pd.DataFrame, normalizer, max_rows: int) -> pd.DataFrame | None:
+    base = normalizer(mc._sanitize_ohlcv_df(base_df))
+    delta = normalizer(mc._sanitize_ohlcv_df(delta_df))
+    if base.empty or delta.empty:
+        return base if not base.empty else delta
+    overlap = base.index.intersection(delta.index)
+    for dt in overlap:
+        b_close = float(base.loc[dt, "Close"])
+        d_close = float(delta.loc[dt, "Close"])
+        if b_close > 0 and abs(d_close - b_close) / b_close > 0.25:
+            return None
+    cols = ["Open", "High", "Low", "Close", "Volume"]
+    combined = pd.concat([base[cols], delta[cols]])
+    combined = combined[~combined.index.duplicated(keep="last")].sort_index()
+    if max_rows is not None and len(combined) > max_rows:
+        combined = combined.iloc[-max_rows:]
+    return mc._sanitize_ohlcv_df(combined)
+
+
+def test_task6_vectorized_merge_byte_for_byte_parity():
+    # 200-bar daily base + 20-bar tail overlapping on last 5 bars
+    full_daily = _make_ohlcv(215, start="2026-01-01", freq="B")
+    base_d = full_daily.iloc[:200].copy()
+    tail_d = full_daily.iloc[195:].copy()
+    tail_d["Close"] = tail_d["Close"] * 1.01
+    tail_d["Volume"] = tail_d["Volume"] + 1234.0
+
+    got_d = mc._merge_incremental_tail(base_d, tail_d, max_rows=320)
+    ref_d = _reference_merge(base_d, tail_d, mc._normalize_daily_index, max_rows=320)
+    assert got_d is not None and ref_d is not None
+    pd.testing.assert_frame_equal(got_d, ref_d)
+    assert got_d.to_json() == ref_d.to_json()
+
+    # Intraday 200-bar base + 20-bar tail overlapping on last 5 bars
+    full_1h = _make_ohlcv(215, start="2026-01-01 09:15", freq="1h")
+    base_h = full_1h.iloc[:200].copy()
+    tail_h = full_1h.iloc[195:].copy()
+    tail_h["Close"] = tail_h["Close"] * 0.995
+
+    got_h = mc._merge_intraday_incremental_tail(base_h, tail_h, max_rows=205)
+    ref_h = _reference_merge(base_h, tail_h, mc._normalize_intraday_index, max_rows=205)
+    assert got_h is not None and ref_h is not None
+    pd.testing.assert_frame_equal(got_h, ref_h)
+    assert got_h.to_json() == ref_h.to_json()
+
+    # >25% split divergence returns None
+    split_tail = tail_d.copy()
+    split_tail.iloc[0, split_tail.columns.get_loc("Close")] *= 1.5
+    assert mc._merge_incremental_tail(base_d, split_tail) is None
+    split_h = tail_h.copy()
+    split_h.iloc[0, split_h.columns.get_loc("Close")] *= 0.5
+    assert mc._merge_intraday_incremental_tail(base_h, split_h) is None
