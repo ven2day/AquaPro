@@ -1,5 +1,6 @@
 """FastAPI application for the Indian Market Trading Agent."""
 
+import asyncio
 import logging
 import os
 import re
@@ -28,6 +29,73 @@ from backend.settings_manager import load_api_keys_into_env, apply_llm_config_to
 from tradingagents.utils.ticker import InvalidTickerError
 
 
+async def _run_staggered_warmup(spacing_seconds: float = 6.0) -> None:
+    """Staggered, idempotent startup cache warmer spaced off boot & live-refresh ticks."""
+    from backend.cyclical import _OPPORTUNITIES_CACHE, _SECTOR_ROTATION_CACHE, warm_cyclical_caches
+    from backend.fast_store import fast_get
+    from backend import nse_delivery
+    from backend.routers.orderblocks import get_orderblock_terminal
+    from backend.scanner import UNIVERSES
+    from backend.sector_radar import _RADAR_CACHE, warm_sector_radar_cache
+    from backend.symbol_backtest import _UNIVERSE_AUDIT_CACHE, warm_universe_audit_cache
+    from backend.universe_store import canonicalize_universe_slug
+
+    await asyncio.sleep(min(2.0, max(0.0, spacing_seconds)))
+    unified_slug = canonicalize_universe_slug("unified", base_universes=UNIVERSES, default_key="nifty100")
+
+    tasks = [
+        (lambda: bool(_OPPORTUNITIES_CACHE and _SECTOR_ROTATION_CACHE), warm_cyclical_caches),
+        (
+            lambda: nse_delivery._LAST_SYNC_MONO > 0 and (time.monotonic() - nse_delivery._LAST_SYNC_MONO) < 14400.0,
+            lambda: nse_delivery.ensure_delivery_cache_warm(min_dates=10),
+        ),
+        (lambda: bool(_RADAR_CACHE), warm_sector_radar_cache),
+        (lambda: bool(_UNIVERSE_AUDIT_CACHE), warm_universe_audit_cache),
+        (
+            lambda: fast_get(f"ob_terminal_base:{unified_slug}:1d:1") is not None,
+            lambda: get_orderblock_terminal(
+                universe="unified",
+                interval="1d",
+                sort="SETUP_SCORE",
+                side="ALL",
+                sector="ALL",
+                min_agree=0,
+                min_quality=0,
+                top_n=20,
+                force_refresh=False,
+                use_tredye=True,
+            ),
+        ),
+        (
+            lambda: fast_get(f"ob_terminal_base:{unified_slug}:15m:1") is not None,
+            lambda: get_orderblock_terminal(
+                universe="unified",
+                interval="15m",
+                sort="SETUP_SCORE",
+                side="ALL",
+                sector="ALL",
+                min_agree=0,
+                min_quality=0,
+                top_n=20,
+                force_refresh=False,
+                use_tredye=True,
+            ),
+        ),
+    ]
+
+    for idx, (is_warm, fn) in enumerate(tasks):
+        if idx > 0 and spacing_seconds > 0:
+            await asyncio.sleep(spacing_seconds)
+        try:
+            if is_warm():
+                continue
+            await asyncio.to_thread(fn)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     ensure_db()
@@ -40,7 +108,7 @@ async def lifespan(app: FastAPI):
     apply_llm_config_to_default()
     # Auto-authenticate DhanHQ v2 if totp_pin credentials are configured
     from backend.brokers.dhan_auth import ensure_dhan_token_on_startup
-    ensure_dhan_token_on_startup()
+    await asyncio.to_thread(ensure_dhan_token_on_startup)
     from backend.forward_tester import start_forward_tester_loop, stop_forward_tester_loop
     from backend.notifications.telegram_bot import start_telegram_bot_loop, stop_telegram_bot_loop
 
@@ -49,46 +117,18 @@ async def lifespan(app: FastAPI):
     start_auto_sell_loop()
     start_forward_tester_loop()
     start_telegram_bot_loop()
+    warmup_task: asyncio.Task | None = None
     if not os.environ.get("PYTEST_CURRENT_TEST"):
-        import threading
-        from backend.cyclical import warm_cyclical_caches
-        from backend.nse_delivery import ensure_delivery_cache_warm
-        from backend.sector_radar import warm_sector_radar_cache
-
-        def _warm_all():
-            import time as _t
-
-            _t.sleep(2.0)
-            warm_cyclical_caches()
-            ensure_delivery_cache_warm(min_dates=10)
-            warm_sector_radar_cache()
-            try:
-                from backend.symbol_backtest import warm_universe_audit_cache
-                warm_universe_audit_cache()
-            except Exception:
-                pass
-            try:
-                from backend.routers.orderblocks import get_orderblock_terminal
-                for _ob_iv in ("1d", "15m"):
-                    get_orderblock_terminal(
-                        universe="unified",
-                        interval=_ob_iv,
-                        sort="SETUP_SCORE",
-                        side="ALL",
-                        sector="ALL",
-                        min_agree=0,
-                        min_quality=0,
-                        top_n=20,
-                        force_refresh=False,
-                        use_tredye=True,
-                    )
-            except Exception:
-                pass
-
-        threading.Thread(target=_warm_all, name="warm-startup-caches", daemon=True).start()
+        warmup_task = asyncio.create_task(_run_staggered_warmup(spacing_seconds=6.0))
     try:
         yield
     finally:
+        if warmup_task is not None and not warmup_task.done():
+            warmup_task.cancel()
+            try:
+                await warmup_task
+            except asyncio.CancelledError:
+                pass
         stop_telegram_bot_loop()
         stop_forward_tester_loop()
         stop_auto_sell_loop()
