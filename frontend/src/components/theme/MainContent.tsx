@@ -14,7 +14,7 @@ export const MainContent = memo(function MainContent({
       tabIndex={-1}
       className="flex-1 w-full min-w-0 pt-14 min-h-screen bg-background focus:outline-none"
     >
-      <div className="max-w-[1440px] mx-auto w-full">{children}</div>
+      <div className="max-w-[1720px] mx-auto w-full">{children}</div>
     </main>
   );
 });

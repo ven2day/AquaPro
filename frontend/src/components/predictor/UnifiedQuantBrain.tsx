@@ -335,72 +335,14 @@ export function UnifiedQuantBrain({
   const zzProj = zzHorizon?.next_swing_projection;
   const zzWf = zzHorizon?.walkforward_backtest;
 
-  const tradePlan = data.technicals_guard?.technicals?.trade_plan;
+  const tech = data.technicals_guard?.technicals;
+  const tradePlan = tech?.trade_plan;
   const guardDec = data.technicals_guard?.decision;
+  const sfHorizons = (data.swing_forecast as { horizons?: Record<string, { prob_up?: number; prob_down?: number; expected_median_pct?: number }> } | null)?.horizons;
 
   return (
-    <div className="space-y-4">
-      {/* Top Controls Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card px-3.5 py-2.5">
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <span className="font-mono font-bold text-base">{data.symbol}</span>
-          <Badge variant="outline" className="font-mono">
-            ₹{data.price.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
-          </Badge>
-          {data.sector && <span className="text-muted-foreground">{data.sector}</span>}
-          {data.regime && (
-            <Badge variant="secondary" className="font-mono text-[10px]">
-              Regime: {data.regime}
-            </Badge>
-          )}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {/* 1Y / 2Y / 3Y / 5Y Switch */}
-          <div className="flex items-center gap-1">
-            {PERIOD_TABS.map((p) => (
-              <Button
-                key={p.key}
-                type="button"
-                size="sm"
-                variant={periodKey === p.key ? "default" : "outline"}
-                className="h-7 px-2.5 text-xs"
-                onClick={() => onPeriodChange(p.key)}
-              >
-                {p.label}
-              </Button>
-            ))}
-          </div>
-
-          {/* 5D / 10D / 20D Horizon */}
-          <div className="inline-flex rounded-md border bg-muted/40 p-0.5 text-xs font-mono">
-            {([5, 10, 20] as const).map((h) => (
-              <button
-                key={h}
-                type="button"
-                onClick={() => onHorizonChange(h)}
-                className={`px-2 py-1 rounded transition-colors ${
-                  horizon === h ? "bg-background font-semibold shadow-xs" : "text-muted-foreground"
-                }`}
-              >
-                {h}D
-              </button>
-            ))}
-          </div>
-
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="h-7 px-2.5 text-[11px]"
-            onClick={() => onModeChange(mode === "trades" ? "all_bars" : "trades")}
-          >
-            {mode === "trades" ? "Unique Trades" : "All Bars"}
-          </Button>
-        </div>
-      </div>
-
-      {/* HERO BAR: Accuracy-Weighted Quant Consensus + 1-Click AI Strategist */}
+    <div className="space-y-3">
+      {/* MERGED CONTROL & CONSENSUS COCKPIT HEADER */}
       <Card
         className={
           isEnsBuy
@@ -410,8 +352,68 @@ export function UnifiedQuantBrain({
               : "border-primary/25"
         }
       >
-        <CardContent className="pt-4 pb-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
+        <CardContent className="p-3 space-y-2.5">
+          {/* Row 1: Symbol Identity + Window / Horizon / Mode Switches */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-border/60">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="font-mono font-bold text-base">{data.symbol}</span>
+              <Badge variant="outline" className="font-mono">
+                ₹{data.price.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+              </Badge>
+              {data.sector && <span className="text-muted-foreground">{data.sector}</span>}
+              {data.regime && (
+                <Badge variant="secondary" className="font-mono text-[10px]">
+                  Regime: {data.regime}
+                </Badge>
+              )}
+              {asOf && <span className="font-mono text-[11px] text-muted-foreground">As of {asOf}</span>}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <div className="flex items-center gap-1">
+                {PERIOD_TABS.map((p) => (
+                  <Button
+                    key={p.key}
+                    type="button"
+                    size="sm"
+                    variant={periodKey === p.key ? "default" : "outline"}
+                    className="h-7 px-2 text-xs"
+                    onClick={() => onPeriodChange(p.key)}
+                  >
+                    {p.label}
+                  </Button>
+                ))}
+              </div>
+
+              <div className="inline-flex rounded-md border bg-muted/40 p-0.5 text-xs font-mono">
+                {([5, 10, 20] as const).map((h) => (
+                  <button
+                    key={h}
+                    type="button"
+                    onClick={() => onHorizonChange(h)}
+                    className={`px-2 py-0.5 rounded transition-colors ${
+                      horizon === h ? "bg-background font-semibold shadow-xs" : "text-muted-foreground"
+                    }`}
+                  >
+                    {h}D
+                  </button>
+                ))}
+              </div>
+
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-7 px-2 text-[11px]"
+                onClick={() => onModeChange(mode === "trades" ? "all_bars" : "trades")}
+              >
+                {mode === "trades" ? "Unique Trades" : "All Bars"}
+              </Button>
+            </div>
+          </div>
+
+          {/* Row 2: Accuracy-Weighted Ensemble Call + Actions */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-2">
                 <Badge
@@ -459,7 +461,7 @@ export function UnifiedQuantBrain({
                 disabled={aiLoading}
               >
                 {aiLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
-                Ask AI Verdict (Quick)
+                Ask AI Verdict
               </Button>
               <Button
                 type="button"
@@ -574,40 +576,234 @@ export function UnifiedQuantBrain({
         </CardContent>
       </Card>
 
-      {/* ALL 6 MODELS SIDE-BY-SIDE INTERACTIVE MATRIX */}
+      {/* 6-MODEL PILL SELECTOR BAR (TAB STYLE) + FULL-SIZE INTERACTIVE CHART ABOVE THE FOLD */}
       <Card>
-        <CardHeader className="pb-2">
+        <CardHeader className="px-3.5 pt-3 pb-2.5 space-y-2.5 border-b border-border/60">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs font-semibold text-muted-foreground">
+              Select Prediction Model ({sortedModels.length} Models · Live Call &amp; {periodKey.toUpperCase()} Proof)
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button
+                type="button"
+                size="sm"
+                variant={chartMode === "zigzag" ? "default" : "outline"}
+                className="h-7 text-xs gap-1"
+                onClick={() => setChartMode("zigzag")}
+              >
+                <Activity className="h-3.5 w-3.5" />
+                ZigZag
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={chartMode === "signals" ? "default" : "outline"}
+                className="h-7 text-xs gap-1"
+                onClick={() => setChartMode("signals")}
+              >
+                <Radar className="h-3.5 w-3.5" />
+                Signal Hit/Miss
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={chartMode === "candle" ? "default" : "outline"}
+                className="h-7 text-xs gap-1"
+                onClick={() => setChartMode("candle")}
+              >
+                <CandlestickChart className="h-3.5 w-3.5" />
+                Candles + S/R
+              </Button>
+            </div>
+          </div>
+
+          {/* Model Selector Pill Strip (mirrors main tab pill design) */}
+          <div className="flex flex-wrap items-center gap-1.5 rounded-xl border bg-muted/40 p-1.5">
+            {sortedModels.map((m) => {
+              const isSelected =
+                (chartMode === "zigzag" && m.id === "zigzag_projection") ||
+                (chartMode !== "zigzag" && m.id === activeAuditModelId);
+              const isBuy = m.today_signal === "BUY";
+              const isSell = m.today_signal === "SELL";
+              const winCell = m.id === "zigzag_projection" ? null : m.windows?.[periodKey];
+              const winPct =
+                m.id === "zigzag_projection"
+                  ? m.win_rate_pct
+                  : winCell?.available
+                    ? winCell.win_rate_pct
+                    : null;
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => {
+                    if (m.id === "zigzag_projection") {
+                      setChartMode("zigzag");
+                      setLedgerTab("zigzag_wf");
+                    } else {
+                      setSelectedModelId(m.id);
+                      setChartMode("signals");
+                      setLedgerTab("signals");
+                    }
+                    setLedgerLimit(40);
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs transition-all ${
+                    isSelected
+                      ? "border-emerald-500/60 bg-emerald-500/15 text-foreground font-semibold shadow-xs"
+                      : "border-transparent hover:bg-muted/70 text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {m.id === "zigzag_projection" ? (
+                    <Activity className={`h-3.5 w-3.5 ${isSelected ? "text-emerald-400" : ""}`} />
+                  ) : (
+                    <Radar className={`h-3.5 w-3.5 ${isSelected ? "text-emerald-400" : ""}`} />
+                  )}
+                  <span>{m.name}</span>
+                  {ens.best_historical_model?.id === m.id && (
+                    <span className="rounded px-1 py-0 text-[9px] font-mono border border-amber-500/50 text-amber-400">
+                      BEST
+                    </span>
+                  )}
+                  <span
+                    className={`rounded px-1.5 py-0 text-[10px] font-mono ${
+                      isBuy
+                        ? "bg-emerald-500/20 text-emerald-400 font-semibold"
+                        : isSell
+                          ? "bg-rose-500/20 text-rose-400 font-semibold"
+                          : "bg-background/60 text-muted-foreground"
+                    }`}
+                  >
+                    {m.today_signal}
+                  </span>
+                  {winPct != null && (
+                    <span className={`font-mono text-[10px] ${accTone(winPct)}`}>{winPct.toFixed(0)}%</span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Active Model Quick Summary Line */}
+          {(() => {
+            const focused =
+              chartMode === "zigzag"
+                ? data.models.find((m) => m.id === "zigzag_projection") || activeAuditModel
+                : activeAuditModel;
+            if (!focused) return null;
+            return (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs pt-0.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-semibold text-foreground">{focused.name}</span>
+                  <span className="text-muted-foreground">({focused.kind})</span>
+                  <span className="text-muted-foreground">· {focused.detail || "No active trigger today"}</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-3 font-mono text-[11px]">
+                  {focused.id !== "zigzag_projection" &&
+                    (["1y", "2y", "3y", "5y"] as const).map((wk) => {
+                      const c = focused.windows?.[wk];
+                      return (
+                        <span key={wk}>
+                          <span className="text-muted-foreground">{wk.toUpperCase()}:</span>{" "}
+                          {c?.available && c.win_rate_pct != null ? (
+                            <span className={accTone(c.win_rate_pct)}>
+                              {c.win_rate_pct.toFixed(0)}% ({c.wins}/{c.signals})
+                            </span>
+                          ) : (
+                            <span className="text-muted-foreground">N/A</span>
+                          )}
+                        </span>
+                      );
+                    })}
+                  <span className="text-muted-foreground">
+                    Wt: <b className="text-foreground">{focused.model_weight.toFixed(2)}x</b>
+                  </span>
+                </div>
+              </div>
+            );
+          })()}
+        </CardHeader>
+
+        <CardContent className="px-4 py-3">
+          {chartMode === "zigzag" ? (
+            zzHorizon && zzExt ? (
+              <ZigZagSwingChart
+                priceSeries={zzHorizon.price_series || []}
+                zigzagData={zzHorizon.zigzag?.[zzThresh]}
+                predictedZigZag={zzHorizon.predicted_zigzag}
+                projection={zzHorizon.next_swing_projection}
+                lowPrice={zzExt.low_price}
+                highPrice={zzExt.high_price}
+                currentPrice={data.price}
+                threshold={zzThresh}
+                onThresholdChange={setZzThresh}
+                fullPage
+              />
+            ) : (
+              <div className="py-16 text-center text-xs text-muted-foreground">
+                ZigZag swing series unavailable for this symbol.
+              </div>
+            )
+          ) : chartMode === "signals" ? (
+            <SignalHistoryChart
+              series={periodSeries}
+              signals={modelSignalsInPeriod}
+              horizon={horizon}
+              strategyName={activeAuditModel?.name || "Selected Model"}
+            />
+          ) : (
+            <InteractiveStockChart
+              symbol={data.symbol}
+              height={520}
+              supportResistance={data.technicals_guard?.technicals?.sr}
+              tradePlanLines={
+                tradePlan
+                  ? {
+                      entry: data.price,
+                      stopLoss: tradePlan.sl_2atr,
+                      target1: tradePlan.target_1,
+                      target2: tradePlan.target_2,
+                    }
+                  : undefined
+              }
+            />
+          )}
+        </CardContent>
+      </Card>
+
+      {/* ALL 6 MODELS FULL COMPARISON MATRIX */}
+      <Card>
+        <CardHeader className="px-4 pt-3 pb-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <CardTitle className="text-base">
-                All {sortedModels.length} Prediction Models at Once — Live Call + Proven Accuracy (Zero Look-Ahead)
+              <CardTitle className="text-sm sm:text-base">
+                All {sortedModels.length} Prediction Models — Full Side-by-Side Comparison Matrix
               </CardTitle>
               <p className="text-xs text-muted-foreground mt-0.5">
-                Click any model row to view its exact signals on the interactive chart &amp; Predicted vs. Actual ledger below.
+                Compare 1Y / 2Y / 3Y / 5Y zero-lookahead accuracy and weights across all models. Click any row to focus the graph above.
               </p>
             </div>
           </div>
         </CardHeader>
-        <CardContent className="overflow-x-auto">
+        <CardContent className="px-3 pb-3 pt-0 overflow-x-auto">
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>
-                  <button type="button" onClick={() => toggleModelSort("name")} className="inline-flex items-center gap-1">
+                <TableHead className="py-2">
+                  <button type="button" onClick={() => toggleModelSort("name")} className="inline-flex items-center gap-1 text-xs">
                     Model <ArrowDownUp className="h-3 w-3" />
                   </button>
                 </TableHead>
-                <TableHead>Today</TableHead>
-                <TableHead className="min-w-[200px]">Signal / Target Detail</TableHead>
+                <TableHead className="py-2">Today</TableHead>
+                <TableHead className="py-2 min-w-[260px]">Signal / Target Detail</TableHead>
                 {(["1y", "2y", "3y", "5y"] as const).map((wk) => (
-                  <TableHead key={wk} className="text-right">
-                    <button type="button" onClick={() => toggleModelSort(wk)} className="inline-flex items-center gap-1">
+                  <TableHead key={wk} className="py-2 text-right whitespace-nowrap">
+                    <button type="button" onClick={() => toggleModelSort(wk)} className="inline-flex items-center gap-1 text-xs">
                       {wk.toUpperCase()} Win% <ArrowDownUp className="h-3 w-3" />
                     </button>
                   </TableHead>
                 ))}
-                <TableHead className="text-right">
-                  <button type="button" onClick={() => toggleModelSort("weight")} className="inline-flex items-center gap-1">
+                <TableHead className="py-2 text-right whitespace-nowrap">
+                  <button type="button" onClick={() => toggleModelSort("weight")} className="inline-flex items-center gap-1 text-xs">
                     Quant Weight <ArrowDownUp className="h-3 w-3" />
                   </button>
                 </TableHead>
@@ -638,7 +834,7 @@ export function UnifiedQuantBrain({
                       isSelected ? "bg-primary/10" : ""
                     }`}
                   >
-                    <TableCell>
+                    <TableCell className="py-2">
                       <div className="font-semibold text-xs sm:text-sm flex items-center gap-1.5">
                         {m.name}
                         {ens.best_historical_model?.id === m.id && (
@@ -649,7 +845,7 @@ export function UnifiedQuantBrain({
                       </div>
                       <div className="text-[10px] text-muted-foreground">{m.kind}</div>
                     </TableCell>
-                    <TableCell>
+                    <TableCell className="py-2">
                       <Badge
                         variant="outline"
                         className={`font-mono text-[10px] ${
@@ -663,11 +859,11 @@ export function UnifiedQuantBrain({
                         {m.today_signal}
                       </Badge>
                     </TableCell>
-                    <TableCell className="text-xs text-muted-foreground max-w-[260px] truncate" title={m.detail}>
+                    <TableCell className="py-2 text-xs text-muted-foreground">
                       {m.detail || "—"}
                     </TableCell>
                     {m.id === "zigzag_projection" ? (
-                      <TableCell colSpan={4} className="text-right font-mono text-xs">
+                      <TableCell colSpan={4} className="py-2 text-right font-mono text-xs whitespace-nowrap">
                         {m.win_rate_pct != null ? (
                           <span>
                             Walk-Forward Bias Right:{" "}
@@ -682,7 +878,7 @@ export function UnifiedQuantBrain({
                       (["1y", "2y", "3y", "5y"] as const).map((wk) => {
                         const cell = m.windows?.[wk];
                         return (
-                          <TableCell key={wk} className="text-right font-mono text-xs whitespace-nowrap">
+                          <TableCell key={wk} className="py-2 text-right font-mono text-xs whitespace-nowrap">
                             {cell?.available && cell.win_rate_pct != null ? (
                               <>
                                 <span className={accTone(cell.win_rate_pct)}>{cell.win_rate_pct.toFixed(0)}%</span>{" "}
@@ -699,7 +895,9 @@ export function UnifiedQuantBrain({
                         );
                       })
                     )}
-                    <TableCell className="text-right font-mono text-xs">{m.model_weight.toFixed(2)}x</TableCell>
+                    <TableCell className="py-2 text-right font-mono text-xs whitespace-nowrap">
+                      {m.model_weight.toFixed(2)}x
+                    </TableCell>
                   </TableRow>
                 );
               })}
@@ -708,97 +906,10 @@ export function UnifiedQuantBrain({
         </CardContent>
       </Card>
 
-      {/* UNIFIED 3-IN-1 INTERACTIVE CHART */}
-      <Card>
-        <CardHeader className="pb-2">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <Button
-                type="button"
-                size="sm"
-                variant={chartMode === "zigzag" ? "default" : "outline"}
-                className="h-8 text-xs gap-1.5"
-                onClick={() => setChartMode("zigzag")}
-              >
-                <Activity className="h-3.5 w-3.5" />
-                Actual vs. Predicted ZigZag
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant={chartMode === "signals" ? "default" : "outline"}
-                className="h-8 text-xs gap-1.5"
-                onClick={() => setChartMode("signals")}
-              >
-                <Radar className="h-3.5 w-3.5" />
-                {activeAuditModel?.name || "Model"} Hit / Miss Chart
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant={chartMode === "candle" ? "default" : "outline"}
-                className="h-8 text-xs gap-1.5"
-                onClick={() => setChartMode("candle")}
-              >
-                <CandlestickChart className="h-3.5 w-3.5" />
-                Candlesticks + S/R + Indicators
-              </Button>
-            </div>
-            <span className="text-xs text-muted-foreground font-mono">
-              Showing {PERIOD_TABS.find((p) => p.key === periodKey)?.label} window
-            </span>
-          </div>
-        </CardHeader>
-        <CardContent>
-          {chartMode === "zigzag" ? (
-            zzHorizon && zzExt ? (
-              <ZigZagSwingChart
-                priceSeries={zzHorizon.price_series || []}
-                zigzagData={zzHorizon.zigzag?.[zzThresh]}
-                predictedZigZag={zzHorizon.predicted_zigzag}
-                projection={zzHorizon.next_swing_projection}
-                lowPrice={zzExt.low_price}
-                highPrice={zzExt.high_price}
-                currentPrice={data.price}
-                threshold={zzThresh}
-                onThresholdChange={setZzThresh}
-                fullPage
-              />
-            ) : (
-              <div className="py-10 text-center text-xs text-muted-foreground">
-                ZigZag swing series unavailable for this symbol.
-              </div>
-            )
-          ) : chartMode === "signals" ? (
-            <SignalHistoryChart
-              series={periodSeries}
-              signals={modelSignalsInPeriod}
-              horizon={horizon}
-              strategyName={activeAuditModel?.name || "Selected Model"}
-            />
-          ) : (
-            <InteractiveStockChart
-              symbol={data.symbol}
-              height={460}
-              supportResistance={data.technicals_guard?.technicals?.sr}
-              tradePlanLines={
-                tradePlan
-                  ? {
-                      entry: data.price,
-                      stopLoss: tradePlan.sl_2atr,
-                      target1: tradePlan.target_1,
-                      target2: tradePlan.target_2,
-                    }
-                  : undefined
-              }
-            />
-          )}
-        </CardContent>
-      </Card>
-
-      {/* INTERACTIVE FILTERABLE & SORTABLE PREDICTED-VS-ACTUAL AUDIT LEDGER */}
-      <Card>
-        <CardHeader className="pb-2">
+      {/* BOTTOM WORKSPACE ROW: FILTERABLE AUDIT LEDGER (LEFT) + LIVE TECHNICAL & GUARD SNAPSHOT (RIGHT) */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-3 items-start">
+        <Card className="xl:col-span-8">
+          <CardHeader className="px-3.5 pt-3 pb-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Button
@@ -873,7 +984,7 @@ export function UnifiedQuantBrain({
           </div>
         </CardHeader>
 
-        <CardContent className="overflow-x-auto">
+        <CardContent className="px-3 pb-3 pt-0 overflow-x-auto max-h-[430px] overflow-y-auto">
           {ledgerTab === "signals" ? (
             <>
               <Table>
@@ -1009,6 +1120,93 @@ export function UnifiedQuantBrain({
           )}
         </CardContent>
       </Card>
+
+        {/* RIGHT RAIL: TECHNICAL INDICATORS, 8-LAYER GUARD & LIGHTGBM SNAPSHOT */}
+        <Card className="xl:col-span-4">
+          <CardHeader className="px-3.5 pt-3 pb-2">
+            <CardTitle className="text-sm font-semibold flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5">
+                <ShieldCheck className="h-4 w-4 text-primary" />
+                Technicals, Guard &amp; Horizon Odds
+              </span>
+              {tech?.trend_bias && (
+                <Badge variant="outline" className="font-mono text-[10px]">
+                  {tech.trend_bias}
+                </Badge>
+              )}
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="px-3.5 pb-3.5 pt-0 space-y-2.5 text-xs">
+            <div className="grid grid-cols-2 gap-2 font-mono">
+              <div className="rounded border p-2 bg-muted/25">
+                <div className="text-[10px] font-sans text-muted-foreground">Tech Score / RSI(14)</div>
+                <div className="font-semibold">
+                  {tech?.score != null ? `${tech.score}/100` : "—"} · RSI {tech?.rsi?.value != null ? tech.rsi.value.toFixed(1) : "—"}
+                </div>
+              </div>
+              <div className="rounded border p-2 bg-muted/25">
+                <div className="text-[10px] font-sans text-muted-foreground">MACD / Supertrend</div>
+                <div className="font-semibold truncate">
+                  {tech?.macd?.signal || "—"} · {tech?.supertrend?.signal || "—"}
+                </div>
+              </div>
+              <div className="rounded border p-2 bg-muted/25">
+                <div className="text-[10px] font-sans text-muted-foreground">Support / Resistance</div>
+                <div className="font-semibold">
+                  <span className="text-emerald-500">₹{tech?.sr?.support ?? "—"}</span> /{" "}
+                  <span className="text-rose-500">₹{tech?.sr?.resistance ?? "—"}</span>
+                </div>
+              </div>
+              <div className="rounded border p-2 bg-muted/25">
+                <div className="text-[10px] font-sans text-muted-foreground">ADX Trend / 2-ATR T1</div>
+                <div className="font-semibold">
+                  ADX {tech?.adx?.value != null ? tech.adx.value.toFixed(1) : "—"} · T1 ₹{tradePlan?.target_1 ?? "—"}
+                </div>
+              </div>
+            </div>
+
+            {guardDec && (
+              <div className="rounded border border-primary/20 bg-primary/5 p-2.5 space-y-1">
+                <div className="flex items-center justify-between font-semibold">
+                  <span className="flex items-center gap-1">
+                    <Target className="h-3.5 w-3.5 text-primary" />
+                    8-Layer Guard: {guardDec.action || "ALLOW"}
+                  </span>
+                  {guardDec.layer_label && (
+                    <span className="font-mono text-[10px] text-muted-foreground">{guardDec.layer_label}</span>
+                  )}
+                </div>
+                {guardDec.reason && <p className="text-[11px] text-muted-foreground leading-snug">{guardDec.reason}</p>}
+              </div>
+            )}
+
+            {sfHorizons && (
+              <div className="space-y-1.5 pt-1 border-t border-border/60">
+                <div className="text-[11px] font-semibold text-muted-foreground">LightGBM v2 Horizon Probabilities</div>
+                {(["d5", "d10", "d20"] as const).map((k) => {
+                  const row = sfHorizons[k];
+                  if (!row || row.prob_up == null) return null;
+                  const lbl = k === "d5" ? "5D" : k === "d10" ? "10D" : "20D";
+                  return (
+                    <div key={k} className="space-y-0.5 font-mono text-[11px]">
+                      <div className="flex justify-between">
+                        <span>{lbl} UP {row.prob_up}%</span>
+                        <span className="text-muted-foreground">
+                          Med {(row.expected_median_pct ?? 0) >= 0 ? "+" : ""}
+                          {row.expected_median_pct ?? 0}%
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full rounded-full bg-rose-500/30 overflow-hidden">
+                        <div className="h-full bg-emerald-500" style={{ width: `${Math.min(100, Math.max(0, row.prob_up))}%` }} />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      </div>
 
       <PositionSizeCalculator
         open={sizeOpen}

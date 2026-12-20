@@ -336,71 +336,64 @@ function PredictorPageInner() {
   const recentPreds = scorecard?.live_ledger?.recent_predictions || [];
 
   return (
-    <div className="p-4 sm:p-6 space-y-4 max-w-[1440px] mx-auto">
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-xl sm:text-2xl font-bold tracking-tight flex items-center gap-2">
-              <Radar className="h-6 w-6 text-primary" />
-              Quant Predictor &amp; AI Brain
-            </h1>
-            <Badge variant="outline" className="font-mono text-[11px] border-primary/40 text-primary">
-              All 6 Models · Actual vs Predicted · 1Y–5Y Proof · AI Verdict
-            </Badge>
-          </div>
-          <p className="text-xs sm:text-sm text-muted-foreground mt-0.5">
-            Unified workstation combining LightGBM v2, ZigZag Swing Projections, Order Blocks, Technicals, 1Y–5Y Zero-Lookahead Track Record &amp; Optimal AI Synthesis.
-          </p>
-        </div>
-      </div>
-
-      {/* Symbol Bar + Top Picks Quick Switch */}
-      <Card>
-        <CardContent className="pt-3.5 pb-3.5 space-y-2.5">
-          <div className="flex flex-wrap items-end gap-3">
-            <div className="w-72">
-              <label htmlFor="predictor-ticker-input" className="text-xs text-muted-foreground mb-1 block">
-                NSE Symbol
-              </label>
-              <TickerSearch
-                id="predictor-ticker-input"
-                value={symbolInput}
-                onChange={(val) => setSymbolInput(val.toUpperCase())}
-                placeholder="STLTECH, ETERNAL, RELIANCE, HAL..."
-              />
+    <div className="p-3 sm:p-4 space-y-2.5 max-w-[1720px] mx-auto">
+      {/* Compact Command Header + Symbol Search + Quick Picks */}
+      <Card className="border-primary/20">
+        <CardContent className="p-3 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-lg sm:text-xl font-bold tracking-tight flex items-center gap-1.5">
+                <Radar className="h-5 w-5 text-primary" />
+                Quant Predictor &amp; AI Brain
+              </h1>
+              <Badge variant="outline" className="font-mono text-[10px] border-primary/40 text-primary">
+                6 Models · 1Y–5Y Proof · AI Verdict
+              </Badge>
             </div>
 
-            <Button
-              type="button"
-              onClick={() => void loadSymbolAll(symbolInput)}
-              disabled={loadingUnified}
-              className="gap-1.5"
-            >
-              {loadingUnified ? <Loader2 className="h-4 w-4 animate-spin" /> : <Radar className="h-4 w-4" />}
-              Run All Models
-            </Button>
+            <div className="flex flex-wrap items-center gap-2 flex-1 sm:flex-initial justify-end">
+              <div className="w-56 sm:w-64">
+                <TickerSearch
+                  id="predictor-ticker-input"
+                  value={symbolInput}
+                  onChange={(val) => setSymbolInput(val.toUpperCase())}
+                  placeholder="STLTECH, RELIANCE, HAL..."
+                />
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => void loadSymbolAll(symbolInput)}
+                disabled={loadingUnified}
+                className="h-9 gap-1.5 text-xs"
+              >
+                {loadingUnified ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Radar className="h-3.5 w-3.5" />}
+                Run All Models
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => void loadSymbolAll(symbolInput, { forceRefresh: true })}
+                disabled={loadingUnified}
+                className="h-9 gap-1.5 text-xs"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${loadingUnified ? "animate-spin" : ""}`} />
+                Refresh
+              </Button>
+            </div>
+          </div>
 
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => void loadSymbolAll(symbolInput, { forceRefresh: true })}
-              disabled={loadingUnified}
-              className="gap-1.5"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${loadingUnified ? "animate-spin" : ""}`} />
-              Refresh Data
-            </Button>
-
-            {topSetups?.bullish_setups && topSetups.bullish_setups.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1.5 ml-auto">
-                <span className="text-xs text-muted-foreground">Top Picks:</span>
-                {topSetups.bullish_setups.slice(0, 5).map((st) => (
+          {topSetups?.bullish_setups && topSetups.bullish_setups.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-border/60">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-medium text-muted-foreground mr-0.5">Top Picks:</span>
+                {topSetups.bullish_setups.slice(0, 8).map((st) => (
                   <button
                     key={st.ticker}
                     type="button"
                     onClick={() => inspectTicker(st.ticker)}
-                    className={`rounded-md border px-2 py-1 text-xs font-mono transition-colors ${
+                    className={`rounded border px-2 py-0.5 text-[11px] font-mono transition-colors ${
                       activeSymbol === st.ticker
                         ? "bg-primary/15 border-primary text-primary font-semibold"
                         : "bg-card hover:bg-muted border-border"
@@ -410,8 +403,11 @@ function PredictorPageInner() {
                   </button>
                 ))}
               </div>
-            )}
-          </div>
+              <span className="hidden lg:inline text-[11px] text-muted-foreground">
+                Zero-lookahead 1Y–5Y backtest + LightGBM v2 + ZigZag + SMC Order Blocks + 8-Layer Guard
+              </span>
+            </div>
+          )}
         </CardContent>
       </Card>
 
@@ -441,7 +437,7 @@ function PredictorPageInner() {
         </TabsList>
 
         {/* TAB 1: ALL MODELS + ACTUAL VS PREDICTED + OPTIMAL AI */}
-        <TabsContent value="all_models" className="mt-4">
+        <TabsContent value="all_models" className="mt-2.5">
           {loadingUnified && !unifiedData ? (
             <Card>
               <CardContent className="py-16 flex items-center justify-center gap-2 text-sm text-muted-foreground">
@@ -469,7 +465,7 @@ function PredictorPageInner() {
         </TabsContent>
 
         {/* TAB 2: UNIVERSE ACCURACY SCANNER */}
-        <TabsContent value="accuracy_scan" className="mt-4">
+        <TabsContent value="accuracy_scan" className="mt-2.5">
           <UniverseAccuracyScanner
             universe={universe}
             onUniverseChange={(slug) => workflow.setUniverse(slug)}
@@ -481,7 +477,7 @@ function PredictorPageInner() {
         </TabsContent>
 
         {/* TAB 3: ML HORIZONS, DELIVERY, RS, SMC + 20+ TECHNICALS & 8-LAYER GUARD + S/R */}
-        <TabsContent value="ml_tech" className="space-y-4 mt-4">
+        <TabsContent value="ml_tech" className="space-y-3 mt-2.5">
           {swingPred && (
             <Card className="border-primary/25">
               <CardHeader className="pb-2">
@@ -585,7 +581,7 @@ function PredictorPageInner() {
         </TabsContent>
 
         {/* TAB 4: HIGH-CONVICTION SETUPS & LIGHTGBM SCORECARD */}
-        <TabsContent value="setups_scorecard" className="space-y-4 mt-4">
+        <TabsContent value="setups_scorecard" className="space-y-3 mt-2.5">
           <GlobalUniverseBar
             universe={universe}
             onUniverseChange={(slug) => workflow.setUniverse(slug)}
@@ -735,7 +731,7 @@ function PredictorPageInner() {
         </TabsContent>
 
         {/* TAB 5: DEEP MULTI-AGENT AI DEBATE & PERSONAL TRADE JOURNAL */}
-        <TabsContent value="debate" className="mt-4">
+        <TabsContent value="debate" className="mt-2.5">
           <AnalysisWorkspacePanel
             initialSymbol={activeSymbol}
             initialSubTab={urlTab === "history" ? "history" : "run"}

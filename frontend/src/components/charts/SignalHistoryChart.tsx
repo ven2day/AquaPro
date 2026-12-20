@@ -42,8 +42,8 @@ export function SignalHistoryChart({
     );
   }
 
-  const W = 960;
-  const H = 270;
+  const W = 1280;
+  const H = 360;
   const PAD_L = 50;
   const PAD_R = 16;
   const PAD_T = 22;
@@ -114,7 +114,7 @@ export function SignalHistoryChart({
       )}
 
       <div className="w-full overflow-x-auto">
-        <svg viewBox={`0 0 ${W} ${H}`} className="w-full min-w-[600px] h-64 select-none">
+        <svg viewBox={`0 0 ${W} ${H}`} className="w-full min-w-[600px] h-80 sm:h-[360px] select-none">
           <defs>
             <linearGradient id="sigHistGrad" x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stopColor="#3b82f6" stopOpacity="0.18" />
