@@ -6,7 +6,11 @@ TTL market data cache (`backend.market_cache`).
 
 from __future__ import annotations
 
+from collections import OrderedDict
 import math
+import os
+import threading
+import time
 from typing import Any, Sequence
 
 import pandas as pd
@@ -14,6 +18,50 @@ import pandas as pd
 from backend.market_cache import get_history, get_history_meta as _cache_get_history_meta
 
 _ORIG_GET_HISTORY = get_history
+_MAX_RESULT_CACHE_ENTRIES = 4096
+_CACHE_LOCK = threading.Lock()
+_RESULT_CACHE: OrderedDict[tuple[str, str, int], tuple[float, dict[str, Any]]] = OrderedDict()
+
+
+def clear_indicator_cache() -> None:
+    """Clear the module-level analyze_symbol_technicals TTL cache (for tests)."""
+    with _CACHE_LOCK:
+        _RESULT_CACHE.clear()
+
+
+def _indicator_ttl_seconds() -> float:
+    try:
+        return max(0.0, float(os.environ.get("AQUAPRO_INDICATOR_TTL", "60") or "60"))
+    except (TypeError, ValueError):
+        return 60.0
+
+
+def _ts_to_epoch_s(ts: Any) -> int:
+    if isinstance(ts, pd.Timestamp):
+        val = getattr(ts, "value", None)
+        if isinstance(val, int):
+            return val // 1_000_000_000
+        return int((ts.tz_localize("UTC") if ts.tzinfo is None else ts).timestamp())
+    if hasattr(ts, "timestamp"):
+        return int(ts.timestamp())
+    parsed = pd.Timestamp(str(ts))
+    return int(parsed.value // 1_000_000_000) if isinstance(getattr(parsed, "value", None), int) else int(parsed.timestamp())
+
+
+def _last_bar_epoch_s(df: Any) -> int:
+    """Derive Unix epoch seconds from the last row's index timestamp."""
+    if df is None or getattr(df, "empty", True):
+        return 0
+    try:
+        idx = df.index
+        asi8 = getattr(idx, "asi8", None)
+        if asi8 is not None and len(asi8) > 0:
+            val = int(asi8[-1])
+            if val > 0:
+                return val // 1_000_000_000
+        return _ts_to_epoch_s(idx[-1])
+    except Exception:
+        return 0
 
 
 def _df_to_bars(df: pd.DataFrame) -> list[dict[str, float]]:
@@ -753,12 +801,47 @@ def analyze_symbol_technicals(
     When DhanHQ v2 is configured and `include_dhan=True`, also attaches Dhan's
     24 server-computed indicators under `dhan_indicators`.
     """
+    norm_sym = symbol.upper()
+    ttl = _indicator_ttl_seconds()
+    now = time.monotonic()
+
+    # Fast L0 check via lightweight peek_history_meta (avoids df.copy() on warm market cache)
+    if not force_refresh and ttl > 0 and get_history is _ORIG_GET_HISTORY:
+        try:
+            from backend.market_cache import peek_history_meta
+
+            peek = peek_history_meta(symbol, period=period)
+            if peek and peek.get("within_ttl") and peek.get("latest_bar"):
+                peek_epoch = _ts_to_epoch_s(peek["latest_bar"])
+                with _CACHE_LOCK:
+                    hit = _RESULT_CACHE.get((norm_sym, str(period), peek_epoch))
+                    if hit is not None and (now - hit[0]) < ttl:
+                        cached = dict(hit[1])
+                        if not include_dhan:
+                            cached.pop("dhan_indicators", None)
+                        return cached
+        except Exception:
+            pass
+
     meta: dict[str, Any] = {}
     if get_history is _ORIG_GET_HISTORY:
         df, meta = _cache_get_history_meta(symbol, period=period, force_refresh=force_refresh)
     else:
         df = get_history(symbol, period=period)
-    result = _ENGINE.compute(df, symbol=symbol.upper())
+
+    bar_epoch = _last_bar_epoch_s(df)
+    cache_key = (norm_sym, str(period), bar_epoch)
+
+    if not force_refresh and ttl > 0:
+        with _CACHE_LOCK:
+            hit = _RESULT_CACHE.get(cache_key)
+            if hit is not None and (now - hit[0]) < ttl:
+                cached = dict(hit[1])
+                if not include_dhan:
+                    cached.pop("dhan_indicators", None)
+                return cached
+
+    result = _ENGINE.compute(df, symbol=norm_sym)
     if meta:
         result["latest_bar"] = meta.get("latest_bar")
         result["fetched_at"] = meta.get("fetched_at")
@@ -770,7 +853,7 @@ def analyze_symbol_technicals(
             from backend.brokers.dhan import dhan_ready, get_dhan_client
             if dhan_ready():
                 from backend.fast_store import fast_get, fast_set
-                dhan_cache_key = f"dhan:tech:{symbol.upper()}:D"
+                dhan_cache_key = f"dhan:tech:{norm_sym}:D"
                 dhan_ind = None if force_refresh else fast_get(dhan_cache_key)
                 if dhan_ind is None:
                     dhan_ind = get_dhan_client().get_technical_indicators(symbol, timeframe="D")
@@ -781,4 +864,11 @@ def analyze_symbol_technicals(
         except Exception:
             pass
     result.setdefault("data_source", "yfinance")
+
+    with _CACHE_LOCK:
+        if cache_key in _RESULT_CACHE:
+            _RESULT_CACHE.move_to_end(cache_key)
+        _RESULT_CACHE[cache_key] = (now, dict(result))
+        while len(_RESULT_CACHE) > _MAX_RESULT_CACHE_ENTRIES:
+            _RESULT_CACHE.popitem(last=False)
     return result
