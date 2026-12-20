@@ -314,6 +314,8 @@ export const sendTelegramTest = (text?: string) =>
   fetchAPI(`/api/telegram/test`, { method: "POST", body: JSON.stringify({ text: text || null }) });
 export const pollTelegramCommands = () =>
   fetchAPI(`/api/telegram/commands/poll`, { method: "POST" });
+export const sendTelegramDailyReport = () =>
+  fetchAPI(`/api/telegram/daily-report`, { method: "POST" });
 
 // Positions (local paper / portfolio store)
 export const getPositions = () => fetchAPI(`/api/positions`);
@@ -742,6 +744,22 @@ export const closeForwardTestTrade = (tradeId: number) =>
   fetchAPI(`/api/performance/forward/trades/${tradeId}/close`, { method: "POST" });
 export const resetForwardTestLedger = () =>
   fetchAPI(`/api/performance/forward/reset`, { method: "DELETE" });
+export const getForwardPlugins = (forceReload = false) =>
+  fetchAPI(`/api/performance/forward/plugins?force_reload=${forceReload ? "true" : "false"}`);
+export const promoteForwardStrategy = (data: {
+  strategy: string;
+  armed: boolean;
+  broker?: string;
+  hard_cap_inr?: number;
+  sandbox_only?: boolean;
+}) => fetchAPI(`/api/performance/forward/live-promote`, { method: "POST", body: JSON.stringify(data) });
+export const updateForwardMasterLock = (data: {
+  master_live_unlocked?: boolean;
+  sandbox_only?: boolean;
+  hard_global_cap_inr?: number;
+}) => fetchAPI(`/api/performance/forward/master-lock`, { method: "POST", body: JSON.stringify(data) });
+export const toggleForwardKillSwitch = (engaged: boolean) =>
+  fetchAPI(`/api/performance/forward/kill`, { method: "POST", body: JSON.stringify({ engaged }) });
 
 // Scanner
 export const startScan = (data: {

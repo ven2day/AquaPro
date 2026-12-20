@@ -1,0 +1,29 @@
+"""Drop-in Custom Cash-Equity Strategy Example for AquaPro (`my_strategies/`).
+
+To add your own strategy to the Forward Testing race (with its own ₹25,000 wallet):
+1. Copy this file to `my_strategies/my_custom_edge.py` (do NOT prefix with `_`).
+2. Keep `STRATEGY_META` and `generate_signal(ticker, hist)`.
+3. Click "Reload Plugins" in `/simulation` (or wait for the next forward cycle).
+"""
+
+STRATEGY_META = {
+    "id": "custom_ema_reclaim",
+    "name": "Custom EMA20 Reclaim",
+    "style": "swing",  # "swing" (1d bars) or "intraday" (15m bars)
+    "hold_days": 5,
+}
+
+
+def generate_signal(ticker: str, hist):
+    """Return `{"direction": "LONG"|"SHORT", "strength": float, "signal_type": str}` or None."""
+    if hist is None or len(hist) < 25:
+        return None
+    closes = hist["Close"].astype(float)
+    ema20 = closes.ewm(span=20, adjust=False).mean()
+    if float(closes.iloc[-2]) <= float(ema20.iloc[-2]) and float(closes.iloc[-1]) > float(ema20.iloc[-1]):
+        return {
+            "direction": "LONG",
+            "strength": 2.5,
+            "signal_type": f"Custom EMA20 Reclaim ({ticker})",
+        }
+    return None

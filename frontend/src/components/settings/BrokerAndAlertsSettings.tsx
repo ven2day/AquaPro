@@ -14,6 +14,7 @@ import {
   pollTelegramCommands,
   saveKiteCredentials,
   saveTelegramSettings,
+  sendTelegramDailyReport,
   sendTelegramTest,
 } from "@/lib/api";
 import { errorMessage } from "@/lib/utils";
@@ -322,15 +323,36 @@ export function BrokerAndAlertsSettings() {
             </span>
             <div className="flex items-center gap-1.5">
               {telegramStatus?.configured && (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={pollTelegramNow}
-                  disabled={sendingTelegram}
-                  title="Check authorized bot commands immediately"
-                >
-                  Check Bot
-                </Button>
+                <>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={async () => {
+                      setSendingTelegram(true);
+                      try {
+                        await sendTelegramDailyReport();
+                        toast.success("Sent 4:05 PM Race Report to Telegram");
+                      } catch (e: unknown) {
+                        toast.error(errorMessage(e, "Failed to send daily report"));
+                      } finally {
+                        setSendingTelegram(false);
+                      }
+                    }}
+                    disabled={sendingTelegram}
+                    title="Send full Portfolio + Strategy Race digest now"
+                  >
+                    Daily Report
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={pollTelegramNow}
+                    disabled={sendingTelegram}
+                    title="Check authorized bot commands immediately"
+                  >
+                    Check Bot
+                  </Button>
+                </>
               )}
               <Button
                 variant="outline"

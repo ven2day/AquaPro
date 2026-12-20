@@ -187,42 +187,50 @@ def _build_leaderboard_text() -> str:
         if bench.get("benchmark_return_pct") is not None
         else "Warming up"
     )
+    beating = int(overall.get("beating_nifty_count") or 0)
+    tot_strats = int(overall.get("total_strategies_count") or len(rows))
     lines = [
-        "<b>Forward Strategy Leaderboard (Cash Equities)</b>",
-        f"<b>Benchmark:</b> {bench_str}",
+        f"<b>18+ Strategy Race vs NIFTY 50</b> ({beating}/{tot_strats} beating Nifty)",
+        f"<b>Benchmark:</b> {bench_str} · Wallet: {_fmt_inr(bench.get('sleeve_capital_inr') or 25000)} each",
         f"<b>Ledger:</b> {int(overall.get('open_trades') or 0)} open · {int(overall.get('closed_trades') or 0)} closed · Realized {_fmt_inr(overall.get('realized_pnl_inr'))}",
         "",
     ]
 
-    for idx, row in enumerate(rows, start=1):
+    for idx, row in enumerate(rows[:15], start=1):
         closed = int(row.get("closed_trades") or 0)
         gate = "LIVE ELIGIBLE" if row.get("qualified_for_live") else f"GATE {closed}/30"
+        tag = "INTRA" if row.get("style") == "intraday" else ("CUSTOM" if row.get("is_custom") else "SWING")
         ret_str = _fmt_signed_pct(row.get("normalized_return_pct"))
         alpha_val = row.get("alpha_vs_nifty_pct")
         alpha_str = f" · α {_fmt_signed_pct(alpha_val)}" if alpha_val is not None else ""
+        wallet_val = _fmt_inr(row.get("wallet_value_inr") or 25000)
         lines.append(
-            f"{idx}. <b>{html.escape(str(row.get('label') or row.get('strategy')))}</b> [{gate}]\n"
-            f"   Ret {ret_str}{alpha_str} · Win {float(row.get('win_rate') or 0):.1f}% · PF {float(row.get('profit_factor') or 0):.2f} · DD {float(row.get('max_drawdown_pct') or 0):.1f}%"
+            f"{idx}. <b>{html.escape(str(row.get('label') or row.get('strategy')))}</b> [{tag} · {gate}]\n"
+            f"   {wallet_val} ({ret_str}{alpha_str}) · Win {float(row.get('win_rate') or 0):.0f}% · PF {float(row.get('profit_factor') or 0):.2f} · DD {float(row.get('max_drawdown_pct') or 0):.1f}%"
         )
-    return "\n".join(lines)
+    return "\n".join(lines)[:4000]
 
 
 def _handle_kill(enable_auto_sell: bool) -> str:
     from backend.auto_sell import list_auto_sell_rules, save_auto_sell_config
+    from backend.forward_tester import engage_kill_switch
 
     cfg = save_auto_sell_config({"enabled": enable_auto_sell})
+    engage_kill_switch(not enable_auto_sell)
     active_rules = len(list_auto_sell_rules(enabled_only=True))
     now_ist = datetime.now(timezone.utc).astimezone(IST).strftime("%Y-%m-%d %H:%M:%S IST")
     if enable_auto_sell:
         mode = "DRY-RUN" if cfg.get("dry_run") else "LIVE ORDERS"
         return (
-            f"<b>Auto-Sell Resumed</b>\n\n"
-            f"Daily scheduler is now <b>ON</b> ({mode}) with {active_rules} enabled rules.\n"
+            f"<b>Kill Switch Cleared — Bots Resumed</b>\n\n"
+            f"Auto-Sell scheduler is now <b>ON</b> ({mode}) with {active_rules} enabled rules.\n"
+            f"Forward Live Lock 3 remains safely locked until unlocked in Lab.\n"
             f"Time: {now_ist}"
         )
     return (
-        f"<b>EMERGENCY KILL TRIGGERED — Auto-Sell Paused</b>\n\n"
-        f"Daily scheduler is now <b>PAUSED</b> ({active_rules} rules held back safely).\n"
+        f"<b>EMERGENCY KILL TRIGGERED — All Bots Halted</b>\n\n"
+        f"• Auto-Sell scheduler: <b>PAUSED</b> ({active_rules} rules held safely)\n"
+        f"• Live Auto-Buy Master Lock: <b>ENGAGED</b>\n"
         f"Send <code>/resume</code> when ready to re-enable.\n"
         f"Time: {now_ist}"
     )
@@ -351,6 +359,84 @@ def poll_telegram_once(*, long_poll_seconds: int = 0) -> dict[str, Any]:
         return {"status": "ok", "processed": processed, "replies_sent": replies_sent}
 
 
+_DAILY_REPORT_DATE_KEY = "telegram_last_daily_report_date"
+_WATCHDOG_COOLDOWN_SECONDS = 900.0
+_LAST_WATCHDOG_ALERT_AT = 0.0
+
+
+def build_daily_race_report_text() -> str:
+    """Build combined 4:05 PM IST daily portfolio + 18-strategy NIFTY race digest."""
+    return f"{_build_positions_text()}\n\n{_build_leaderboard_text()}"[:4096]
+
+
+def maybe_send_daily_405pm_report(*, now_ist: Optional[datetime] = None, force: bool = False) -> dict[str, Any]:
+    """Send 4:05 PM IST closing race report once per NSE trading day cleanly."""
+    from datetime import time as dtime
+
+    ensure_db()
+    dt = now_ist or datetime.now(timezone.utc).astimezone(IST)
+    today_str = dt.date().isoformat()
+    if not force:
+        if get_setting(TELEGRAM_ENABLED) == "false":
+            return {"status": "disabled"}
+        if not (get_setting(TELEGRAM_BOT_TOKEN) and get_setting(TELEGRAM_CHAT_ID)):
+            return {"status": "unconfigured"}
+        if not is_trading_day(dt.date()):
+            return {"status": "holiday"}
+        if dt.time() < dtime(16, 5, 0):
+            return {"status": "before_405pm"}
+        if get_setting(_DAILY_REPORT_DATE_KEY) == today_str:
+            return {"status": "already_sent_today", "date": today_str}
+
+    text = build_daily_race_report_text()
+    send_html_message(text)
+    set_setting(_DAILY_REPORT_DATE_KEY, today_str)
+    _RUNTIME_STATUS["last_daily_report_date"] = today_str
+    return {"status": "sent", "date": today_str}
+
+
+def check_background_workers_watchdog() -> list[str]:
+    """Inspect expected worker threads and send a Telegram alarm if an active bot died."""
+    global _LAST_WATCHDOG_ALERT_AT
+    import time
+
+    dead: list[str] = []
+    try:
+        from backend.auto_sell import _WORKER_THREAD as as_th, get_auto_sell_config
+
+        if get_auto_sell_config().get("enabled") and (as_th is None or not as_th.is_alive()):
+            dead.append("Auto-Sell Scheduler")
+    except Exception:
+        pass
+    try:
+        from backend.auto_scanner import _WORKER_THREAD as sc_th, get_auto_scan_config
+
+        if get_auto_scan_config().get("enabled") and (sc_th is None or not sc_th.is_alive()):
+            dead.append("Auto-Scanner Loop")
+    except Exception:
+        pass
+    try:
+        from backend.forward_tester import get_forward_test_config, is_forward_loop_alive
+
+        if get_forward_test_config().get("enabled") and not is_forward_loop_alive():
+            dead.append("Forward Strategy Race Loop")
+    except Exception:
+        pass
+
+    if dead and (time.monotonic() - _LAST_WATCHDOG_ALERT_AT) >= _WATCHDOG_COOLDOWN_SECONDS:
+        try:
+            if get_setting(TELEGRAM_ENABLED) != "false" and get_setting(TELEGRAM_BOT_TOKEN) and get_setting(TELEGRAM_CHAT_ID):
+                send_html_message(
+                    "<b>AquaPro Watchdog Alarm — Worker Stopped</b>\n\n"
+                    f"Stopped workers detected: <b>{html.escape(', '.join(dead))}</b>\n"
+                    "Check backend service logs immediately."
+                )
+                _LAST_WATCHDOG_ALERT_AT = time.monotonic()
+        except Exception:
+            pass
+    return dead
+
+
 def get_telegram_bot_runtime_status() -> dict[str, Any]:
     _reset_runtime_if_db_changed()
     return dict(_RUNTIME_STATUS)
@@ -362,6 +448,11 @@ def _bot_loop() -> None:
     try:
         while not _STOP_EVENT.is_set():
             res = poll_telegram_once(long_poll_seconds=15)
+            try:
+                maybe_send_daily_405pm_report()
+                check_background_workers_watchdog()
+            except Exception as exc:
+                logger.debug("Daily report / watchdog check error: %s", exc)
             wait_sec = 20.0 if res.get("status") in ("disabled", "unconfigured", "error") else 1.5
             _WAKE_EVENT.wait(timeout=wait_sec)
             _WAKE_EVENT.clear()

@@ -124,6 +124,17 @@ export const STRATEGY_NAMES: Record<string, string> = {
   donchian: "Donchian Breakout (20d)",
   bollinger_reversion: "Bollinger Reversion",
   golden_cross: "Golden Cross (20/50)",
+  quality_pullback: "Quality Pullback",
+  rsi_bounce: "RSI Oversold Turn",
+  momentum_leader: "Momentum Leader",
+  quality_value: "Quality Value Zone",
+  sector_leader: "Sector Rotation Leader",
+  delivery_accumulation: "Institutional Accumulation",
+  volatility_squeeze: "Volatility Squeeze",
+  orb_breakout: "ORB Breakout (Intraday)",
+  vwap_bounce: "VWAP Bounce (Intraday)",
+  intraday_momentum: "Intraday Momentum (15m)",
+  scalper_revert: "Scalper Snap-Back (15m)",
 };
 
 function getRatingLabel(winRate: number, avgReturn: number): { label: string; color: string } {

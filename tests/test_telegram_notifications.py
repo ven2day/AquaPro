@@ -172,14 +172,14 @@ class TelegramNotificationTests(IsolatedStateTestCase, unittest.TestCase):
         self.assertFalse(get_auto_sell_config()["enabled"])
 
         resume_msg = dispatch_telegram_command("/resume", "987654321")
-        self.assertIn("Auto-Sell Resumed", resume_msg or "")
+        self.assertIn("Bots Resumed", resume_msg or "")
         self.assertTrue(get_auto_sell_config()["enabled"])
 
         # Telemetry commands return structured HTML digests
         self.assertIn("AquaPro System Status", dispatch_telegram_command("/status", "987654321") or "")
-        self.assertIn("Forward Strategy Leaderboard", dispatch_telegram_command("/leaderboard", "987654321") or "")
+        self.assertIn("Strategy Race vs NIFTY 50", dispatch_telegram_command("/leaderboard", "987654321") or "")
         self.assertIn("Portfolio", dispatch_telegram_command("/positions", "987654321") or "")
-        self.assertIn("Forward Strategy Leaderboard", dispatch_telegram_command("/report", "987654321") or "")
+        self.assertIn("Strategy Race vs NIFTY 50", dispatch_telegram_command("/report", "987654321") or "")
 
         # Polling getUpdates filters unauthorized messages and advances offset cleanly
         updates_payload = [
@@ -198,6 +198,46 @@ class TelegramNotificationTests(IsolatedStateTestCase, unittest.TestCase):
         self.assertTrue(get_auto_sell_config()["enabled"])
         self.assertEqual(get_setting("telegram_last_update_id"), "101")
         self.assertEqual(send_mock.call_count, 1)
+
+    def test_telegram_405pm_daily_report_and_watchdog_alarm(self):
+        from datetime import datetime
+        from backend.auto_sell import save_auto_sell_config
+        from backend.notifications.telegram import save_telegram_settings
+        from backend.notifications.telegram_bot import (
+            check_background_workers_watchdog,
+            maybe_send_daily_405pm_report,
+        )
+        from tradingagents.utils.market_calendar import IST
+
+        save_telegram_settings("123456789:AATESTTOKEN", "987654321", enabled=True, commands_enabled=True)
+
+        before_close = datetime(2026, 12, 18, 15, 30, 0, tzinfo=IST)
+        after_close = datetime(2026, 12, 18, 16, 6, 0, tzinfo=IST)
+
+        with patch("backend.notifications.telegram_bot.send_html_message") as send_mock:
+            r1 = maybe_send_daily_405pm_report(now_ist=before_close)
+            self.assertEqual(r1["status"], "before_405pm")
+            self.assertEqual(send_mock.call_count, 0)
+
+            r2 = maybe_send_daily_405pm_report(now_ist=after_close)
+            self.assertEqual(r2["status"], "sent")
+            self.assertEqual(send_mock.call_count, 1)
+
+            # Idempotent same trading day
+            r3 = maybe_send_daily_405pm_report(now_ist=after_close)
+            self.assertEqual(r3["status"], "already_sent_today")
+            self.assertEqual(send_mock.call_count, 1)
+
+        # Watchdog detects an enabled Auto-Sell loop with dead thread and sends alarm
+        save_auto_sell_config({"enabled": True})
+        with (
+            patch("backend.notifications.telegram_bot.send_html_message") as alarm_mock,
+            patch("backend.notifications.telegram_bot._LAST_WATCHDOG_ALERT_AT", 0.0),
+        ):
+            dead = check_background_workers_watchdog()
+        self.assertIn("Auto-Sell Scheduler", dead)
+        self.assertEqual(alarm_mock.call_count, 1)
+        self.assertIn("Watchdog Alarm", alarm_mock.call_args[0][0])
 
 
 if __name__ == "__main__":

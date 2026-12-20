@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import json
+import os
 import threading
 from typing import Any, Optional
 
@@ -27,10 +28,10 @@ from backend.db import (
 from backend.market_cache import get_history, prefetch_histories
 from backend.quant_risk import estimate_nse_roundtrip_cost
 from backend.scanner import UNIVERSES
-from tradingagents.utils.market_calendar import IST
+from tradingagents.utils.market_calendar import IST, is_trading_day
 from tradingagents.utils.ticker import normalize_ticker
 
-VALID_STRATEGIES: tuple[str, ...] = (
+SWING_STRATEGIES: tuple[str, ...] = (
     "gap",
     "volume",
     "breakout",
@@ -38,7 +39,21 @@ VALID_STRATEGIES: tuple[str, ...] = (
     "donchian",
     "bollinger_reversion",
     "golden_cross",
+    "quality_pullback",
+    "rsi_bounce",
+    "momentum_leader",
+    "quality_value",
+    "sector_leader",
+    "delivery_accumulation",
+    "volatility_squeeze",
 )
+INTRADAY_STRATEGIES: tuple[str, ...] = (
+    "orb_breakout",
+    "vwap_bounce",
+    "intraday_momentum",
+    "scalper_revert",
+)
+VALID_STRATEGIES: tuple[str, ...] = SWING_STRATEGIES + INTRADAY_STRATEGIES
 STRATEGY_LABELS: dict[str, str] = {
     "gap": "Gap Up/Down",
     "volume": "Volume Spike",
@@ -47,6 +62,17 @@ STRATEGY_LABELS: dict[str, str] = {
     "donchian": "Donchian Breakout (20d)",
     "bollinger_reversion": "Bollinger Reversion",
     "golden_cross": "Golden Cross (20/50)",
+    "quality_pullback": "Quality Pullback",
+    "rsi_bounce": "RSI Oversold Turn",
+    "momentum_leader": "Momentum Leader",
+    "quality_value": "Quality Value Zone",
+    "sector_leader": "Sector Rotation Leader",
+    "delivery_accumulation": "Institutional Accumulation",
+    "volatility_squeeze": "Volatility Squeeze",
+    "orb_breakout": "ORB Breakout (Intraday)",
+    "vwap_bounce": "VWAP Bounce (Intraday)",
+    "intraday_momentum": "Intraday Momentum (15m)",
+    "scalper_revert": "Scalper Snap-Back (15m)",
 }
 _STRATEGY_SIGNAL_MAP: dict[tuple[str, str], str] = {
     ("gap", "LONG"): "Gap Up (Held)",
@@ -62,13 +88,39 @@ _STRATEGY_SIGNAL_MAP: dict[tuple[str, str], str] = {
     ("bollinger_reversion", "SHORT"): "Bollinger Reversion (Overbought)",
     ("golden_cross", "LONG"): "Golden Cross (20/50 SMA)",
     ("golden_cross", "SHORT"): "Death Cross (20/50 SMA)",
+    ("quality_pullback", "LONG"): "Quality Pullback Bounce",
+    ("rsi_bounce", "LONG"): "RSI Oversold Rebound",
+    ("rsi_bounce", "SHORT"): "RSI Overbought Rollover",
+    ("momentum_leader", "LONG"): "Momentum Leader",
+    ("quality_value", "LONG"): "Quality Value Zone",
+    ("sector_leader", "LONG"): "Sector Rotation Leader",
+    ("delivery_accumulation", "LONG"): "Institutional Accumulation",
+    ("delivery_accumulation", "SHORT"): "Institutional Distribution",
+    ("volatility_squeeze", "LONG"): "Volatility Squeeze Breakout",
+    ("volatility_squeeze", "SHORT"): "Volatility Squeeze Breakdown",
+    ("orb_breakout", "LONG"): "ORB Breakout (Intraday)",
+    ("orb_breakout", "SHORT"): "ORB Breakdown (Intraday)",
+    ("vwap_bounce", "LONG"): "VWAP Bounce (Intraday)",
+    ("vwap_bounce", "SHORT"): "VWAP Rejection (Intraday)",
+    ("intraday_momentum", "LONG"): "Intraday Momentum Thrust",
+    ("intraday_momentum", "SHORT"): "Intraday Downside Thrust",
+    ("scalper_revert", "LONG"): "Intraday Scalper Snap-Back",
+    ("scalper_revert", "SHORT"): "Intraday Scalper Fade",
 }
+
+DEFAULT_WALLET_CAPITAL_INR = 25000.0
 
 # Qualification gate thresholds before moving a cash-equity strategy from Paper to Live capital
 QUALIFICATION_MIN_CLOSED_TRADES = 30
 QUALIFICATION_MAX_DRAWDOWN_PCT = 15.0
 QUALIFICATION_MIN_PROFIT_FACTOR = 1.15
 QUALIFICATION_MIN_WIN_RATE_PCT = 45.0
+
+_LIVE_SAFETY_KEY = "forward_live_safety"
+_LOOP_LOCK = threading.Lock()
+_STOP_EVENT = threading.Event()
+_WAKE_EVENT = threading.Event()
+_WORKER_THREAD: Optional[threading.Thread] = None
 
 _CONFIG_KEY = "forward_tester_config"
 _RUNTIME_KEY = "forward_tester_runtime"
@@ -84,8 +136,10 @@ def _default_config() -> dict[str, Any]:
         "stop_loss_pct": 3.0,
         "target_pct": 5.0,
         "slippage_pct": 0.15,
-        "max_open_trades": 5,
-        "capital_per_trade": 20000.0,
+        "max_open_trades": 2,
+        "wallet_capital_inr": DEFAULT_WALLET_CAPITAL_INR,
+        "isolated_wallets": True,
+        "capital_per_trade": 12500.0,
         "include_statutory_costs": False,
         "min_adv_cr": 0.0,
         "mirror_to_paper_trades": True,
@@ -93,11 +147,59 @@ def _default_config() -> dict[str, Any]:
     }
 
 
+def _all_known_strategies() -> tuple[dict[str, dict[str, Any]], dict[str, str]]:
+    """Return `(custom_plugins_map, combined_labels)` merging built-in 18 + `my_strategies/`."""
+    from backend.strategy_plugins import load_custom_strategies
+
+    loaded = load_custom_strategies()["plugins"]
+    labels = dict(STRATEGY_LABELS)
+    for sid, p in loaded.items():
+        labels[sid] = str(p.get("name") or sid)
+    return loaded, labels
+
+
 def _normalize_strategies(val: Any) -> list[str]:
+    custom_map, _ = _all_known_strategies()
+    allowed = set(VALID_STRATEGIES) | set(custom_map.keys())
     if not isinstance(val, list):
-        return list(VALID_STRATEGIES)
-    out = [str(s).strip().lower() for s in val if str(s).strip().lower() in VALID_STRATEGIES]
-    return list(dict.fromkeys(out)) or list(VALID_STRATEGIES)
+        return list(VALID_STRATEGIES) + list(custom_map.keys())
+    out = [str(s).strip().lower() for s in val if str(s).strip().lower() in allowed]
+    return list(dict.fromkeys(out)) or (list(VALID_STRATEGIES) + list(custom_map.keys()))
+
+
+def _default_safety_state() -> dict[str, Any]:
+    return {
+        "master_live_unlocked": False,  # Lock 3a: Global live switch (safe by default)
+        "sandbox_only": True,           # Lock 3b: Paper/sandbox guard (must explicitly switch off)
+        "kill_switch_engaged": False,   # Emergency stop (tripped by UI or Telegram /kill)
+        "hard_global_cap_inr": DEFAULT_WALLET_CAPITAL_INR,
+        "armed_strategies": {},         # Lock 2: per-strategy opt-in after Lock 1 passes
+    }
+
+
+def get_live_safety_state() -> dict[str, Any]:
+    ensure_db()
+    state = _default_safety_state()
+    raw = get_setting(_LIVE_SAFETY_KEY)
+    if raw:
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                state.update(parsed)
+        except Exception:
+            pass
+    if not isinstance(state.get("armed_strategies"), dict):
+        state["armed_strategies"] = {}
+    state["master_live_unlocked"] = bool(state.get("master_live_unlocked", False))
+    state["sandbox_only"] = bool(state.get("sandbox_only", True))
+    state["kill_switch_engaged"] = bool(state.get("kill_switch_engaged", False))
+    state["hard_global_cap_inr"] = max(1000.0, min(5000000.0, float(state.get("hard_global_cap_inr") or DEFAULT_WALLET_CAPITAL_INR)))
+    return state
+
+
+def _save_live_safety_state(state: dict[str, Any]) -> dict[str, Any]:
+    set_setting(_LIVE_SAFETY_KEY, json.dumps(state))
+    return get_live_safety_state()
 
 
 def get_forward_test_config() -> dict[str, Any]:
@@ -112,15 +214,18 @@ def get_forward_test_config() -> dict[str, Any]:
         except Exception:
             pass
     cfg["strategies"] = _normalize_strategies(cfg.get("strategies"))
-    cfg["hold_days"] = max(1, min(10, int(cfg.get("hold_days") or 3)))
+    cfg["hold_days"] = max(1, min(15, int(cfg.get("hold_days") or 3)))
     cfg["stop_loss_pct"] = max(0.5, min(20.0, float(cfg.get("stop_loss_pct") or 3.0)))
     cfg["target_pct"] = max(0.5, min(30.0, float(cfg.get("target_pct") or 5.0)))
     cfg["slippage_pct"] = max(0.0, min(2.0, float(cfg.get("slippage_pct") if cfg.get("slippage_pct") is not None else 0.15)))
-    cfg["max_open_trades"] = max(1, min(25, int(cfg.get("max_open_trades") or 5)))
-    cfg["capital_per_trade"] = max(1000.0, min(500000.0, float(cfg.get("capital_per_trade") or 20000.0)))
+    cfg["max_open_trades"] = max(1, min(25, int(cfg.get("max_open_trades") or 2)))
+    cfg["wallet_capital_inr"] = max(5000.0, min(5000000.0, float(cfg.get("wallet_capital_inr") or DEFAULT_WALLET_CAPITAL_INR)))
+    cfg["isolated_wallets"] = bool(cfg.get("isolated_wallets", True))
+    cfg["capital_per_trade"] = max(1000.0, min(500000.0, float(cfg.get("capital_per_trade") or 12500.0)))
     cfg["include_statutory_costs"] = bool(cfg.get("include_statutory_costs", False))
     cfg["min_adv_cr"] = max(0.0, min(500.0, float(cfg.get("min_adv_cr") or 0.0)))
-    cfg["strict_paper_only"] = True  # Paper-only invariant
+    safety = get_live_safety_state()
+    cfg["strict_paper_only"] = not bool(safety.get("master_live_unlocked") and not safety.get("sandbox_only") and not safety.get("kill_switch_engaged"))
     return cfg
 
 
@@ -135,6 +240,8 @@ def save_forward_test_config(updates: dict[str, Any]) -> dict[str, Any]:
         "target_pct",
         "slippage_pct",
         "max_open_trades",
+        "wallet_capital_inr",
+        "isolated_wallets",
         "capital_per_trade",
         "include_statutory_costs",
         "min_adv_cr",
@@ -144,9 +251,9 @@ def save_forward_test_config(updates: dict[str, Any]) -> dict[str, Any]:
             cfg[key] = updates[key]
     cfg["enabled"] = bool(cfg["enabled"])
     cfg["include_statutory_costs"] = bool(cfg.get("include_statutory_costs", False))
+    cfg["isolated_wallets"] = bool(cfg.get("isolated_wallets", True))
     cfg["mirror_to_paper_trades"] = bool(cfg["mirror_to_paper_trades"])
     cfg["universe"] = str(cfg["universe"] or "nifty50").strip().lower()
-    cfg["strict_paper_only"] = True
     set_setting(_CONFIG_KEY, json.dumps(cfg))
     return get_forward_test_config()
 
@@ -195,8 +302,19 @@ def detect_signals_from_frame(
         classify_gap,
         close_breakout_status,
         evaluate_bollinger_reversion,
+        evaluate_delivery_accumulation,
         evaluate_donchian_breakout,
         evaluate_golden_cross,
+        evaluate_intraday_momentum,
+        evaluate_momentum_leader,
+        evaluate_orb_breakout,
+        evaluate_quality_pullback,
+        evaluate_quality_value,
+        evaluate_rsi_bounce,
+        evaluate_scalper_revert,
+        evaluate_sector_leader,
+        evaluate_volatility_squeeze,
+        evaluate_vwap_bounce,
         partial_day_volume_ratio,
         prior_sr_bounds,
     )
@@ -280,6 +398,13 @@ def detect_signals_from_frame(
         ("donchian", evaluate_donchian_breakout(closes, highs, lows, vol_ratio=vol_ratio)),
         ("bollinger_reversion", evaluate_bollinger_reversion(opens, closes)),
         ("golden_cross", evaluate_golden_cross(closes, vol_ratio=vol_ratio)),
+        ("quality_pullback", evaluate_quality_pullback(opens, closes, lows, vol_ratio=vol_ratio)),
+        ("rsi_bounce", evaluate_rsi_bounce(opens, closes)),
+        ("momentum_leader", evaluate_momentum_leader(closes, vol_ratio=vol_ratio)),
+        ("quality_value", evaluate_quality_value(opens, closes, lows)),
+        ("sector_leader", evaluate_sector_leader(closes, highs, vol_ratio=vol_ratio)),
+        ("delivery_accumulation", evaluate_delivery_accumulation(opens, highs, lows, closes, vol_ratio=vol_ratio)),
+        ("volatility_squeeze", evaluate_volatility_squeeze(closes, highs, lows, vol_ratio=vol_ratio)),
     )
     for key, sig in primitive_evals:
         if key in strategies and sig:
@@ -291,11 +416,58 @@ def detect_signals_from_frame(
                     "signal_date": sig_date,
                     "entry_price": round(curr_close, 2),
                     "strength": float(sig["strength"]),
+                    "style": "swing",
                     "setup_details": sig,
                 }
             )
 
     return signals
+
+
+def detect_intraday_signals_from_frame(
+    ticker: str,
+    intraday_df: pd.DataFrame,
+    strategies: list[str],
+) -> list[dict[str, Any]]:
+    """Evaluate 4 intraday cash-equity strategies on 15m session bars (zero lookahead)."""
+    if intraday_df is None or intraday_df.empty or len(intraday_df) < 4:
+        return []
+
+    from backend.signal_primitives import (
+        evaluate_intraday_momentum,
+        evaluate_orb_breakout,
+        evaluate_scalper_revert,
+        evaluate_vwap_bounce,
+    )
+
+    last_ts = intraday_df.index[-1]
+    sig_date = last_ts.strftime("%Y-%m-%d") if hasattr(last_ts, "strftime") else str(last_ts)[:10]
+    curr_close = float(intraday_df["Close"].iloc[-1])
+    if curr_close <= 0:
+        return []
+
+    intraday_evals = (
+        ("orb_breakout", evaluate_orb_breakout(intraday_df)),
+        ("vwap_bounce", evaluate_vwap_bounce(intraday_df)),
+        ("intraday_momentum", evaluate_intraday_momentum(intraday_df)),
+        ("scalper_revert", evaluate_scalper_revert(intraday_df)),
+    )
+    out: list[dict[str, Any]] = []
+    for key, sig in intraday_evals:
+        if key in strategies and sig:
+            out.append(
+                {
+                    "strategy": key,
+                    "ticker": ticker,
+                    "direction": sig["direction"],
+                    "signal_date": sig_date,
+                    "entry_price": round(curr_close, 2),
+                    "strength": float(sig["strength"]),
+                    "style": "intraday",
+                    "setup_details": {**sig, "style": "intraday"},
+                }
+            )
+    return out
 
 
 def _calc_pnl_pct(direction: str, entry: float, mark: float) -> float:
@@ -317,6 +489,16 @@ def _evaluate_open_trade(trade: dict[str, Any], hist: pd.DataFrame) -> dict[str,
     qty = int(trade["quantity"])
     cap = float(trade["capital_allocated"])
     entry_date = str(trade["entry_date"])
+    strat_id = str(trade.get("strategy") or "")
+    raw_details = trade.get("setup_details")
+    if isinstance(raw_details, str):
+        try:
+            raw_details = json.loads(raw_details)
+        except Exception:
+            raw_details = {}
+    is_intraday_trade = (strat_id in INTRADAY_STRATEGIES) or (
+        isinstance(raw_details, dict) and raw_details.get("style") == "intraday"
+    )
 
     bar_dates = _to_bar_dates(hist)
     opens = hist["Open"].to_numpy(dtype=float)
@@ -369,7 +551,10 @@ def _evaluate_open_trade(trade: dict[str, Any], hist: pd.DataFrame) -> dict[str,
                 exit_price = max(tgt_price, b_open) if b_open > tgt_price else tgt_price
                 exit_reason = "TARGET"
 
-        if exit_reason is None and days_held >= hold_target:
+        if exit_reason is None and is_intraday_trade and b_date > entry_date:
+            exit_price = b_close
+            exit_reason = "EOD_EXIT"
+        elif exit_reason is None and days_held >= hold_target:
             exit_price = b_close
             exit_reason = "TIME_EXIT"
 
@@ -505,23 +690,72 @@ def run_forward_test_cycle(
         stocks = resolve_universe_tickers(eff_universe, base_universes=UNIVERSES, default_key="nifty50")
         uni_frames = prefetch_histories(stocks, period="1y", interval="1d", max_workers=8, force_refresh=force_refresh)
 
+        custom_map, all_labels = _all_known_strategies()
+        want_intraday = any(
+            (s in INTRADAY_STRATEGIES) or (s in custom_map and custom_map[s].get("style") == "intraday")
+            for s in eff_strategies
+        )
+        intraday_frames: dict[str, pd.DataFrame] = {}
+        if want_intraday:
+            try:
+                intraday_frames = prefetch_histories(
+                    stocks, period="1mo", interval="15m", max_workers=8, force_refresh=force_refresh
+                )
+            except Exception:
+                intraday_frames = {}
+
         candidates: list[dict[str, Any]] = []
+        swing_customs = [custom_map[s] for s in eff_strategies if s in custom_map and custom_map[s].get("style") != "intraday"]
+        intraday_customs = [custom_map[s] for s in eff_strategies if s in custom_map and custom_map[s].get("style") == "intraday"]
+
         for t in stocks:
             sym = normalize_ticker(t)
+            tkr_up = t.upper()
             df = uni_frames.get(sym)
-            if df is None or df.empty:
-                continue
-            candidates.extend(detect_signals_from_frame(t.upper(), df, eff_strategies))
+            if df is not None and not df.empty:
+                candidates.extend(detect_signals_from_frame(tkr_up, df, eff_strategies))
+                sig_d = df.index[-1].strftime("%Y-%m-%d") if hasattr(df.index[-1], "strftime") else str(df.index[-1])[:10]
+                last_c = float(df["Close"].iloc[-1]) if "Close" in df.columns and not df.empty else 0.0
+                if last_c > 0:
+                    from backend.strategy_plugins import evaluate_custom_strategy
+
+                    for plg in swing_customs:
+                        res = evaluate_custom_strategy(plg, tkr_up, df, sig_d, last_c)
+                        if res:
+                            candidates.append(res)
+
+            if want_intraday:
+                idf = intraday_frames.get(sym)
+                if idf is not None and not idf.empty:
+                    candidates.extend(detect_intraday_signals_from_frame(tkr_up, idf, eff_strategies))
+                    sig_d = idf.index[-1].strftime("%Y-%m-%d") if hasattr(idf.index[-1], "strftime") else str(idf.index[-1])[:10]
+                    last_c = float(idf["Close"].iloc[-1]) if "Close" in idf.columns and not idf.empty else 0.0
+                    if last_c > 0:
+                        from backend.strategy_plugins import evaluate_custom_strategy
+
+                        for plg in intraday_customs:
+                            res = evaluate_custom_strategy(plg, tkr_up, idf, sig_d, last_c)
+                            if res:
+                                candidates.append(res)
 
         candidates.sort(key=lambda c: float(c.get("strength") or 0), reverse=True)
 
         with get_db() as conn:
             remaining_open = conn.execute(
-                "SELECT strategy, ticker FROM forward_test_trades WHERE status = 'open'"
+                "SELECT strategy, ticker, capital_allocated FROM forward_test_trades WHERE status = 'open'"
             ).fetchall()
         active_pairs = {(str(r["strategy"]), str(r["ticker"]).upper()) for r in remaining_open}
+        strat_open_counts: dict[str, int] = {}
+        strat_open_cap: dict[str, float] = {}
+        for r in remaining_open:
+            st_k = str(r["strategy"])
+            strat_open_counts[st_k] = strat_open_counts.get(st_k, 0) + 1
+            strat_open_cap[st_k] = strat_open_cap.get(st_k, 0.0) + float(r["capital_allocated"] or 0.0)
+
         open_count = len(remaining_open)
-        slots_left = max(0, int(cfg["max_open_trades"]) - open_count)
+        global_slots_left = max(0, int(cfg["max_open_trades"]) - open_count)
+        isolated_wallets = bool(cfg.get("isolated_wallets", True))
+        wallet_budget = max(float(cfg.get("wallet_capital_inr") or DEFAULT_WALLET_CAPITAL_INR), float(cfg["capital_per_trade"]))
 
         current_regime: Optional[str] = None
         try:
@@ -540,9 +774,16 @@ def run_forward_test_cycle(
             sig_date = str(cand["signal_date"])
             if (strat, tkr) in active_pairs or (strat, tkr, sig_date) in seen_keys:
                 continue
-            if slots_left <= 0:
-                skipped_cap += 1
-                continue
+
+            if isolated_wallets:
+                cur_cnt = strat_open_counts.get(strat, 0)
+                if cur_cnt >= int(cfg["max_open_trades"]):
+                    skipped_cap += 1
+                    continue
+            else:
+                if global_slots_left <= 0:
+                    skipped_cap += 1
+                    continue
 
             entry_p = float(cand["entry_price"])
             if entry_p <= 0:
@@ -557,12 +798,20 @@ def run_forward_test_cycle(
                 tgt_price = round(entry_p * (1.0 + tgt_pct), 2)
 
             cap_alloc = float(cfg["capital_per_trade"])
+            if isolated_wallets:
+                avail_wallet = max(0.0, wallet_budget - strat_open_cap.get(strat, 0.0))
+                if avail_wallet < entry_p:
+                    skipped_cap += 1
+                    continue
+                cap_alloc = min(cap_alloc, avail_wallet)
+
             qty = max(1, int(cap_alloc / entry_p))
             actual_cap = round(qty * entry_p, 2)
-            hist_df = uni_frames.get(normalize_ticker(tkr))
+            is_intraday = cand.get("style") == "intraday" or (strat in INTRADAY_STRATEGIES)
+            hist_df = intraday_frames.get(normalize_ticker(tkr)) if is_intraday else uni_frames.get(normalize_ticker(tkr))
             cost_info = estimate_nse_roundtrip_cost(
                 actual_cap,
-                mode="delivery",
+                mode=("intraday" if is_intraday else "delivery"),
                 hist=hist_df,
                 custom_slippage_pct=float(cfg["slippage_pct"]),
             )
@@ -580,28 +829,34 @@ def run_forward_test_cycle(
             init_net_inr = round(actual_cap * init_net_pct / 100.0, 2)
             enriched_setup = {
                 **(cand.get("setup_details") or {}),
+                "style": "intraday" if is_intraday else "swing",
+                "zerodha_cost_pct": cost_info["total_cost_pct"],
+                "zerodha_cost_inr": cost_info["total_cost_inr"],
+                "zerodha_breakdown": cost_info["breakdown"],
                 "nse_statutory_cost_pct": cost_info["statutory_cost_pct"],
                 "effective_cost_pct": slippage,
                 "adv_20d_cr": cost_info.get("adv_20d_cr"),
                 "liquidity_flag": cost_info.get("liquidity_flag"),
             }
 
+            hold_target = 1 if is_intraday else (custom_map[strat]["hold_days"] if strat in custom_map else int(cfg["hold_days"]))
+            strat_label = all_labels.get(strat, strat)
             paper_id: Optional[int] = None
             if cfg["mirror_to_paper_trades"]:
                 setup_sig = (cand.get("setup_details") or {}).get("signal_type")
-                sig_name = str(setup_sig or _STRATEGY_SIGNAL_MAP.get((strat, cand["direction"]), STRATEGY_LABELS.get(strat, strat)))
+                sig_name = str(setup_sig or _STRATEGY_SIGNAL_MAP.get((strat, cand["direction"]), strat_label))
                 try:
                     paper_id = add_paper_trade(
                         {
                             "ticker": tkr,
                             "source": "forward_test",
-                            "strategy": f"Forward: {STRATEGY_LABELS.get(strat, strat)}",
+                            "strategy": f"Forward: {strat_label}",
                             "direction": cand["direction"],
                             "signal": "BUY" if cand["direction"] == "LONG" else "SELL",
                             "confidence": "MEDIUM",
                             "triggered_signals": [{"type": sig_name, "direction": "BULLISH" if cand["direction"] == "LONG" else "BEARISH"}],
                             "entry_price": entry_p,
-                            "notes": f"Auto-Paper Forward ({strat}, hold={cfg['hold_days']}d, SL={cfg['stop_loss_pct']}%, Tgt={cfg['target_pct']}%)",
+                            "notes": f"Auto-Paper Forward ({strat}, hold={hold_target}d, SL={cfg['stop_loss_pct']}%, Tgt={cfg['target_pct']}%)",
                             "regime_at_entry": current_regime,
                         }
                     )
@@ -628,7 +883,7 @@ def run_forward_test_cycle(
                         actual_cap,
                         sl_price,
                         tgt_price,
-                        int(cfg["hold_days"]),
+                        hold_target,
                         entry_p,
                         slippage,
                         init_net_pct,
@@ -639,6 +894,18 @@ def run_forward_test_cycle(
                     ),
                 )
                 trade_id = cur.lastrowid
+
+            # Respect 3-lock safety gate for optional live broker routing (only LONG cash buys)
+            live_routed = None
+            if cand["direction"] == "LONG":
+                live_routed = maybe_place_locked_live_buy(
+                    strategy=strat,
+                    ticker=tkr,
+                    quantity=qty,
+                    limit_price=entry_p,
+                    order_notional_inr=actual_cap,
+                    is_intraday=is_intraday,
+                )
 
             opened_now.append(
                 {
@@ -651,11 +918,16 @@ def run_forward_test_cycle(
                     "target_price": tgt_price,
                     "quantity": qty,
                     "signal_date": sig_date,
+                    "style": "intraday" if is_intraday else "swing",
+                    "zerodha_cost_inr": cost_info["total_cost_inr"],
+                    "live_routed": live_routed,
                 }
             )
             active_pairs.add((strat, tkr))
             seen_keys.add((strat, tkr, sig_date))
-            slots_left -= 1
+            strat_open_counts[strat] = strat_open_counts.get(strat, 0) + 1
+            strat_open_cap[strat] = strat_open_cap.get(strat, 0.0) + actual_cap
+            global_slots_left -= 1
 
         now_utc = datetime.now(timezone.utc)
         runtime_info = {
@@ -757,10 +1029,16 @@ def _evaluate_strategy_qualification(
     win_rate: float,
     profit_factor: float,
     max_drawdown_pct: float,
+    alpha_vs_nifty_pct: Optional[float] = None,
+    normalized_return_pct: float = 0.0,
 ) -> dict[str, Any]:
-    """Check whether a strategy meets paper-to-live promotion guardrails."""
+    """Check whether a strategy meets ALL 4 promotion guardrails (30+ trades, beats Nifty, small DD, positive edge)."""
+    beats_nifty = (
+        alpha_vs_nifty_pct > 0.0 if alpha_vs_nifty_pct is not None else normalized_return_pct > 0.0
+    )
     checks = {
         "min_trades_30": closed_trades >= QUALIFICATION_MIN_CLOSED_TRADES,
+        "beats_nifty": beats_nifty,
         "max_dd_ok": closed_trades > 0 and max_drawdown_pct <= QUALIFICATION_MAX_DRAWDOWN_PCT,
         "profit_factor_ok": closed_trades > 0 and profit_factor >= QUALIFICATION_MIN_PROFIT_FACTOR,
         "win_rate_ok": closed_trades > 0 and win_rate >= QUALIFICATION_MIN_WIN_RATE_PCT,
@@ -768,11 +1046,14 @@ def _evaluate_strategy_qualification(
     qualified = all(checks.values())
     progress_pct = min(100, round(closed_trades / QUALIFICATION_MIN_CLOSED_TRADES * 100))
     if qualified:
-        reason = f"Live eligible ({closed_trades} trades, PF {profit_factor:.2f}, DD {max_drawdown_pct:.1f}%)"
+        alpha_txt = f", α {alpha_vs_nifty_pct:+.2f}%" if alpha_vs_nifty_pct is not None else ""
+        reason = f"Live eligible ({closed_trades} trades, PF {profit_factor:.2f}, DD {max_drawdown_pct:.1f}%{alpha_txt})"
     elif closed_trades < QUALIFICATION_MIN_CLOSED_TRADES:
         reason = f"Needs {QUALIFICATION_MIN_CLOSED_TRADES - closed_trades} more closed trades ({closed_trades}/{QUALIFICATION_MIN_CLOSED_TRADES})"
     else:
         failed = []
+        if not checks["beats_nifty"]:
+            failed.append("trails NIFTY 50")
         if not checks["max_dd_ok"]:
             failed.append(f"DD {max_drawdown_pct:.1f}% > {QUALIFICATION_MAX_DRAWDOWN_PCT:.0f}%")
         if not checks["profit_factor_ok"]:
@@ -788,13 +1069,175 @@ def _evaluate_strategy_qualification(
     }
 
 
+def arm_strategy_for_live(
+    strategy: str,
+    *,
+    armed: bool = True,
+    broker: str = "DHAN",
+    hard_cap_inr: float = 10000.0,
+    sandbox_only: bool = True,
+) -> dict[str, Any]:
+    """Lock 2: Arm/disarm a strategy for live orders ONLY after passing Lock 1 (qualification gate)."""
+    sid = str(strategy or "").strip().lower()
+    brk = "KITE" if str(broker or "DHAN").strip().upper() == "KITE" else "DHAN"
+    cap = max(1000.0, min(DEFAULT_WALLET_CAPITAL_INR * 4.0, float(hard_cap_inr or 10000.0)))
+
+    if armed:
+        st = get_forward_test_status(limit=20)
+        entry = (st.get("scorecard") or {}).get(sid)
+        if not entry or not entry.get("qualified_for_live"):
+            why = entry.get("qualification_reason") if entry else "Unknown strategy"
+            raise ValueError(f"Lock 1 blocked live promotion for '{sid}': {why}")
+
+    safety = get_live_safety_state()
+    armed_map = dict(safety.get("armed_strategies") or {})
+    if armed:
+        armed_map[sid] = {
+            "armed": True,
+            "broker": brk,
+            "hard_cap_inr": round(cap, 2),
+            "sandbox_only": bool(sandbox_only),
+            "armed_at_ist": datetime.now(timezone.utc).astimezone(IST).strftime("%Y-%m-%d %H:%M IST"),
+        }
+    else:
+        armed_map.pop(sid, None)
+    safety["armed_strategies"] = armed_map
+    return _save_live_safety_state(safety)
+
+
+def set_master_live_lock(
+    *,
+    master_live_unlocked: Optional[bool] = None,
+    sandbox_only: Optional[bool] = None,
+    hard_global_cap_inr: Optional[float] = None,
+) -> dict[str, Any]:
+    """Lock 3: Control global live execution switch, sandbox flag, and global hard ₹ cap."""
+    safety = get_live_safety_state()
+    if master_live_unlocked is not None:
+        safety["master_live_unlocked"] = bool(master_live_unlocked)
+    if sandbox_only is not None:
+        safety["sandbox_only"] = bool(sandbox_only)
+    if hard_global_cap_inr is not None:
+        safety["hard_global_cap_inr"] = max(1000.0, min(5000000.0, float(hard_global_cap_inr)))
+    return _save_live_safety_state(safety)
+
+
+def engage_kill_switch(engaged: bool = True) -> dict[str, Any]:
+    """Emergency safety brake freezing Lock 3 and locking live auto-buy immediately."""
+    safety = get_live_safety_state()
+    safety["kill_switch_engaged"] = bool(engaged)
+    if engaged:
+        safety["master_live_unlocked"] = False
+    return _save_live_safety_state(safety)
+
+
+def evaluate_live_execution_guardrails(strategy: str, order_notional_inr: float) -> tuple[bool, str, dict[str, Any]]:
+    """Enforce ALL 3 locks + hard ₹ caps before placing any real broker BUY order."""
+    safety = get_live_safety_state()
+    if safety.get("kill_switch_engaged"):
+        return False, "kill_switch_engaged", {}
+    if not safety.get("master_live_unlocked"):
+        return False, "lock3_master_locked", {}
+
+    armed_cfg = (safety.get("armed_strategies") or {}).get(strategy)
+    if not isinstance(armed_cfg, dict) or not armed_cfg.get("armed"):
+        return False, "lock2_not_armed", {}
+
+    # Verify Lock 1 dynamically in case performance degraded since arming
+    st = get_forward_test_status(limit=20)
+    sc = (st.get("scorecard") or {}).get(strategy)
+    if not sc or not sc.get("qualified_for_live"):
+        return False, "lock1_disqualified", {}
+
+    # Hard ₹ cap checks (both per-strategy cap and global cap)
+    with get_db() as conn:
+        open_strat_inr = float(
+            conn.execute(
+                "SELECT COALESCE(SUM(capital_allocated), 0) FROM forward_test_trades WHERE status = 'open' AND strategy = ?",
+                (strategy,),
+            ).fetchone()[0]
+            or 0.0
+        )
+        open_total_inr = float(
+            conn.execute(
+                "SELECT COALESCE(SUM(capital_allocated), 0) FROM forward_test_trades WHERE status = 'open'",
+            ).fetchone()[0]
+            or 0.0
+        )
+    strat_cap = float(armed_cfg.get("hard_cap_inr") or 10000.0)
+    glob_cap = float(safety.get("hard_global_cap_inr") or DEFAULT_WALLET_CAPITAL_INR)
+    if open_strat_inr + order_notional_inr > strat_cap + 1.0:
+        return False, "strategy_hard_cap_exceeded", armed_cfg
+    if open_total_inr + order_notional_inr > glob_cap + 1.0:
+        return False, "global_hard_cap_exceeded", armed_cfg
+
+    is_sandbox = bool(safety.get("sandbox_only", True) or armed_cfg.get("sandbox_only", True))
+    return True, ("sandbox" if is_sandbox else "live"), armed_cfg
+
+
+def maybe_place_locked_live_buy(
+    *,
+    strategy: str,
+    ticker: str,
+    quantity: int,
+    limit_price: float,
+    order_notional_inr: float,
+    is_intraday: bool,
+) -> Optional[dict[str, Any]]:
+    """Place a live/sandbox broker order ONLY when Lock 1 + Lock 2 + Lock 3 + ₹ Cap all clear."""
+    allowed, mode, armed_cfg = evaluate_live_execution_guardrails(strategy, order_notional_inr)
+    if not allowed:
+        return None
+    if mode == "sandbox":
+        return {"status": "SANDBOX_SIMULATED", "broker": armed_cfg.get("broker", "DHAN"), "qty": quantity, "price": limit_price}
+
+    brk = str(armed_cfg.get("broker") or "DHAN").upper()
+    try:
+        if brk == "KITE":
+            from backend.brokers.kite import get_kite_client
+
+            res = get_kite_client().place_order(
+                tradingsymbol=ticker,
+                exchange="NSE",
+                transaction_type="BUY",
+                quantity=quantity,
+                price=limit_price,
+                order_type="LIMIT",
+                product="MIS" if is_intraday else "CNC",
+                validity="DAY",
+                tag=f"AQFT_{strategy[:10]}",
+            )
+            return {"status": "LIVE_PLACED", "broker": "KITE", "order_id": res.get("order_id")}
+        from backend.brokers.dhan import get_dhan_client
+        from backend.brokers.dhan_instruments import resolve_instrument
+
+        inst = resolve_instrument(ticker)
+        if not inst:
+            return {"status": "SKIPPED_NO_INSTRUMENT", "broker": "DHAN"}
+        res = get_dhan_client().place_order(
+            symbol=ticker,
+            security_id=inst.security_id,
+            exchange_segment=inst.exchange_segment,
+            transaction_type="BUY",
+            quantity=quantity,
+            price=limit_price,
+            order_type="LIMIT",
+            product_type="INTRADAY" if is_intraday else "CNC",
+            validity="DAY",
+        )
+        oid = res.get("orderId") or (res.get("data") or {}).get("orderId")
+        return {"status": "LIVE_PLACED", "broker": "DHAN", "order_id": oid}
+    except Exception as exc:
+        return {"status": "LIVE_ERROR", "broker": brk, "error": str(exc)[:120]}
+
+
 def _compute_nifty_benchmark_return(all_rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """Compute NIFTY 50 Buy & Hold return over the forward-test active date span from cache."""
+    """Compute NIFTY 50 Buy & Hold return & daily series over active date span from cache."""
     from backend.market_cache import get_cached_history_only
 
     dates = sorted(str(r.get("signal_date") or "")[:10] for r in all_rows if r.get("signal_date"))
     if not dates:
-        return {"symbol": "NIFTY 50", "benchmark_return_pct": None, "start_date": None, "end_date": None}
+        return {"symbol": "NIFTY 50", "benchmark_return_pct": None, "start_date": None, "end_date": None, "curve": {}}
 
     start_date = dates[0]
     for sym, label in (("^NSEI", "NIFTY 50"), ("NIFTYBEES.NS", "NIFTYBEES")):
@@ -810,19 +1253,74 @@ def _compute_nifty_benchmark_return(all_rows: list[dict[str, Any]]) -> dict[str,
         c1 = float(closes[-1])
         if c0 > 0 and c1 > 0:
             ret = round((c1 - c0) / c0 * 100.0, 2)
+            curve = {
+                idx_dates[i]: round(DEFAULT_WALLET_CAPITAL_INR * float(closes[i]) / c0, 2)
+                for i in range(start_idx, len(closes))
+                if float(closes[i]) > 0
+            }
             return {
                 "symbol": label,
                 "benchmark_return_pct": ret,
                 "start_date": idx_dates[start_idx],
                 "end_date": idx_dates[-1],
+                "curve": curve,
             }
-    return {"symbol": "NIFTY 50", "benchmark_return_pct": None, "start_date": start_date, "end_date": None}
+    return {"symbol": "NIFTY 50", "benchmark_return_pct": None, "start_date": start_date, "end_date": None, "curve": {}}
+
+
+def _build_race_series(
+    all_rows: list[dict[str, Any]],
+    strategy_keys: list[str],
+    wallet_cap: float,
+    bench_curve: dict[str, float],
+) -> dict[str, Any]:
+    """Build synchronized ₹25k cumulative equity curves for active strategies + NIFTY 50."""
+    date_set = set(bench_curve.keys())
+    closed_by_strat_date: dict[str, dict[str, float]] = {}
+    for r in all_rows:
+        if r.get("status") != "closed":
+            continue
+        dt = str(r.get("exit_date") or r.get("signal_date") or "")[:10]
+        if not dt:
+            continue
+        date_set.add(dt)
+        st_k = str(r["strategy"])
+        bucket = closed_by_strat_date.setdefault(st_k, {})
+        bucket[dt] = bucket.get(dt, 0.0) + float(r.get("net_pnl_inr") or 0.0)
+
+    dates = sorted(date_set)
+    if not dates:
+        return {"dates": [], "series": {}}
+
+    series: dict[str, list[float]] = {}
+    if bench_curve:
+        last_b = wallet_cap
+        b_pts: list[float] = []
+        for d in dates:
+            if d in bench_curve:
+                last_b = bench_curve[d]
+            b_pts.append(round(last_b, 2))
+        series["NIFTY_50"] = b_pts
+
+    for sk in strategy_keys:
+        if sk not in closed_by_strat_date and not any(r.get("strategy") == sk for r in all_rows):
+            continue
+        deltas = closed_by_strat_date.get(sk, {})
+        val = wallet_cap
+        pts: list[float] = []
+        for d in dates:
+            val += deltas.get(d, 0.0)
+            pts.append(round(val, 2))
+        series[sk] = pts
+    return {"dates": dates, "series": series}
 
 
 def get_forward_test_status(limit: int = 100) -> dict[str, Any]:
-    """Return full forward-testing config, per-strategy scorecard, benchmark race, and trade ledger."""
+    """Return full forward-testing config, 18+ strategies scorecard, race curves, 3-lock safety, and ledger."""
     ensure_db()
     cfg = get_forward_test_config()
+    custom_map, all_labels = _all_known_strategies()
+    safety = get_live_safety_state()
     runtime: dict[str, Any] = {}
     raw_rt = get_setting(_RUNTIME_KEY)
     if raw_rt:
@@ -834,7 +1332,7 @@ def get_forward_test_status(limit: int = 100) -> dict[str, Any]:
     with get_db() as conn:
         all_rows = [
             dict(r)
-            for r in conn.execute("SELECT * FROM forward_test_trades ORDER BY id DESC LIMIT 500").fetchall()
+            for r in conn.execute("SELECT * FROM forward_test_trades ORDER BY id DESC LIMIT 800").fetchall()
         ]
 
     for r in all_rows:
@@ -844,13 +1342,15 @@ def get_forward_test_status(limit: int = 100) -> dict[str, Any]:
             except Exception:
                 pass
 
-    sleeve_capital_inr = float(cfg.get("capital_per_trade") or 20000.0) * float(cfg.get("max_open_trades") or 5)
+    wallet_cap = float(cfg.get("wallet_capital_inr") or DEFAULT_WALLET_CAPITAL_INR)
     benchmark = _compute_nifty_benchmark_return(all_rows)
-    benchmark["sleeve_capital_inr"] = round(sleeve_capital_inr, 2)
+    bench_curve = benchmark.pop("curve", {})
+    benchmark["sleeve_capital_inr"] = round(wallet_cap, 2)
     bench_ret = benchmark.get("benchmark_return_pct")
 
+    all_strategy_keys = list(VALID_STRATEGIES) + list(custom_map.keys())
     by_strategy: dict[str, dict[str, Any]] = {}
-    for strat in VALID_STRATEGIES:
+    for strat in all_strategy_keys:
         s_rows = [r for r in all_rows if r["strategy"] == strat]
         open_rows = [r for r in s_rows if r["status"] == "open"]
         closed_rows = [r for r in s_rows if r["status"] == "closed"]
@@ -863,27 +1363,45 @@ def get_forward_test_status(limit: int = 100) -> dict[str, Any]:
         avg_gross = round(sum(float(r.get("gross_pnl_pct") or 0) for r in closed_rows) / closed_n, 2) if closed_n else 0.0
         total_net_inr = round(sum(float(r.get("net_pnl_inr") or 0) for r in closed_rows), 2)
         unrealized_inr = round(sum(float(r.get("net_pnl_inr") or 0) for r in open_rows), 2)
+        zerodha_charges_inr = round(
+            sum(
+                float((r.get("setup_details") or {}).get("zerodha_cost_inr") or 0.0)
+                if isinstance(r.get("setup_details"), dict)
+                else 0.0
+                for r in s_rows
+            ),
+            2,
+        )
 
         win_sum = sum(float(r.get("net_pnl_inr") or 0) for r in wins)
         loss_sum = abs(sum(float(r.get("net_pnl_inr") or 0) for r in losses))
         profit_factor = round(win_sum / loss_sum, 2) if loss_sum > 0 else (round(win_sum, 2) if win_sum > 0 else 0.0)
         max_dd_pct = _compute_max_drawdown_pct(closed_rows)
-        normalized_ret_pct = round(((total_net_inr + unrealized_inr) / sleeve_capital_inr) * 100.0, 2) if sleeve_capital_inr > 0 else 0.0
+        normalized_ret_pct = round(((total_net_inr + unrealized_inr) / wallet_cap) * 100.0, 2) if wallet_cap > 0 else 0.0
         alpha_vs_nifty = round(normalized_ret_pct - float(bench_ret), 2) if bench_ret is not None else None
         qual = _evaluate_strategy_qualification(
             closed_trades=closed_n,
             win_rate=win_rate,
             profit_factor=profit_factor,
             max_drawdown_pct=max_dd_pct,
+            alpha_vs_nifty_pct=alpha_vs_nifty,
+            normalized_return_pct=normalized_ret_pct,
         )
 
         exits = {
             reason: sum(1 for r in closed_rows if r.get("exit_reason") == reason)
-            for reason in ("TARGET", "SL", "TIME_EXIT", "MANUAL")
+            for reason in ("TARGET", "SL", "TIME_EXIT", "EOD_EXIT", "MANUAL")
         }
+        style = "intraday" if (strat in INTRADAY_STRATEGIES or (strat in custom_map and custom_map[strat].get("style") == "intraday")) else "swing"
+        armed_info = (safety.get("armed_strategies") or {}).get(strat) or {}
         by_strategy[strat] = {
             "strategy": strat,
-            "label": STRATEGY_LABELS.get(strat, strat),
+            "label": all_labels.get(strat, strat),
+            "style": style,
+            "is_custom": strat in custom_map,
+            "wallet_start_inr": round(wallet_cap, 2),
+            "wallet_value_inr": round(wallet_cap + total_net_inr + unrealized_inr, 2),
+            "zerodha_charges_inr": zerodha_charges_inr,
             "total_trades": len(s_rows),
             "open_trades": len(open_rows),
             "closed_trades": closed_n,
@@ -898,6 +1416,9 @@ def get_forward_test_status(limit: int = 100) -> dict[str, Any]:
             "alpha_vs_nifty_pct": alpha_vs_nifty,
             "profit_factor": profit_factor,
             "max_drawdown_pct": max_dd_pct,
+            "live_armed": bool(armed_info.get("armed")),
+            "live_hard_cap_inr": armed_info.get("hard_cap_inr"),
+            "live_broker": armed_info.get("broker"),
             "exits": exits,
             **qual,
         }
@@ -907,7 +1428,8 @@ def get_forward_test_status(limit: int = 100) -> dict[str, Any]:
     overall_wins = sum(1 for r in closed_all if float(r.get("net_pnl_pct") or 0) > 0)
     realized_total_inr = round(sum(float(r.get("net_pnl_inr") or 0) for r in closed_all), 2)
     unrealized_total_inr = round(sum(float(r.get("net_pnl_inr") or 0) for r in all_rows if r["status"] == "open"), 2)
-    overall_norm_ret = round(((realized_total_inr + unrealized_total_inr) / sleeve_capital_inr) * 100.0, 2) if sleeve_capital_inr > 0 else 0.0
+    active_wallet_count = max(1, sum(1 for sk in all_strategy_keys if any(r.get("strategy") == sk for r in all_rows)))
+    overall_norm_ret = round(((realized_total_inr + unrealized_total_inr) / (wallet_cap * active_wallet_count)) * 100.0, 2) if wallet_cap > 0 else 0.0
     overall = {
         "total_trades": len(all_rows),
         "open_trades": open_total,
@@ -918,14 +1440,64 @@ def get_forward_test_status(limit: int = 100) -> dict[str, Any]:
         "normalized_return_pct": overall_norm_ret,
         "alpha_vs_nifty_pct": round(overall_norm_ret - float(bench_ret), 2) if bench_ret is not None else None,
         "qualified_strategies_count": sum(1 for v in by_strategy.values() if v.get("qualified_for_live")),
+        "beating_nifty_count": sum(1 for v in by_strategy.values() if (v.get("alpha_vs_nifty_pct") or 0) > 0 and v.get("total_trades", 0) > 0),
+        "total_strategies_count": len(all_strategy_keys),
         "max_drawdown_pct": _compute_max_drawdown_pct(closed_all),
     }
 
+    race_series = _build_race_series(all_rows, all_strategy_keys, wallet_cap, bench_curve)
     return {
         "config": cfg,
         "runtime": runtime,
+        "safety": safety,
         "benchmark": benchmark,
         "overall": overall,
         "scorecard": by_strategy,
+        "race_series": race_series,
         "trades": all_rows[:limit],
     }
+
+
+def _forward_loop() -> None:
+    while not _STOP_EVENT.is_set():
+        try:
+            now_ist = datetime.now(timezone.utc).astimezone(IST)
+            cfg = get_forward_test_config()
+            if cfg.get("enabled") and is_trading_day(now_ist.date()) and not get_live_safety_state().get("kill_switch_engaged"):
+                t_now = now_ist.time()
+                from datetime import time as dtime
+
+                if dtime(9, 15, 0) <= t_now <= dtime(15, 35, 0):
+                    run_forward_test_cycle(force_refresh=False)
+        except Exception:
+            pass
+        _WAKE_EVENT.wait(timeout=300.0)
+        _WAKE_EVENT.clear()
+
+
+def is_forward_loop_alive() -> bool:
+    return bool(_WORKER_THREAD is not None and _WORKER_THREAD.is_alive())
+
+
+def start_forward_tester_loop() -> None:
+    global _WORKER_THREAD
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return
+    with _LOOP_LOCK:
+        if _WORKER_THREAD is not None and _WORKER_THREAD.is_alive():
+            return
+        _STOP_EVENT.clear()
+        _WAKE_EVENT.clear()
+        _WORKER_THREAD = threading.Thread(target=_forward_loop, name="forward-tester-loop", daemon=True)
+        _WORKER_THREAD.start()
+
+
+def stop_forward_tester_loop() -> None:
+    global _WORKER_THREAD
+    _STOP_EVENT.set()
+    _WAKE_EVENT.set()
+    with _LOOP_LOCK:
+        th = _WORKER_THREAD
+        _WORKER_THREAD = None
+    if th is not None and th.is_alive():
+        th.join(timeout=3.0)

@@ -11,7 +11,11 @@ from backend.notifications.telegram import (
     save_telegram_settings,
     send_message,
 )
-from backend.notifications.telegram_bot import get_telegram_bot_runtime_status, poll_telegram_once
+from backend.notifications.telegram_bot import (
+    get_telegram_bot_runtime_status,
+    maybe_send_daily_405pm_report,
+    poll_telegram_once,
+)
 
 router = APIRouter(prefix="/api/telegram", tags=["telegram"])
 
@@ -75,3 +79,12 @@ def test_message(data: TelegramTestMessage | None = None):
 def poll_commands():
     """Poll Telegram updates once and dispatch any authorized user commands."""
     return poll_telegram_once(long_poll_seconds=0)
+
+
+@router.post("/daily-report")
+def send_daily_report_now():
+    """Manually send the 4:05 PM IST cash-equity race & portfolio digest via Telegram."""
+    try:
+        return maybe_send_daily_405pm_report(force=True)
+    except Exception as exc:
+        raise _error(exc)

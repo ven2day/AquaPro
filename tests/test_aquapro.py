@@ -946,6 +946,76 @@ def test_cash_equity_playbooks_and_qualification_gate(isolated_home):
     assert status["scorecard"]["donchian"]["qualified_for_live"] is True
     assert status["scorecard"]["gap"]["qualified_for_live"] is False
     assert status["overall"]["qualified_strategies_count"] == 1
+    assert "NIFTY_50" in status["race_series"]["series"]
+    assert "donchian" in status["race_series"]["series"]
+    assert len(ft.SWING_STRATEGIES) == 14 and len(ft.INTRADAY_STRATEGIES) == 4
+
+    # 5. Verify 3-Lock Live Safety Gate + Hard ₹ Cap + Kill Switch
+    with pytest.raises(ValueError, match="Lock 1 blocked"):
+        ft.arm_strategy_for_live("gap", armed=True, hard_cap_inr=10000.0)
+
+    # Disallowed before Lock 2 & Lock 3
+    with patch("backend.market_cache.get_cached_history_only", return_value=nifty_df):
+        ok0, reason0, _ = ft.evaluate_live_execution_guardrails("donchian", 5000.0)
+        assert not ok0 and reason0 == "lock3_master_locked"
+
+        # Arm Lock 2 on qualified strategy + unlock Lock 3 (still sandbox by default!)
+        ft.arm_strategy_for_live("donchian", armed=True, broker="DHAN", hard_cap_inr=8000.0, sandbox_only=True)
+        ok1, reason1, _ = ft.evaluate_live_execution_guardrails("donchian", 5000.0)
+        assert not ok1 and reason1 == "lock3_master_locked"
+
+        ft.set_master_live_lock(master_live_unlocked=True, sandbox_only=True, hard_global_cap_inr=15000.0)
+        ok2, mode2, _ = ft.evaluate_live_execution_guardrails("donchian", 5000.0)
+        assert ok2 and mode2 == "sandbox"
+
+        # Hard ₹ cap enforcement
+        ok_cap, cap_reason, _ = ft.evaluate_live_execution_guardrails("donchian", 9500.0)
+        assert not ok_cap and cap_reason == "strategy_hard_cap_exceeded"
+
+        # Emergency Kill Switch freezes Lock 3 cleanly
+        ft.engage_kill_switch(True)
+        ok_kill, kill_reason, _ = ft.evaluate_live_execution_guardrails("donchian", 5000.0)
+        assert not ok_kill and kill_reason == "kill_switch_engaged"
+
+
+def test_my_strategies_plugin_loader_and_intraday_signals(isolated_home, tmp_path):
+    import numpy as np
+    import pandas as pd
+    import backend.forward_tester as ft
+    from backend.strategy_plugins import evaluate_custom_strategy, load_custom_strategies
+
+    # 1. Valid custom plugin + faulty plugin isolation
+    p_ok = tmp_path / "custom_momentum.py"
+    p_ok.write_text(
+        'STRATEGY_META = {"id": "custom_alpha", "name": "Custom Alpha Edge", "style": "swing", "hold_days": 4}\n'
+        'def generate_signal(ticker, hist):\n'
+        '    return {"direction": "LONG", "strength": 3.2, "signal_type": "Custom Alpha Trigger"}\n'
+    )
+    p_bad = tmp_path / "broken_plugin.py"
+    p_bad.write_text("raise RuntimeError('syntax/runtime error')\n")
+
+    res = load_custom_strategies(plugins_dir=tmp_path)
+    assert "custom_alpha" in res["plugins"]
+    assert len(res["errors"]) == 1 and res["errors"][0]["file"] == "broken_plugin.py"
+
+    df_d = _sample_ohlcv(30, trend="up")
+    ev = evaluate_custom_strategy(res["plugins"]["custom_alpha"], "TCS", df_d, "2026-12-18", 3500.0)
+    assert ev is not None and ev["strategy"] == "custom_alpha" and ev["direction"] == "LONG"
+
+    # 2. Intraday ORB & VWAP Bounce checks on synthetic 15m bars
+    idx15 = pd.date_range("2026-12-18 09:15", periods=6, freq="15min")
+    df15 = pd.DataFrame(
+        {
+            "Open": [100.0, 100.5, 101.0, 101.2, 100.8, 101.5],
+            "High": [101.2, 101.5, 101.4, 101.6, 101.9, 103.5],
+            "Low": [99.8, 100.1, 100.7, 100.9, 100.5, 101.4],
+            "Close": [100.5, 101.1, 101.0, 101.3, 101.4, 103.2],
+            "Volume": [10000.0, 12000.0, 11000.0, 13000.0, 14000.0, 32000.0],
+        },
+        index=idx15,
+    )
+    sigs_15 = ft.detect_intraday_signals_from_frame("INFY", df15, ["orb_breakout", "intraday_momentum"])
+    assert any(s["strategy"] == "orb_breakout" and s["direction"] == "LONG" for s in sigs_15)
 
 
 def test_ai_ops_per_call_cost_and_30usd_budget_limit(isolated_home, monkeypatch):

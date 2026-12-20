@@ -318,3 +318,269 @@ def evaluate_golden_cross(
             "strength": round(2.0 + abs(spread_pct) + min(3.0, vol_ratio), 2),
         }
     return None
+
+
+def evaluate_quality_pullback(
+    opens: Any,
+    closes: Any,
+    lows: Any,
+    vol_ratio: float = 1.0,
+) -> Optional[dict[str, Any]]:
+    """Uptrend quality pullback: SMA50 > SMA200 (or >SMA50) + multi-day dip + bullish bounce candle."""
+    c = np.asarray(closes, dtype=float)
+    o = np.asarray(opens, dtype=float)
+    l = np.asarray(lows, dtype=float)
+    if len(c) < 60 or len(o) != len(c) or len(l) != len(c):
+        return None
+    cur_c, cur_o = float(c[-1]), float(o[-1])
+    sma20 = float(np.mean(c[-20:]))
+    sma50 = float(np.mean(c[-50:]))
+    sma200 = float(np.mean(c[-min(200, len(c)):]))
+    if not (cur_c > 0 and sma50 > 0 and sma200 > 0):
+        return None
+    # Uptrend intact, short dip near/below 20-DMA followed by green reversal bar
+    if cur_c > sma50 and sma50 >= sma200 * 0.99 and float(l[-1]) <= sma20 * 1.01 and cur_c > cur_o and float(c[-2]) < float(c[-4]):
+        pct = (cur_c - cur_o) / cur_o * 100.0
+        return {
+            "direction": "LONG",
+            "type": "Quality Pullback Bounce",
+            "strength": round(1.5 + pct + min(2.0, vol_ratio), 2),
+        }
+    return None
+
+
+def evaluate_rsi_bounce(opens: Any, closes: Any) -> Optional[dict[str, Any]]:
+    """Wilder RSI(14) turning back above 30 (LONG) or dropping below 70 (SHORT)."""
+    c = np.asarray(closes, dtype=float)
+    o = np.asarray(opens, dtype=float)
+    if len(c) < 20 or len(o) != len(c):
+        return None
+    rsi_now = wilder_rsi(c, period=14)
+    rsi_prev = wilder_rsi(c[:-1], period=14)
+    if rsi_now is None or rsi_prev is None:
+        return None
+    if rsi_prev < 32.0 and rsi_now >= 32.0 and float(c[-1]) > float(o[-1]):
+        return {"direction": "LONG", "type": "RSI Oversold Rebound", "rsi14": round(rsi_now, 1), "strength": round(35.0 - rsi_prev + 1.0, 2)}
+    if rsi_prev > 72.0 and rsi_now <= 70.0 and float(c[-1]) < float(o[-1]):
+        return {"direction": "SHORT", "type": "RSI Overbought Rollover", "rsi14": round(rsi_now, 1), "strength": round(rsi_prev - 68.0 + 1.0, 2)}
+    return None
+
+
+def evaluate_momentum_leader(closes: Any, vol_ratio: float = 1.0) -> Optional[dict[str, Any]]:
+    """Strong 20d + 60d cash-equity trend momentum continuation."""
+    c = np.asarray(closes, dtype=float)
+    if len(c) < 62:
+        return None
+    cur_c = float(c[-1])
+    c20 = float(c[-21])
+    c60 = float(c[-61])
+    sma20 = float(np.mean(c[-20:]))
+    if cur_c <= 0 or c20 <= 0 or c60 <= 0:
+        return None
+    ret20 = (cur_c - c20) / c20 * 100.0
+    ret60 = (cur_c - c60) / c60 * 100.0
+    if ret20 >= 6.0 and ret60 >= 12.0 and cur_c > sma20 and vol_ratio >= 1.1:
+        return {
+            "direction": "LONG",
+            "type": "Momentum Leader",
+            "ret20_pct": round(ret20, 2),
+            "ret60_pct": round(ret60, 2),
+            "strength": round(ret20 / 4.0 + min(3.0, vol_ratio), 2),
+        }
+    return None
+
+
+def evaluate_quality_value(opens: Any, closes: Any, lows: Any) -> Optional[dict[str, Any]]:
+    """Low-volatility quality stock trading near lower 52-week/60-day range while above 200d support."""
+    c = np.asarray(closes, dtype=float)
+    o = np.asarray(opens, dtype=float)
+    l = np.asarray(lows, dtype=float)
+    if len(c) < 65 or len(o) != len(c):
+        return None
+    cur_c, cur_o = float(c[-1]), float(o[-1])
+    lo60 = float(np.min(l[-61:-1]))
+    hi60 = float(np.max(c[-61:-1]))
+    sma200 = float(np.mean(c[-min(200, len(c)):]))
+    if lo60 <= 0 or hi60 <= lo60 or sma200 <= 0:
+        return None
+    pos_in_range = (cur_c - lo60) / (hi60 - lo60)
+    if 0.0 <= pos_in_range <= 0.28 and cur_c >= sma200 * 0.98 and cur_c > cur_o:
+        return {"direction": "LONG", "type": "Quality Value Zone", "range_pos": round(pos_in_range, 2), "strength": round((0.35 - pos_in_range) * 10.0, 2)}
+    return None
+
+
+def evaluate_sector_leader(closes: Any, highs: Any, vol_ratio: float = 1.0) -> Optional[dict[str, Any]]:
+    """Short-term relative strength breakout within leading sectors (5d impulse + 20d high test)."""
+    c = np.asarray(closes, dtype=float)
+    h = np.asarray(highs, dtype=float)
+    if len(c) < 25 or len(h) != len(c):
+        return None
+    cur_c = float(c[-1])
+    c5 = float(c[-6])
+    hi20 = float(np.max(h[-21:-1]))
+    if cur_c <= 0 or c5 <= 0 or hi20 <= 0:
+        return None
+    ret5 = (cur_c - c5) / c5 * 100.0
+    if ret5 >= 3.0 and cur_c >= hi20 * 0.995 and vol_ratio >= 1.25:
+        return {"direction": "LONG", "type": "Sector Rotation Leader", "ret5_pct": round(ret5, 2), "strength": round(ret5 + vol_ratio, 2)}
+    return None
+
+
+def evaluate_delivery_accumulation(
+    opens: Any,
+    highs: Any,
+    lows: Any,
+    closes: Any,
+    vol_ratio: float = 1.0,
+) -> Optional[dict[str, Any]]:
+    """High-volume strong close near bar high (accumulation footprint) or low (distribution)."""
+    c = np.asarray(closes, dtype=float)
+    o = np.asarray(opens, dtype=float)
+    h = np.asarray(highs, dtype=float)
+    l = np.asarray(lows, dtype=float)
+    if len(c) < 22:
+        return None
+    rng = float(h[-1] - l[-1])
+    if rng <= 0 or float(c[-1]) <= 0:
+        return None
+    close_loc = (float(c[-1]) - float(l[-1])) / rng
+    if vol_ratio >= 1.8 and close_loc >= 0.78 and float(c[-1]) > float(o[-1]):
+        return {"direction": "LONG", "type": "Institutional Accumulation", "close_loc": round(close_loc, 2), "strength": round(vol_ratio + close_loc * 2.0, 2)}
+    if vol_ratio >= 1.8 and close_loc <= 0.22 and float(c[-1]) < float(o[-1]):
+        return {"direction": "SHORT", "type": "Institutional Distribution", "close_loc": round(close_loc, 2), "strength": round(vol_ratio + (1.0 - close_loc) * 2.0, 2)}
+    return None
+
+
+def evaluate_volatility_squeeze(
+    closes: Any,
+    highs: Any,
+    lows: Any,
+    vol_ratio: float = 1.0,
+) -> Optional[dict[str, Any]]:
+    """Bollinger/Range squeeze expansion: narrow 10d volatility breaking above 20d high."""
+    c = np.asarray(closes, dtype=float)
+    h = np.asarray(highs, dtype=float)
+    l = np.asarray(lows, dtype=float)
+    if len(c) < 25:
+        return None
+    std_recent = float(np.std(c[-11:-1]))
+    std_prior = float(np.std(c[-22:-11]))
+    hi10 = float(np.max(h[-11:-1]))
+    lo10 = float(np.min(l[-11:-1]))
+    if std_prior <= 0 or hi10 <= 0 or lo10 <= 0:
+        return None
+    squeezed = std_recent <= std_prior * 0.78
+    cur_c = float(c[-1])
+    if squeezed and cur_c > hi10 and vol_ratio >= 1.1:
+        return {"direction": "LONG", "type": "Volatility Squeeze Breakout", "strength": round(2.5 + vol_ratio, 2)}
+    if squeezed and cur_c < lo10 and vol_ratio >= 1.1:
+        return {"direction": "SHORT", "type": "Volatility Squeeze Breakdown", "strength": round(2.5 + vol_ratio, 2)}
+    return None
+
+
+def _session_slice_intraday(df: Any) -> Any:
+    """Slice rows matching latest trading date in an intraday DataFrame."""
+    if df is None or getattr(df, "empty", True) or len(df) < 3:
+        return None
+    try:
+        idx = df.index
+        last_day = idx[-1].date() if hasattr(idx[-1], "date") else str(idx[-1])[:10]
+        if hasattr(idx[-1], "date"):
+            mask = [getattr(ts, "date", lambda: None)() == last_day for ts in idx]
+        else:
+            mask = [str(ts)[:10] == last_day for ts in idx]
+        sess = df[mask]
+        return sess if len(sess) >= 2 else None
+    except Exception:
+        return None
+
+
+def _intraday_vwap(sess: Any) -> float:
+    h = sess["High"].to_numpy(dtype=float)
+    l = sess["Low"].to_numpy(dtype=float)
+    c = sess["Close"].to_numpy(dtype=float)
+    v = sess["Volume"].fillna(0).to_numpy(dtype=float) if "Volume" in sess.columns else np.ones(len(c))
+    typ = (h + l + c) / 3.0
+    tot_v = float(np.sum(v))
+    if tot_v > 0:
+        vwap = float(np.sum(typ * v) / tot_v)
+        if math.isfinite(vwap) and vwap > 0:
+            return vwap
+    return float(np.mean(typ))
+
+
+def evaluate_orb_breakout(intraday_df: Any) -> Optional[dict[str, Any]]:
+    """Intraday Opening Range Breakout (first 2 bars ORB high/low on 15m)."""
+    sess = _session_slice_intraday(intraday_df)
+    if sess is None or len(sess) < 3:
+        return None
+    orb_bars = sess.iloc[:2]
+    orb_hi = float(orb_bars["High"].max())
+    orb_lo = float(orb_bars["Low"].min())
+    cur_c = float(sess["Close"].iloc[-1])
+    prev_c = float(sess["Close"].iloc[-2])
+    if orb_hi <= 0 or orb_lo <= 0 or cur_c <= 0:
+        return None
+    if cur_c > orb_hi and prev_c <= orb_hi:
+        pct = (cur_c - orb_hi) / orb_hi * 100.0
+        return {"direction": "LONG", "type": "ORB Breakout (Intraday)", "orb_high": round(orb_hi, 2), "strength": round(2.0 + pct, 2)}
+    if cur_c < orb_lo and prev_c >= orb_lo:
+        pct = (orb_lo - cur_c) / orb_lo * 100.0
+        return {"direction": "SHORT", "type": "ORB Breakdown (Intraday)", "orb_low": round(orb_lo, 2), "strength": round(2.0 + pct, 2)}
+    return None
+
+
+def evaluate_vwap_bounce(intraday_df: Any) -> Optional[dict[str, Any]]:
+    """Intraday VWAP Bounce: bar low tests session VWAP and closes above VWAP."""
+    sess = _session_slice_intraday(intraday_df)
+    if sess is None or len(sess) < 4:
+        return None
+    vwap = _intraday_vwap(sess)
+    cur_c = float(sess["Close"].iloc[-1])
+    cur_o = float(sess["Open"].iloc[-1])
+    cur_l = float(sess["Low"].iloc[-1])
+    cur_h = float(sess["High"].iloc[-1])
+    if vwap <= 0 or cur_c <= 0:
+        return None
+    if cur_l <= vwap * 1.003 and cur_c > vwap and cur_c > cur_o:
+        return {"direction": "LONG", "type": "VWAP Bounce (Intraday)", "vwap": round(vwap, 2), "strength": round(2.2 + (cur_c - vwap) / vwap * 100.0, 2)}
+    if cur_h >= vwap * 0.997 and cur_c < vwap and cur_c < cur_o:
+        return {"direction": "SHORT", "type": "VWAP Rejection (Intraday)", "vwap": round(vwap, 2), "strength": round(2.2 + (vwap - cur_c) / vwap * 100.0, 2)}
+    return None
+
+
+def evaluate_intraday_momentum(intraday_df: Any) -> Optional[dict[str, Any]]:
+    """Intraday Momentum: 3 consecutive aligned 15m closes with VWAP & volume thrust."""
+    sess = _session_slice_intraday(intraday_df)
+    if sess is None or len(sess) < 4:
+        return None
+    vwap = _intraday_vwap(sess)
+    c = sess["Close"].to_numpy(dtype=float)
+    vols = sess["Volume"].fillna(0).to_numpy(dtype=float)
+    vr, _, _ = partial_day_volume_ratio(vols, float(vols[-1]), is_intraday=True)
+    if c[-1] > c[-2] > c[-3] > c[-4] and float(c[-1]) > vwap and vr >= 1.2:
+        move = (float(c[-1]) - float(c[-4])) / float(c[-4]) * 100.0
+        return {"direction": "LONG", "type": "Intraday Momentum Thrust", "strength": round(move + vr, 2)}
+    if c[-1] < c[-2] < c[-3] < c[-4] and float(c[-1]) < vwap and vr >= 1.2:
+        move = (float(c[-4]) - float(c[-1])) / float(c[-4]) * 100.0
+        return {"direction": "SHORT", "type": "Intraday Downside Thrust", "strength": round(move + vr, 2)}
+    return None
+
+
+def evaluate_scalper_revert(intraday_df: Any) -> Optional[dict[str, Any]]:
+    """Intraday mean-reversion scalper when price snaps back after >1.2% VWAP stretch."""
+    sess = _session_slice_intraday(intraday_df)
+    if sess is None or len(sess) < 5:
+        return None
+    vwap = _intraday_vwap(sess)
+    cur_c = float(sess["Close"].iloc[-1])
+    cur_o = float(sess["Open"].iloc[-1])
+    prev_l = float(sess["Low"].iloc[-2])
+    prev_h = float(sess["High"].iloc[-2])
+    if vwap <= 0 or cur_c <= 0:
+        return None
+    if prev_l <= vwap * 0.988 and cur_c > cur_o and cur_c > float(sess["Close"].iloc[-2]):
+        return {"direction": "LONG", "type": "Intraday Scalper Snap-Back", "vwap": round(vwap, 2), "strength": round(2.0 + (vwap - prev_l) / vwap * 50.0, 2)}
+    if prev_h >= vwap * 1.012 and cur_c < cur_o and cur_c < float(sess["Close"].iloc[-2]):
+        return {"direction": "SHORT", "type": "Intraday Scalper Fade", "vwap": round(vwap, 2), "strength": round(2.0 + (prev_h - vwap) / vwap * 50.0, 2)}
+    return None

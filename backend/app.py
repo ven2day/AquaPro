@@ -37,11 +37,13 @@ async def lifespan(app: FastAPI):
     # Auto-authenticate DhanHQ v2 if totp_pin credentials are configured
     from backend.brokers.dhan_auth import ensure_dhan_token_on_startup
     ensure_dhan_token_on_startup()
+    from backend.forward_tester import start_forward_tester_loop, stop_forward_tester_loop
     from backend.notifications.telegram_bot import start_telegram_bot_loop, stop_telegram_bot_loop
 
     start_live_cache_refresher()
     start_auto_scanner_loop()
     start_auto_sell_loop()
+    start_forward_tester_loop()
     start_telegram_bot_loop()
     if not os.environ.get("PYTEST_CURRENT_TEST"):
         import threading
@@ -84,6 +86,7 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         stop_telegram_bot_loop()
+        stop_forward_tester_loop()
         stop_auto_sell_loop()
         stop_auto_scanner_loop()
         stop_live_cache_refresher()
