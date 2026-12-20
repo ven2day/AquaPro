@@ -15,10 +15,11 @@ Enforces per-process token-bucket pacing & concurrency limits from DhanConfig.
 from __future__ import annotations
 
 import asyncio
-import threading
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
 import time
 from datetime import date, datetime, timedelta
-from typing import Any, Iterable, Optional
+from typing import Any, AsyncIterator, Iterable, Optional
 
 import httpx
 import pandas as pd
@@ -53,35 +54,59 @@ class DhanApiError(RuntimeError):
     """Raised when a DhanHQ v2 Data/Portfolio API request fails."""
 
 
+DHAN_PUBLISHED_MAX_CONCURRENT = 5
+metrics: dict[str, int] = {"rate_limit_waits": 0}
+
+
+def get_dhan_metrics() -> dict[str, int]:
+    return dict(metrics)
+
+
+@dataclass
+class _LoopLimiterState:
+    sem_limit: int
+    sem: asyncio.Semaphore
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    next_slot: float = 0.0
+
+
 class _RateLimiter:
-    """Thread-safe pacing & concurrency limiter respecting Dhan's 5 req/s ceiling."""
+    """Async Semaphore + token-bucket pacing limiter respecting Dhan API limits."""
 
     def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._last_ts = 0.0
-        self._sem_limit = 2
-        self._sem = threading.Semaphore(2)
+        self._states: dict[asyncio.AbstractEventLoop, _LoopLimiterState] = {}
 
-    def acquire(self, max_rps: float, max_concurrent: int):
-        with self._lock:
-            if max_concurrent != self._sem_limit:
-                self._sem_limit = max(1, max_concurrent)
-                self._sem = threading.Semaphore(self._sem_limit)
-        self._sem.acquire()
+    def _get_state(self, max_concurrent: int) -> _LoopLimiterState:
+        loop = asyncio.get_running_loop()
+        for dead in [lp for lp in self._states if lp.is_closed()]:
+            self._states.pop(dead, None)
+        capped = max(1, min(int(max_concurrent), DHAN_PUBLISHED_MAX_CONCURRENT))
+        state = self._states.get(loop)
+        if state is None or state.sem_limit != capped:
+            state = _LoopLimiterState(sem_limit=capped, sem=asyncio.Semaphore(capped))
+            self._states[loop] = state
+        return state
+
+    @asynccontextmanager
+    async def slot(self, max_rps: float, max_concurrent: int) -> AsyncIterator[None]:
+        state = self._get_state(max_concurrent)
+        interval = 1.0 / max(0.5, float(max_rps))
+        async with state.lock:
+            now = time.monotonic()
+            if state.next_slot <= now:
+                state.next_slot = now + interval
+                wait_s = 0.0
+            else:
+                wait_s = state.next_slot - now
+                state.next_slot += interval
+        if wait_s > 0:
+            metrics["rate_limit_waits"] += 1
+            await asyncio.sleep(wait_s)
+        await state.sem.acquire()
         try:
-            min_interval = 1.0 / max(0.5, max_rps)
-            with self._lock:
-                now = time.monotonic()
-                wait = min_interval - (now - self._last_ts)
-                if wait > 0:
-                    time.sleep(wait)
-                self._last_ts = time.monotonic()
-        except Exception:
-            self._sem.release()
-            raise
-
-    def release(self) -> None:
-        self._sem.release()
+            yield
+        finally:
+            state.sem.release()
 
 
 _LIMITER = _RateLimiter()
@@ -197,24 +222,22 @@ class DhanClient:
         attempts = self.cfg.max_attempts if retry_transient else 1
         last_err: Optional[Exception] = None
         for attempt in range(attempts):
-            await asyncio.to_thread(_LIMITER.acquire, self.cfg.max_requests_per_second, self.cfg.max_concurrent_requests)
             try:
-                client = get_dhan_http_client()
-                resp = await client.request(
-                    method=method.upper(),
-                    url=url,
-                    json=body,
-                    headers=self._headers(),
-                    timeout=timeout,
-                )
+                async with _LIMITER.slot(self.cfg.max_requests_per_second, self.cfg.max_concurrent_requests):
+                    client = get_dhan_http_client()
+                    resp = await client.request(
+                        method=method.upper(),
+                        url=url,
+                        json=body,
+                        headers=self._headers(),
+                        timeout=timeout,
+                    )
             except Exception as exc:
                 last_err = exc
                 if attempt + 1 < attempts:
                     await asyncio.sleep(0.4 * (2 ** attempt))
                     continue
                 raise DhanApiError(f"Dhan request failed ({endpoint}): {exc}") from exc
-            finally:
-                _LIMITER.release()
 
             try:
                 data = resp.json()
