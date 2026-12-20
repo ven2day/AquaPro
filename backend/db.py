@@ -422,6 +422,16 @@ def ensure_db():
                 created_at TEXT DEFAULT (datetime('now'))
             );
 
+            -- AquaPro: Persisted daily risk state (L1 daily loss & trade count)
+            CREATE TABLE IF NOT EXISTS risk_daily_state (
+                account_id TEXT NOT NULL,
+                trading_day TEXT NOT NULL,
+                day_pnl_pct REAL NOT NULL DEFAULT 0.0,
+                day_trades INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT DEFAULT (datetime('now')),
+                PRIMARY KEY (account_id, trading_day)
+            );
+
             -- AquaPro: Autonomous Multi-Persona Trading Floor accounts
             CREATE TABLE IF NOT EXISTS aquapro_floor_accounts (
                 name TEXT PRIMARY KEY,

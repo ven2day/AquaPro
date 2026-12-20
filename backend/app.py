@@ -125,6 +125,9 @@ def check_nse_holiday_calendar(today: object = None) -> None:
 async def lifespan(app: FastAPI):
     check_nse_holiday_calendar()
     ensure_db()
+    from aquapro.risk_state import rollover_risk_states
+
+    rollover_risk_states()
     from aquapro.trading_floor import FloorAccount
 
     FloorAccount.ensure_defaults()

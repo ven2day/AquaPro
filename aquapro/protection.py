@@ -155,8 +155,8 @@ def evaluate_protection(
     market: dict[str, Any],
     ai_consensus: Optional[dict[str, Any]] = None,
     sec_health: Optional[dict[str, dict[str, Any]]] = None,
-    day_pnl_pct: float = 0.0,
-    day_trades: int = 0,
+    day_pnl_pct: Optional[float] = None,
+    day_trades: Optional[int] = None,
     max_daily_loss_pct: float = 3.0,
     max_trades_day: int = 4,
     profit_target_pct: float = 12.0,
@@ -165,8 +165,24 @@ def evaluate_protection(
     enforce_hard_stop: bool = True,
     hard_stop_loss_pct: float = 10.0,
     atr: Optional[float] = None,
+    account_id: str = "default",
 ) -> dict[str, Any]:
     """8-Layer Capital-Protection Decision Engine."""
+    if day_pnl_pct is None or day_trades is None:
+        try:
+            from aquapro.risk_state import RiskStateStore
+
+            persisted = RiskStateStore(account_id).get(account_id)
+            if day_pnl_pct is None:
+                day_pnl_pct = float(persisted.get("day_pnl_pct", 0.0))
+            if day_trades is None:
+                day_trades = int(persisted.get("day_trades", 0))
+        except Exception:
+            if day_pnl_pct is None:
+                day_pnl_pct = 0.0
+            if day_trades is None:
+                day_trades = 0
+
     pp = float(position.get("pnl_pct", 0.0))
     cat = position.get("category", "NO_POSITION")
     regime = (market.get("regime") or "SIDEWAYS").upper()
