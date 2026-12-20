@@ -533,31 +533,36 @@ def _evaluate_stock_at_index(
     else:
         atr14 = max(current_close * 0.015, float(highs[target_idx_pos] - lows[target_idx_pos]))
 
+    from backend.signal_primitives import prior_sr_bounds
+
+    entry_limit = round(current_close, 2)
     swing_low_5 = float(np.min(lows[max(0, target_idx_pos - 4) : target_idx_pos + 1]))
     swing_high_5 = float(np.max(highs[max(0, target_idx_pos - 4) : target_idx_pos + 1]))
-    recent_low = float(np.min(lows[max(0, target_idx_pos - 59) : target_idx_pos + 1]))
-    recent_high = float(np.max(highs[max(0, target_idx_pos - 59) : target_idx_pos + 1]))
+    recent_high, recent_low = prior_sr_bounds(
+        highs[: target_idx_pos + 1],
+        lows[: target_idx_pos + 1],
+        lookback=60,
+    )
 
     if direction == 1:
         if is_intraday:
-            sl_raw = max(swing_low_5 * 0.996, current_close - 1.2 * atr14)
-            stop_loss = round(max(current_close * 0.96, min(sl_raw, current_close * 0.992)), 2)
+            sl_raw = max(swing_low_5 * 0.996, entry_limit - 1.2 * atr14)
+            stop_loss = round(max(entry_limit * 0.96, min(sl_raw, entry_limit * 0.992)), 2)
         else:
-            sl_raw = max(recent_low * 0.99, current_close - 1.5 * atr14)
-            stop_loss = round(min(sl_raw, current_close * 0.985), 2)
-        risk = max(current_close - stop_loss, current_close * 0.008)
-        target_1 = round(current_close + 1.5 * risk, 2)
-        target_2 = round(current_close + 2.5 * risk, 2)
+            sl_raw = max(recent_low * 0.99, entry_limit - 1.5 * atr14)
+            stop_loss = round(min(sl_raw, entry_limit * 0.985), 2)
+        risk = max(entry_limit - stop_loss, entry_limit * 0.008)
+        target_1 = round(entry_limit + 1.5 * risk, 2)
+        target_2 = round(entry_limit + (2.5 if is_intraday else 2.0) * risk, 2)
     else:
         if is_intraday:
-            sl_raw = min(swing_high_5 * 1.004, current_close + 1.2 * atr14)
-            stop_loss = round(min(current_close * 1.04, max(sl_raw, current_close * 1.008)), 2)
+            sl_raw = min(swing_high_5 * 1.004, entry_limit + 1.2 * atr14)
         else:
-            sl_raw = min(recent_high * 1.01, current_close + 1.5 * atr14)
-            stop_loss = round(max(sl_raw, current_close * 1.015), 2)
-        risk = max(stop_loss - current_close, current_close * 0.008)
-        target_1 = round(current_close - 1.5 * risk, 2)
-        target_2 = round(current_close - 2.5 * risk, 2)
+            sl_raw = min(swing_high_5 * 1.004, entry_limit + 1.5 * atr14)
+        stop_loss = round(min(entry_limit * 1.04, max(sl_raw, entry_limit * 1.008)), 2)
+        risk = max(stop_loss - entry_limit, entry_limit * 0.008)
+        target_1 = round(entry_limit - 1.5 * risk, 2)
+        target_2 = round(entry_limit - (2.5 if is_intraday else 2.0) * risk, 2)
 
     # Strictly causal Order Block detection up to target_idx_pos
     eff_sl_mode = "ob_anchored" if (sl_mode or "atr").strip().lower() == "ob_anchored" else "atr"
