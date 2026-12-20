@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import struct
 import tempfile
 from unittest.mock import MagicMock, patch
@@ -166,17 +167,17 @@ def test_dhan_five_data_apis_and_market_cache_preference(dhan_env):
             assert len(df) == 60
             assert "Close" in df.columns
 
-        ci = client.get_company_info("RELIANCE")
+        ci = asyncio.run(client.get_company_info("RELIANCE"))
         assert ci["RATIOS"]["pe"] == 25.1
 
-        ti = client.get_technical_indicators("RELIANCE")
+        ti = asyncio.run(client.get_technical_indicators("RELIANCE"))
         assert ti["RSI_14"]["value"] == 58.2
         assert len(ALL_24_DHAN_INDICATORS) == 24
 
-        mv = client.get_market_movers()
+        mv = asyncio.run(client.get_market_movers())
         assert mv["data"][0]["symbol"] == "RELIANCE"
 
-        nw = client.get_news_headlines(stock_symbols=["RELIANCE"])
+        nw = asyncio.run(client.get_news_headlines(stock_symbols=["RELIANCE"]))
         assert nw["data"]["latestNews"][0]["sentiment"] == "POSITIVE"
 
 

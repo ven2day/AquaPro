@@ -90,6 +90,14 @@ async def lifespan(app: FastAPI):
         stop_auto_sell_loop()
         stop_auto_scanner_loop()
         stop_live_cache_refresher()
+        try:
+            from backend.brokers.dhan import close_dhan_http_client
+            from backend.brokers.kite import close_kite_http_client
+
+            await close_dhan_http_client()
+            await close_kite_http_client()
+        except Exception:
+            pass
 
 
 app = FastAPI(

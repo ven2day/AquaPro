@@ -848,13 +848,14 @@ def analyze_symbol_technicals(
             result["data_source"] = str(meta["source"])
     if include_dhan:
         try:
+            from backend.brokers._loop import run_sync
             from backend.brokers.dhan import dhan_ready, get_dhan_client
             if dhan_ready():
                 from backend.fast_store import fast_get, fast_set
                 dhan_cache_key = f"dhan:tech:{norm_sym}:D"
                 dhan_ind = None if force_refresh else fast_get(dhan_cache_key)
                 if dhan_ind is None:
-                    dhan_ind = get_dhan_client().get_technical_indicators(symbol, timeframe="D")
+                    dhan_ind = run_sync(get_dhan_client().get_technical_indicators(symbol, timeframe="D"))
                     if dhan_ind:
                         fast_set(dhan_cache_key, dhan_ind, ttl_seconds=180)
                 if dhan_ind:

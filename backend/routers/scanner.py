@@ -1,5 +1,6 @@
 """Market Scanner API endpoints."""
 
+import asyncio
 from typing import Optional
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
@@ -24,9 +25,10 @@ class ScanRequest(BaseModel):
 
 
 @router.post("/run")
-def run_scanner(req: ScanRequest):
-    """Run a market scan synchronously. Returns results directly."""
-    results = run_scan(
+async def run_scanner(req: ScanRequest):
+    """Run a market scan. Offloads synchronous worker threadpool off the event loop."""
+    results = await asyncio.to_thread(
+        run_scan,
         universe=req.universe,
         strategies=req.strategies,
         gap_threshold=req.gap_threshold,
@@ -49,19 +51,19 @@ class ValidateCsvRequest(BaseModel):
 
 
 @router.get("/universes/list", deprecated=True)
-def list_universes():
+async def list_universes():
     """List built-in and custom CSV stock universes."""
     return list_universe_metadata(base_universes=UNIVERSES)
 
 
 @router.post("/universes/validate", deprecated=True)
-def validate_custom_universe(req: ValidateCsvRequest):
+async def validate_custom_universe(req: ValidateCsvRequest):
     """Parse CSV text and check each symbol against DhanHQ instrument master."""
     return validate_csv_symbols(req.csv_text)
 
 
 @router.post("/universes/custom", deprecated=True)
-def upsert_custom_universe(req: CustomUniverseRequest):
+async def upsert_custom_universe(req: CustomUniverseRequest):
     """Create or update a custom stock universe from uploaded CSV or pasted symbols."""
     try:
         return save_custom_universe(
@@ -75,7 +77,7 @@ def upsert_custom_universe(req: CustomUniverseRequest):
 
 
 @router.delete("/universes/custom/{slug}", deprecated=True)
-def remove_custom_universe(slug: str):
+async def remove_custom_universe(slug: str):
     """Delete a custom CSV universe."""
     try:
         res = delete_custom_universe(slug)

@@ -446,7 +446,9 @@ def overlay_dhan_live_quotes(frames: dict[str, pd.DataFrame]) -> dict[str, pd.Da
     for idx_start in range(0, len(syms_list), 400):
         batch_syms = syms_list[idx_start : idx_start + 400]
         try:
-            resp = client.get_quote(batch_syms)
+            from backend.brokers._loop import run_sync
+
+            resp = run_sync(client.get_quote(batch_syms))
         except Exception:
             continue
         if not isinstance(resp, dict):
@@ -600,7 +602,9 @@ def overlay_dhan_live_quotes_intraday(frames: dict[str, pd.DataFrame]) -> dict[s
     for idx_start in range(0, len(syms_list), 400):
         batch_syms = syms_list[idx_start : idx_start + 400]
         try:
-            resp = client.get_quote(batch_syms)
+            from backend.brokers._loop import run_sync
+
+            resp = run_sync(client.get_quote(batch_syms))
         except Exception:
             continue
         if not isinstance(resp, dict):
@@ -1261,10 +1265,11 @@ def get_history_meta(
                 delta_df = pd.DataFrame()
                 delta_src = "yfinance"
                 try:
+                    from backend.brokers._loop import run_sync
                     from backend.brokers.dhan import dhan_ready, get_dhan_client
 
                     if dhan_ready():
-                        delta_df = get_dhan_client().fetch_ohlcv_dataframe(symbol, period="5d", interval=interval)
+                        delta_df = run_sync(get_dhan_client().fetch_ohlcv_dataframe(symbol, period="5d", interval=interval))
                         if delta_df is not None and not delta_df.empty:
                             delta_src = "dhan"
                 except Exception:
@@ -1302,10 +1307,11 @@ def get_history_meta(
         if df.empty:
             # Full period pull (Prefer DhanHQ v2 when configured, else yfinance)
             try:
+                from backend.brokers._loop import run_sync
                 from backend.brokers.dhan import dhan_ready, get_dhan_client
 
                 if dhan_ready():
-                    df = get_dhan_client().fetch_ohlcv_dataframe(symbol, period=period, interval=interval)
+                    df = run_sync(get_dhan_client().fetch_ohlcv_dataframe(symbol, period=period, interval=interval))
                     if df is not None and not df.empty:
                         source = "dhan"
             except Exception:

@@ -233,9 +233,10 @@ def get_kite_status(verify: bool | None = None) -> dict[str, Any]:
                 need_probe = False
         if need_probe:
             try:
+                from backend.brokers._loop import run_sync
                 from backend.brokers.kite import verify_kite_token_cached
 
-                verify_kite_token_cached()
+                run_sync(verify_kite_token_cached())
                 cfg = load_kite_config()
             except Exception:
                 pass

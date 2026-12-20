@@ -35,6 +35,9 @@ def auto_sell_env(monkeypatch):
 
 
 def test_round_to_tick_and_place_order_no_retry(auto_sell_env):
+    import asyncio
+    from unittest.mock import AsyncMock
+
     from backend.brokers.dhan import DhanApiError, DhanClient
     from backend.brokers.dhan_instruments import round_to_tick
 
@@ -42,29 +45,29 @@ def test_round_to_tick_and_place_order_no_retry(auto_sell_env):
     assert round_to_tick(865.02, 0.05) == 865.0
 
     client = DhanClient()
-    client.session = MagicMock()
+    mock_http = MagicMock()
     # Timeout on POST /orders must NOT retry (prevents duplicate live orders)
-    client.session.request.side_effect = TimeoutError("read timed out")
-    with pytest.raises(DhanApiError):
-        client.place_order(symbol="AVANTIFEED", quantity=10, price=865.03)
-    assert client.session.request.call_count == 1
+    mock_http.request = AsyncMock(side_effect=TimeoutError("read timed out"))
+    with patch("backend.brokers.dhan.get_dhan_http_client", return_value=mock_http):
+        with pytest.raises(DhanApiError):
+            asyncio.run(client.place_order(symbol="AVANTIFEED", quantity=10, price=865.03))
+        assert mock_http.request.call_count == 1
 
-    # Normal success payload formatting
-    ok_resp = MagicMock()
-    ok_resp.status_code = 200
-    ok_resp.json.return_value = {"orderId": "ORD-123", "orderStatus": "TRANSIT"}
-    client.session.request.side_effect = None
-    client.session.request.return_value = ok_resp
-    res = client.place_order(symbol="AVANTIFEED", quantity=25, price=865.03, correlation_id="ap_as_1_20261217")
-    assert res["orderId"] == "ORD-123"
-    sent_json = client.session.request.call_args.kwargs["json"]
-    assert sent_json["transactionType"] == "SELL"
-    assert sent_json["productType"] == "CNC"
-    assert sent_json["orderType"] == "LIMIT"
-    assert sent_json["validity"] == "DAY"
-    assert sent_json["securityId"] == "19536"
-    assert sent_json["quantity"] == 25
-    assert sent_json["price"] == 865.05
+        # Normal success payload formatting
+        ok_resp = MagicMock()
+        ok_resp.status_code = 200
+        ok_resp.json.return_value = {"orderId": "ORD-123", "orderStatus": "TRANSIT"}
+        mock_http.request = AsyncMock(return_value=ok_resp)
+        res = asyncio.run(client.place_order(symbol="AVANTIFEED", quantity=25, price=865.03, correlation_id="ap_as_1_20261217"))
+        assert res["orderId"] == "ORD-123"
+        sent_json = mock_http.request.call_args.kwargs["json"]
+        assert sent_json["transactionType"] == "SELL"
+        assert sent_json["productType"] == "CNC"
+        assert sent_json["orderType"] == "LIMIT"
+        assert sent_json["validity"] == "DAY"
+        assert sent_json["securityId"] == "19536"
+        assert sent_json["quantity"] == 25
+        assert sent_json["price"] == 865.05
 
 
 def test_sequential_percentage_allocation_and_duplicate_guard(auto_sell_env):

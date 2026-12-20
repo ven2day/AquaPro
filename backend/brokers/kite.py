@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 from datetime import datetime, timezone
 from typing import Any, Optional
 from urllib.parse import parse_qs, urlsplit
 
-import requests
+import httpx
 
+from backend.brokers._loop import AsyncClientHolder, maybe_await
 from backend.brokers.dhan_instruments import round_to_tick
 from backend.brokers.kite_config import (
     KiteConfig,
@@ -23,6 +23,19 @@ from backend.brokers.kite_config import (
     mark_kite_token_valid,
     save_kite_credentials,
 )
+
+
+_KITE_HTTP_HOLDER = AsyncClientHolder(max_connections=50, max_keepalive=20, timeout=15.0)
+
+
+def get_kite_http_client() -> httpx.AsyncClient:
+    """Return lazily created module-level shared httpx.AsyncClient for Kite Connect."""
+    return _KITE_HTTP_HOLDER.get()
+
+
+async def close_kite_http_client() -> None:
+    """Close shared Kite httpx.AsyncClient instance(s) on shutdown."""
+    await _KITE_HTTP_HOLDER.aclose_all()
 
 
 class KiteApiError(RuntimeError):
@@ -61,7 +74,7 @@ def get_kite_login_url(redirect_params: Optional[str] = None) -> dict[str, str]:
     return {"login_url": url}
 
 
-def exchange_kite_request_token(
+async def exchange_kite_request_token(
     request_token_or_url: str,
     api_key: Optional[str] = None,
     api_secret: Optional[str] = None,
@@ -82,7 +95,8 @@ def exchange_kite_request_token(
     checksum = hashlib.sha256(f"{key}{req_tok}{secret}".encode("utf-8")).hexdigest()
     url = f"{cfg.api_base_url}/session/token"
     try:
-        resp = requests.post(
+        client = get_kite_http_client()
+        resp = await client.post(
             url,
             headers={"X-Kite-Version": "3"},
             data={
@@ -124,11 +138,10 @@ def exchange_kite_request_token(
 
 
 class KiteClient:
-    """Read-only HTTP client for Zerodha Kite Connect v3."""
+    """Async HTTP client for Zerodha Kite Connect v3 backed by pooled httpx.AsyncClient."""
 
     def __init__(self, cfg: Optional[KiteConfig] = None) -> None:
         self.cfg = cfg or load_kite_config()
-        self.session = requests.Session()
 
     def _headers(self) -> dict[str, str]:
         return {
@@ -141,7 +154,7 @@ class KiteClient:
         if not (self.cfg.api_key and self.cfg.access_token):
             raise KiteAuthError("Zerodha Kite session is not active. Complete Kite login in Portfolio.")
 
-    def _parse_response(self, resp: requests.Response, endpoint: str) -> Any:
+    def _parse_response(self, resp: httpx.Response, endpoint: str) -> Any:
         try:
             payload = resp.json()
         except Exception:
@@ -161,11 +174,11 @@ class KiteClient:
             raise KiteAuthError(f"Kite session expired or invalid: {msg}")
         raise KiteApiError(f"Kite API error {resp.status_code} ({endpoint}): {msg}")
 
-    def _request_get(self, endpoint: str, timeout: Optional[float] = None) -> Any:
+    async def _request_get(self, endpoint: str, timeout: Optional[float] = None) -> Any:
         self._require_auth()
         url = f"{self.cfg.api_base_url}{endpoint}"
         try:
-            resp = self.session.get(
+            resp = await get_kite_http_client().get(
                 url,
                 headers=self._headers(),
                 timeout=timeout if timeout is not None else self.cfg.timeout_seconds,
@@ -174,11 +187,11 @@ class KiteClient:
             raise KiteApiError(f"Kite request failed ({endpoint}): {exc}") from exc
         return self._parse_response(resp, endpoint)
 
-    def _request_post(self, endpoint: str, form_data: dict[str, Any], timeout: Optional[float] = None) -> Any:
+    async def _request_post(self, endpoint: str, form_data: dict[str, Any], timeout: Optional[float] = None) -> Any:
         self._require_auth()
         url = f"{self.cfg.api_base_url}{endpoint}"
         try:
-            resp = self.session.post(
+            resp = await get_kite_http_client().post(
                 url,
                 headers=self._headers(),
                 data=form_data,
@@ -188,11 +201,11 @@ class KiteClient:
             raise KiteApiError(f"Kite request failed ({endpoint}): {exc}") from exc
         return self._parse_response(resp, endpoint)
 
-    def _request_delete(self, endpoint: str, timeout: Optional[float] = None) -> Any:
+    async def _request_delete(self, endpoint: str, timeout: Optional[float] = None) -> Any:
         self._require_auth()
         url = f"{self.cfg.api_base_url}{endpoint}"
         try:
-            resp = self.session.delete(
+            resp = await get_kite_http_client().delete(
                 url,
                 headers=self._headers(),
                 timeout=timeout if timeout is not None else self.cfg.timeout_seconds,
@@ -201,23 +214,23 @@ class KiteClient:
             raise KiteApiError(f"Kite request failed ({endpoint}): {exc}") from exc
         return self._parse_response(resp, endpoint)
 
-    def get_profile(self, timeout: Optional[float] = None) -> dict[str, Any]:
-        data = self._request_get("/user/profile", timeout=timeout)
+    async def get_profile(self, timeout: Optional[float] = None) -> dict[str, Any]:
+        data = await maybe_await(self._request_get("/user/profile", timeout=timeout))
         return data if isinstance(data, dict) else {}
 
-    def get_holdings(self) -> list[dict[str, Any]]:
-        data = self._request_get("/portfolio/holdings")
+    async def get_holdings(self) -> list[dict[str, Any]]:
+        data = await maybe_await(self._request_get("/portfolio/holdings"))
         return data if isinstance(data, list) else []
 
-    def get_positions(self) -> dict[str, Any]:
-        data = self._request_get("/portfolio/positions")
+    async def get_positions(self) -> dict[str, Any]:
+        data = await maybe_await(self._request_get("/portfolio/positions"))
         return data if isinstance(data, dict) else {}
 
-    def get_orders(self) -> list[dict[str, Any]]:
-        data = self._request_get("/orders")
+    async def get_orders(self) -> list[dict[str, Any]]:
+        data = await maybe_await(self._request_get("/orders"))
         return data if isinstance(data, list) else []
 
-    def place_order(
+    async def place_order(
         self,
         *,
         tradingsymbol: str,
@@ -263,22 +276,22 @@ class KiteClient:
                 form["tag"] = clean_tag
 
         var = (variety or "regular").strip().lower()
-        data = self._request_post(f"/orders/{var}", form)
+        data = await maybe_await(self._request_post(f"/orders/{var}", form))
         return data if isinstance(data, dict) else {"order_id": str(data or "")}
 
-    def cancel_order(self, order_id: str, variety: str = "regular") -> dict[str, Any]:
+    async def cancel_order(self, order_id: str, variety: str = "regular") -> dict[str, Any]:
         oid = str(order_id or "").strip()
         if not oid:
             raise KiteApiError("order_id is required to cancel.")
         var = (variety or "regular").strip().lower()
-        data = self._request_delete(f"/orders/{var}/{oid}")
+        data = await maybe_await(self._request_delete(f"/orders/{var}/{oid}"))
         return data if isinstance(data, dict) else {"order_id": oid}
 
-    def get_gtt_triggers(self) -> list[dict[str, Any]]:
-        data = self._request_get("/gtt/triggers")
+    async def get_gtt_triggers(self) -> list[dict[str, Any]]:
+        data = await maybe_await(self._request_get("/gtt/triggers"))
         return data if isinstance(data, list) else []
 
-    def place_gtt_single_sell(
+    async def place_gtt_single_sell(
         self,
         *,
         tradingsymbol: str,
@@ -317,21 +330,23 @@ class KiteClient:
                 "price": clean_limit,
             }
         ]
-        data = self._request_post(
-            "/gtt/triggers",
-            {
-                "type": "single",
-                "condition": json.dumps(condition),
-                "orders": json.dumps(orders),
-            },
+        data = await maybe_await(
+            self._request_post(
+                "/gtt/triggers",
+                {
+                    "type": "single",
+                    "condition": json.dumps(condition),
+                    "orders": json.dumps(orders),
+                },
+            )
         )
         return data if isinstance(data, dict) else {"trigger_id": data}
 
-    def cancel_gtt(self, trigger_id: str | int) -> dict[str, Any]:
+    async def cancel_gtt(self, trigger_id: str | int) -> dict[str, Any]:
         tid = str(trigger_id or "").strip()
         if not tid:
             raise KiteApiError("trigger_id is required to cancel GTT.")
-        data = self._request_delete(f"/gtt/triggers/{tid}")
+        data = await maybe_await(self._request_delete(f"/gtt/triggers/{tid}"))
         return data if isinstance(data, dict) else {"trigger_id": tid}
 
 
@@ -339,13 +354,13 @@ def get_kite_client() -> KiteClient:
     return KiteClient(load_kite_config())
 
 
-def verify_kite_token_cached() -> bool:
+async def verify_kite_token_cached() -> bool:
     """Verify current Kite token via GET /user/profile."""
     cfg = load_kite_config()
     if not (cfg.api_key and cfg.access_token):
         return False
     try:
-        prof = KiteClient(cfg).get_profile(timeout=4.0)
+        prof = await KiteClient(cfg).get_profile(timeout=4.0)
         mark_kite_token_valid(cfg.access_token, api_key=cfg.api_key, profile=prof)
         return True
     except KiteAuthError as exc:
@@ -355,12 +370,12 @@ def verify_kite_token_cached() -> bool:
         return False
 
 
-def disconnect_kite_session() -> dict[str, Any]:
+async def disconnect_kite_session() -> dict[str, Any]:
     """Invalidate active Kite session token if present and clear local session state."""
     cfg = load_kite_config()
     if cfg.api_key and cfg.access_token:
         try:
-            requests.delete(
+            await get_kite_http_client().delete(
                 f"{cfg.api_base_url}/session/token",
                 params={"api_key": cfg.api_key, "access_token": cfg.access_token},
                 headers={"X-Kite-Version": "3"},

@@ -134,10 +134,11 @@ def update_position_fields(tradingsymbol: str, exchange: str, data: dict) -> dic
 
 def sync_positions_from_dhan() -> dict:
     """Fetch and apply read-only DhanHQ v2 holdings without touching manual positions."""
+    from backend.brokers._loop import run_sync
     from backend.brokers.dhan import get_dhan_client
 
     with _SYNC_LOCK:
-        holdings = get_dhan_client().get_holdings()
+        holdings = run_sync(get_dhan_client().get_holdings())
         normalized = []
         for h in holdings:
             sym = (h.get("tradingSymbol") or "").strip().upper()
@@ -174,10 +175,11 @@ def sync_positions_from_dhan() -> dict:
 
 def sync_positions_from_kite() -> dict:
     """Fetch and apply read-only Zerodha Kite Connect v3 holdings without deleting manual positions."""
+    from backend.brokers._loop import run_sync
     from backend.brokers.kite import get_kite_client
 
     with _SYNC_LOCK:
-        holdings = get_kite_client().get_holdings()
+        holdings = run_sync(get_kite_client().get_holdings())
         merged_by_key: dict[tuple[str, str], dict] = {}
         for h in holdings:
             sym = (h.get("tradingsymbol") or "").strip().upper()

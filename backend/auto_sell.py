@@ -26,6 +26,7 @@ import uuid
 from datetime import datetime, time as dtime, timezone
 from typing import Any, Optional
 
+from backend.brokers._loop import run_sync
 from backend.brokers.dhan import DhanApiError, get_dhan_client
 from backend.brokers.dhan_auth import ensure_dhan_token_fresh
 from backend.brokers.dhan_config import get_dhan_status
@@ -945,10 +946,10 @@ def get_auto_sell_overview(live: bool = True) -> dict[str, Any]:
     if live and dhan_st.get("configured") and dhan_st.get("token_active"):
         try:
             client = get_dhan_client()
-            d_hold = _normalize_dhan_holdings(client.get_holdings())
+            d_hold = _normalize_dhan_holdings(run_sync(client.get_holdings()))
             for sym, row in d_hold.items():
                 holdings_by_key[("DHAN", sym)] = row
-            sell_orders.extend(_normalize_dhan_sell_orders(client.get_orders()))
+            sell_orders.extend(_normalize_dhan_sell_orders(run_sync(client.get_orders())))
             sources_used.append("live_dhan")
         except Exception as exc:
             broker_errors.append(f"Dhan: {exc}")
@@ -966,15 +967,15 @@ def get_auto_sell_overview(live: bool = True) -> dict[str, Any]:
     if live and kite_st.get("configured") and kite_st.get("token_active"):
         try:
             kclient = get_kite_client()
-            k_hold = _normalize_kite_holdings(kclient.get_holdings())
+            k_hold = _normalize_kite_holdings(run_sync(kclient.get_holdings()))
             for sym, row in k_hold.items():
                 holdings_by_key[("KITE", sym)] = row
             k_gtts = []
             try:
-                k_gtts = kclient.get_gtt_triggers()
+                k_gtts = run_sync(kclient.get_gtt_triggers())
             except Exception:
                 k_gtts = []
-            sell_orders.extend(_normalize_kite_sell_orders(kclient.get_orders(), k_gtts))
+            sell_orders.extend(_normalize_kite_sell_orders(run_sync(kclient.get_orders()), k_gtts))
             sources_used.append("live_kite")
         except Exception as exc:
             broker_errors.append(f"Kite: {exc}")
@@ -1094,9 +1095,9 @@ def execute_auto_sell(
                     pass
             try:
                 dhan_client = get_dhan_client()
-                for sym, row in _normalize_dhan_holdings(dhan_client.get_holdings()).items():
+                for sym, row in _normalize_dhan_holdings(run_sync(dhan_client.get_holdings())).items():
                     holdings_by_key[("DHAN", sym)] = row
-                sell_orders.extend(_normalize_dhan_sell_orders(dhan_client.get_orders()))
+                sell_orders.extend(_normalize_dhan_sell_orders(run_sync(dhan_client.get_orders())))
             except Exception as exc:
                 if is_dry:
                     cached_d = _cached_holdings_fallback("DHAN")
@@ -1119,14 +1120,14 @@ def execute_auto_sell(
         if has_kite:
             try:
                 kite_client = get_kite_client()
-                for sym, row in _normalize_kite_holdings(kite_client.get_holdings()).items():
+                for sym, row in _normalize_kite_holdings(run_sync(kite_client.get_holdings())).items():
                     holdings_by_key[("KITE", sym)] = row
                 k_gtts = []
                 try:
-                    k_gtts = kite_client.get_gtt_triggers()
+                    k_gtts = run_sync(kite_client.get_gtt_triggers())
                 except Exception:
                     k_gtts = []
-                sell_orders.extend(_normalize_kite_sell_orders(kite_client.get_orders(), k_gtts))
+                sell_orders.extend(_normalize_kite_sell_orders(run_sync(kite_client.get_orders()), k_gtts))
             except Exception as exc:
                 if is_dry:
                     cached_k = _cached_holdings_fallback("KITE")
@@ -1219,48 +1220,54 @@ def execute_auto_sell(
                         assert kite_client is not None
                         exch = "BSE" if item["exchange_segment"] == "BSE_EQ" else "NSE"
                         if item["order_timing"] == "GTT":
-                            resp = kite_client.place_gtt_single_sell(
-                                tradingsymbol=item["symbol"],
-                                exchange=exch,
-                                quantity=int(item["calculated_qty"]),
-                                limit_price=float(item["limit_price"]),
-                                last_price=float(item.get("ltp") or item["limit_price"]),
-                                product="CNC",
+                            resp = run_sync(
+                                kite_client.place_gtt_single_sell(
+                                    tradingsymbol=item["symbol"],
+                                    exchange=exch,
+                                    quantity=int(item["calculated_qty"]),
+                                    limit_price=float(item["limit_price"]),
+                                    last_price=float(item.get("ltp") or item["limit_price"]),
+                                    product="CNC",
+                                )
                             )
                             tid = str(resp.get("trigger_id") or "")
                             oid = f"GTT-{tid}" if tid else ""
                             ost = "GTT_ACTIVE"
                         else:
                             variety = "amo" if item["order_timing"] == "AMO" else "regular"
-                            resp = kite_client.place_order(
-                                tradingsymbol=item["symbol"],
-                                exchange=exch,
-                                transaction_type="SELL",
-                                quantity=int(item["calculated_qty"]),
-                                price=float(item["limit_price"]),
-                                order_type="LIMIT",
-                                product="CNC",
-                                validity="DAY",
-                                variety=variety,
-                                tag=item["correlation_id"],
+                            resp = run_sync(
+                                kite_client.place_order(
+                                    tradingsymbol=item["symbol"],
+                                    exchange=exch,
+                                    transaction_type="SELL",
+                                    quantity=int(item["calculated_qty"]),
+                                    price=float(item["limit_price"]),
+                                    order_type="LIMIT",
+                                    product="CNC",
+                                    validity="DAY",
+                                    variety=variety,
+                                    tag=item["correlation_id"],
+                                )
                             )
                             oid = str(resp.get("order_id") or "")
                             ost = "OPEN"
                     else:
                         assert dhan_client is not None
-                        resp = dhan_client.place_order(
-                            symbol=item["symbol"],
-                            security_id=item["security_id"],
-                            exchange_segment=item["exchange_segment"],
-                            transaction_type="SELL",
-                            quantity=int(item["calculated_qty"]),
-                            price=float(item["limit_price"]),
-                            order_type="LIMIT",
-                            product_type="CNC",
-                            validity="DAY",
-                            after_market_order=(item["order_timing"] == "AMO"),
-                            amo_time="OPEN",
-                            correlation_id=item["correlation_id"],
+                        resp = run_sync(
+                            dhan_client.place_order(
+                                symbol=item["symbol"],
+                                security_id=item["security_id"],
+                                exchange_segment=item["exchange_segment"],
+                                transaction_type="SELL",
+                                quantity=int(item["calculated_qty"]),
+                                price=float(item["limit_price"]),
+                                order_type="LIMIT",
+                                product_type="CNC",
+                                validity="DAY",
+                                after_market_order=(item["order_timing"] == "AMO"),
+                                amo_time="OPEN",
+                                correlation_id=item["correlation_id"],
+                            )
                         )
                         oid = str(resp.get("orderId") or (resp.get("data") or {}).get("orderId") or "")
                         ost = str(resp.get("orderStatus") or (resp.get("data") or {}).get("orderStatus") or "TRANSIT")
@@ -1374,16 +1381,16 @@ def cancel_auto_sell_order(order_id: str, broker: str = "DHAN", variety: str = "
     if brk == "KITE":
         client = get_kite_client()
         if oid.upper().startswith("GTT-"):
-            return client.cancel_gtt(oid[4:])
-        return client.cancel_order(oid, variety=variety or "regular")
-    return get_dhan_client().cancel_order(oid)
+            return run_sync(client.cancel_gtt(oid[4:]))
+        return run_sync(client.cancel_order(oid, variety=variety or "regular"))
+    return run_sync(get_dhan_client().cancel_order(oid))
 
 
 def check_holdings_edis(symbol: Optional[str] = None) -> dict[str, Any]:
     """Check Dhan eDIS/DDPI status for holdings (and prepare TPIN form URL if non-DDPI)."""
     ensure_db()
     client = get_dhan_client()
-    raw_holdings = client.get_holdings()
+    raw_holdings = run_sync(client.get_holdings())
     holdings = _normalize_dhan_holdings(raw_holdings)
 
     target_clean = _clean_symbol(symbol or "")[0] if symbol else None
@@ -1396,7 +1403,7 @@ def check_holdings_edis(symbol: Optional[str] = None) -> dict[str, Any]:
             items.append({"symbol": sym, "isin": None, "status": "NO_ISIN", "approved_qty": 0})
             continue
         try:
-            res = client.get_edis_status(isin)
+            res = run_sync(client.get_edis_status(isin))
             aprvd = int(_num(res.get("aprvdQty") or res.get("approvedQty") or 0))
             raw_status = str(res.get("status") or res.get("edisStatus") or "").upper()
             remarks = str(res.get("remarks") or "")
@@ -1433,20 +1440,20 @@ def generate_edis_tpin_and_form(symbol: str) -> dict[str, Any]:
     ensure_db()
     client = get_dhan_client()
     clean_sym, _ = _clean_symbol(symbol)
-    holdings = _normalize_dhan_holdings(client.get_holdings())
+    holdings = _normalize_dhan_holdings(run_sync(client.get_holdings()))
     h = holdings.get(clean_sym)
     if not h or not h.get("isin"):
         raise AutoSellValidationError(f"Holding {clean_sym} with ISIN not found in Dhan holdings.")
 
     tpin_res: dict[str, Any] = {}
     try:
-        tpin_res = client.generate_edis_tpin()
+        tpin_res = run_sync(client.generate_edis_tpin())
     except Exception:
         tpin_res = {}
 
     qty = max(1, int(h["available_qty"] or h["total_qty"] or 1))
     exch = "BSE" if h["exchange_segment"] == "BSE_EQ" else "NSE"
-    form_res = client.generate_edis_form(isin=h["isin"], qty=qty, exchange=exch, segment="EQ", bulk=False)
+    form_res = run_sync(client.generate_edis_form(isin=h["isin"], qty=qty, exchange=exch, segment="EQ", bulk=False))
     return {
         "symbol": clean_sym,
         "isin": h["isin"],

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Optional
 from urllib.parse import quote_plus
 
@@ -10,6 +11,7 @@ from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 
 from backend.auth import frontend_page_url
+from backend.brokers._loop import maybe_await
 from backend.brokers.kite import (
     KiteApiError,
     KiteAuthError,
@@ -48,12 +50,12 @@ def _handle_kite_error(exc: Exception) -> HTTPException:
 
 
 @router.get("/status")
-def status(verify: Optional[bool] = None):
-    return get_kite_status(verify=verify)
+async def status(verify: Optional[bool] = None):
+    return await asyncio.to_thread(get_kite_status, verify=verify)
 
 
 @router.post("/credentials")
-def save_credentials(req: KiteCredentialsRequest):
+async def save_credentials(req: KiteCredentialsRequest):
     save_kite_credentials(
         api_key=req.api_key,
         api_secret=req.api_secret,
@@ -64,7 +66,7 @@ def save_credentials(req: KiteCredentialsRequest):
 
 
 @router.get("/login-url")
-def login_url(redirect_params: Optional[str] = None):
+async def login_url(redirect_params: Optional[str] = None):
     try:
         return get_kite_login_url(redirect_params=redirect_params)
     except Exception as exc:
@@ -72,23 +74,25 @@ def login_url(redirect_params: Optional[str] = None):
 
 
 @router.post("/session")
-def create_session(req: KiteSessionRequest):
+async def create_session(req: KiteSessionRequest):
     try:
-        res = exchange_kite_request_token(
-            request_token_or_url=req.request_token,
-            api_key=req.api_key,
-            api_secret=req.api_secret,
-            expected_user_id=req.user_id if req.user_id is not None else req.client_id,
+        res = await maybe_await(
+            exchange_kite_request_token(
+                request_token_or_url=req.request_token,
+                api_key=req.api_key,
+                api_secret=req.api_secret,
+                expected_user_id=req.user_id if req.user_id is not None else req.client_id,
+            )
         )
         try:
-            sync_res = sync_positions_from_kite()
+            sync_res = await asyncio.to_thread(sync_positions_from_kite)
             res["synced_count"] = sync_res.get("synced_count", 0)
         except Exception:
             pass
         try:
             from backend.auto_sell import execute_pending_kite_on_login
 
-            as_res = execute_pending_kite_on_login()
+            as_res = await asyncio.to_thread(execute_pending_kite_on_login)
             if as_res:
                 res["auto_sell"] = as_res
         except Exception:
@@ -99,12 +103,12 @@ def create_session(req: KiteSessionRequest):
 
 
 @router.delete("/session")
-def clear_session():
-    return disconnect_kite_session()
+async def clear_session():
+    return await maybe_await(disconnect_kite_session())
 
 
 @router.get("/callback")
-def oauth_callback(
+async def oauth_callback(
     request_token: Optional[str] = None,
     status: Optional[str] = None,
     action: Optional[str] = None,
@@ -122,17 +126,17 @@ def oauth_callback(
             status_code=302,
         )
     try:
-        exchange_kite_request_token(request_token)
+        await maybe_await(exchange_kite_request_token(request_token))
         synced_suffix = ""
         try:
-            sync_res = sync_positions_from_kite()
+            sync_res = await asyncio.to_thread(sync_positions_from_kite)
             synced_suffix = f"&kite_synced={int(sync_res.get('synced_count') or 0)}"
         except Exception:
             pass
         try:
             from backend.auto_sell import execute_pending_kite_on_login
 
-            execute_pending_kite_on_login()
+            await asyncio.to_thread(execute_pending_kite_on_login)
         except Exception:
             pass
         return RedirectResponse(url=f"{target}{sep}kite=connected{synced_suffix}", status_code=302)
@@ -141,9 +145,9 @@ def oauth_callback(
 
 
 @router.post("/positions/sync")
-def sync_positions():
+async def sync_positions():
     """Explicit, read-only holdings sync from Zerodha Kite Connect v3."""
     try:
-        return sync_positions_from_kite()
+        return await asyncio.to_thread(sync_positions_from_kite)
     except Exception as exc:
         raise _handle_kite_error(exc)

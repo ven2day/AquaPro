@@ -69,10 +69,15 @@ def test_dhan_invalid_token_marks_invalid_and_prefetch_falls_back(monkeypatch):
             "errorMessage": "Invalid Token",
         }
 
+        import asyncio
+        from unittest.mock import AsyncMock
+
         client = DhanClient()
-        with patch.object(client.session, "request", return_value=bad_resp):
+        mock_http = MagicMock()
+        mock_http.request = AsyncMock(return_value=bad_resp)
+        with patch("backend.brokers.dhan.get_dhan_http_client", return_value=mock_http):
             with pytest.raises(DhanApiError, match="Invalid Token"):
-                client.request("POST", "/charts/historical", {"symbol": "RELIANCE"})
+                asyncio.run(client.request("POST", "/charts/historical", {"symbol": "RELIANCE"}))
 
         # Invalid token must be persisted & reflected immediately by dhan_ready()
         assert dhan_ready() is False

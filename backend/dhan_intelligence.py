@@ -161,7 +161,9 @@ def fetch_market_movers_map(
 
     for tag, kwargs in queries:
         try:
-            raw = client.get_market_movers(**kwargs)
+            from backend.brokers._loop import run_sync
+
+            raw = run_sync(client.get_market_movers(**kwargs))
             rows = _extract_list_from_payload(raw)
             for idx, row in enumerate(rows):
                 sec_id = str(row.get("securityId") or row.get("security_id") or "").strip()
@@ -249,10 +251,14 @@ def fetch_news_sentiment_map(
 
     if batch_targets:
         try:
-            raw = client.get_news_headlines(
-                categories=["ALL", "COMPANIES", "EARNINGS", "CORPORATE_ACTIONS"],
-                limit=50,
-                stock_symbols=batch_targets,
+            from backend.brokers._loop import run_sync
+
+            raw = run_sync(
+                client.get_news_headlines(
+                    categories=["ALL", "COMPANIES", "EARNINGS", "CORPORATE_ACTIONS"],
+                    limit=50,
+                    stock_symbols=batch_targets,
+                )
             )
             for item in _extract_list_from_payload(raw):
                 # If only 1 stock was queried and item lacks explicit stock tags, attribute to that stock
@@ -520,7 +526,9 @@ def get_cached_or_fetch_technicals(
         return {}, False
 
     try:
-        raw = client.get_technical_indicators(clean, timeframe=tf)
+        from backend.brokers._loop import run_sync
+
+        raw = run_sync(client.get_technical_indicators(clean, timeframe=tf))
         if isinstance(raw, dict) and raw:
             with _CACHE_LOCK:
                 _TECH_CACHE[cache_key] = (now, raw)
@@ -632,7 +640,9 @@ def get_cached_or_fetch_company_info(
         return {}, False
 
     try:
-        raw = client.get_company_info(clean, metrics=["CO", "RATIOS", "SHP"])
+        from backend.brokers._loop import run_sync
+
+        raw = run_sync(client.get_company_info(clean, metrics=["CO", "RATIOS", "SHP"]))
         if isinstance(raw, dict) and raw:
             with _CACHE_LOCK:
                 _COMPANY_CACHE[clean] = (now, raw)
@@ -777,7 +787,9 @@ def fetch_quote_depth_map(
         return result_map
 
     try:
-        raw = client.get_quote(resolvable)
+        from backend.brokers._loop import run_sync
+
+        raw = run_sync(client.get_quote(resolvable))
     except Exception:
         return result_map
 

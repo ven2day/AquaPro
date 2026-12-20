@@ -354,10 +354,11 @@ def fetch_all_news(max_per_source: int = 10, force_refresh: bool = False) -> lis
         # DhanHQ v2 News Headlines API (when configured)
         def _fetch_dhan_news():
             try:
+                from backend.brokers._loop import run_sync
                 from backend.brokers.dhan import dhan_ready, get_dhan_client
                 if not dhan_ready():
                     return []
-                raw = get_dhan_client().get_news_headlines(categories=["ALL"], limit=max(10, min(50, max_per_source * 2)))
+                raw = run_sync(get_dhan_client().get_news_headlines(categories=["ALL"], limit=max(10, min(50, max_per_source * 2))))
                 items = (raw.get("data") or {}).get("latestNews") or raw.get("latestNews") or []
                 mapped = []
                 for item in items:
@@ -434,9 +435,10 @@ def fetch_ticker_news(ticker: str, max_items: int = 15) -> list[dict]:
     articles = []
     # Prefer DhanHQ v2 stock-filtered News Headlines when configured
     try:
+        from backend.brokers._loop import run_sync
         from backend.brokers.dhan import dhan_ready, get_dhan_client
         if dhan_ready():
-            raw = get_dhan_client().get_news_headlines(limit=min(50, max_items), stock_symbols=[ticker])
+            raw = run_sync(get_dhan_client().get_news_headlines(limit=min(50, max_items), stock_symbols=[ticker]))
             items = (raw.get("data") or {}).get("latestNews") or raw.get("latestNews") or []
             for item in items:
                 title = (item.get("headline") or item.get("title") or "").strip()

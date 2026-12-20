@@ -193,13 +193,14 @@ def get_chart_data(
 
 
 @router.get("/fundamentals/{ticker}")
-def get_fundamentals(ticker: str):
+async def get_fundamentals(ticker: str):
     """Get company fundamentals (DhanHQ v2 Company Info when configured, else yfinance)."""
     symbol = normalize_ticker(ticker)
     try:
+        from backend.brokers._loop import maybe_await
         from backend.brokers.dhan import dhan_ready, get_dhan_client
         if dhan_ready():
-            ci = get_dhan_client().get_company_info(symbol)
+            ci = await maybe_await(get_dhan_client().get_company_info(symbol))
             if isinstance(ci, dict) and ci:
                 co = ci.get("companyInfo") or ci.get("co") or ci
                 ratios = ci.get("ratios") or ci.get("RATIOS") or {}
@@ -255,13 +256,14 @@ def get_fundamentals(ticker: str):
 
 
 @router.get("/news/{ticker}")
-def get_news(ticker: str, count: int = Query(10)):
+async def get_news(ticker: str, count: int = Query(10)):
     """Get latest news for a ticker (DhanHQ v2 News Headlines when configured, else yfinance)."""
     symbol = normalize_ticker(ticker)
     try:
+        from backend.brokers._loop import maybe_await
         from backend.brokers.dhan import dhan_ready, get_dhan_client
         if dhan_ready():
-            res = get_dhan_client().get_news_headlines(stock_symbols=[symbol], limit=count)
+            res = await maybe_await(get_dhan_client().get_news_headlines(stock_symbols=[symbol], limit=count))
             raw_items = res.get("data") or res.get("headlines") or (res if isinstance(res, list) else [])
             if raw_items:
                 articles = [

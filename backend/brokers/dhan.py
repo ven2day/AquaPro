@@ -14,14 +14,16 @@ Enforces per-process token-bucket pacing & concurrency limits from DhanConfig.
 
 from __future__ import annotations
 
+import asyncio
 import threading
 import time
 from datetime import date, datetime, timedelta
 from typing import Any, Iterable, Optional
 
+import httpx
 import pandas as pd
-import requests
 
+from backend.brokers._loop import AsyncClientHolder, maybe_await
 from backend.brokers.dhan_config import (
     DhanConfig,
     is_dhan_configured,
@@ -83,6 +85,17 @@ class _RateLimiter:
 
 
 _LIMITER = _RateLimiter()
+_HTTP_HOLDER = AsyncClientHolder(max_connections=50, max_keepalive=20, timeout=15.0)
+
+
+def get_dhan_http_client() -> httpx.AsyncClient:
+    """Return lazily created module-level shared httpx.AsyncClient for DhanHQ."""
+    return _HTTP_HOLDER.get()
+
+
+async def close_dhan_http_client() -> None:
+    """Close shared Dhan httpx.AsyncClient instance(s) on shutdown."""
+    await _HTTP_HOLDER.aclose_all()
 
 
 def _period_to_days(period: str) -> int:
@@ -101,11 +114,10 @@ def _interval_to_dhan_minutes(interval: str) -> Optional[int]:
 
 
 class DhanClient:
-    """HTTP client for DhanHQ v2 REST & Data APIs."""
+    """Async HTTP client for DhanHQ v2 REST & Data APIs backed by pooled httpx.AsyncClient."""
 
     def __init__(self, cfg: Optional[DhanConfig] = None) -> None:
         self.cfg = cfg or load_dhan_config()
-        self.session = requests.Session()
 
     def _headers(self) -> dict[str, str]:
         return {
@@ -115,12 +127,12 @@ class DhanClient:
             "Accept": "application/json",
         }
 
-    def _require_auth(self) -> None:
+    async def _require_auth(self) -> None:
         if not self.cfg.access_token and self.cfg.client_id and self.cfg.pin and self.cfg.totp_secret and self.cfg.auth_mode in {"totp_pin", "auto"}:
             try:
                 from backend.brokers.dhan_auth import try_auto_refresh_totp
 
-                if try_auto_refresh_totp(allow_missing=True):
+                if await asyncio.to_thread(try_auto_refresh_totp, allow_missing=True):
                     self.cfg = load_dhan_config()
             except Exception:
                 pass
@@ -151,7 +163,7 @@ class DhanClient:
                 return True
         return False
 
-    def request(
+    async def request(
         self,
         method: str,
         endpoint: str,
@@ -159,8 +171,8 @@ class DhanClient:
         *,
         retry_transient: bool = True,
     ) -> dict[str, Any]:
-        self._require_auth()
-        return self._request_once(
+        await self._require_auth()
+        return await self._request_once(
             method,
             endpoint,
             payload,
@@ -168,7 +180,7 @@ class DhanClient:
             retry_transient=retry_transient,
         )
 
-    def _request_once(
+    async def _request_once(
         self,
         method: str,
         endpoint: str,
@@ -181,22 +193,24 @@ class DhanClient:
         if body is not None:
             body.setdefault("dhanClientId", self.cfg.client_id)
 
+        timeout = httpx.Timeout(timeout=self.cfg.timeout_seconds, connect=self.cfg.connect_timeout_seconds)
         attempts = self.cfg.max_attempts if retry_transient else 1
         last_err: Optional[Exception] = None
         for attempt in range(attempts):
-            _LIMITER.acquire(self.cfg.max_requests_per_second, self.cfg.max_concurrent_requests)
+            await asyncio.to_thread(_LIMITER.acquire, self.cfg.max_requests_per_second, self.cfg.max_concurrent_requests)
             try:
-                resp = self.session.request(
+                client = get_dhan_http_client()
+                resp = await client.request(
                     method=method.upper(),
                     url=url,
                     json=body,
                     headers=self._headers(),
-                    timeout=(self.cfg.connect_timeout_seconds, self.cfg.timeout_seconds),
+                    timeout=timeout,
                 )
             except Exception as exc:
                 last_err = exc
                 if attempt + 1 < attempts:
-                    time.sleep(0.4 * (2 ** attempt))
+                    await asyncio.sleep(0.4 * (2 ** attempt))
                     continue
                 raise DhanApiError(f"Dhan request failed ({endpoint}): {exc}") from exc
             finally:
@@ -223,9 +237,9 @@ class DhanClient:
                 if allow_refresh:
                     from backend.brokers.dhan_auth import try_auto_refresh_totp
 
-                    if try_auto_refresh_totp(failed_token=self.cfg.access_token):
+                    if await asyncio.to_thread(try_auto_refresh_totp, failed_token=self.cfg.access_token):
                         self.cfg = load_dhan_config()
-                        return self._request_once(
+                        return await self._request_once(
                             method,
                             endpoint,
                             payload,
@@ -235,7 +249,7 @@ class DhanClient:
                 raise DhanApiError(f"Dhan API error {resp.status_code} ({endpoint}): {msg}")
 
             if resp.status_code in (429, 500, 502, 503, 504) and attempt + 1 < attempts:
-                time.sleep(0.5 * (2 ** attempt))
+                await asyncio.sleep(0.5 * (2 ** attempt))
                 continue
 
             raise DhanApiError(f"Dhan API error {resp.status_code} ({endpoint}): {msg}")
@@ -250,7 +264,7 @@ class DhanClient:
 
     # --- Historical & Intraday Candles ---
 
-    def fetch_historical_daily(
+    async def fetch_historical_daily(
         self,
         symbol: str,
         from_date: str,
@@ -259,21 +273,23 @@ class DhanClient:
         exchange_segment: Optional[str] = None,
     ) -> dict[str, Any]:
         inst = self._resolve(symbol, exchange_segment=exchange_segment)
-        return self.request(
-            "POST",
-            "/charts/historical",
-            {
-                "securityId": inst.security_id,
-                "exchangeSegment": inst.exchange_segment,
-                "instrument": inst.instrument,
-                "expiryCode": 0,
-                "oi": oi,
-                "fromDate": from_date,
-                "toDate": to_date,
-            },
+        return await maybe_await(
+            self.request(
+                "POST",
+                "/charts/historical",
+                {
+                    "securityId": inst.security_id,
+                    "exchangeSegment": inst.exchange_segment,
+                    "instrument": inst.instrument,
+                    "expiryCode": 0,
+                    "oi": oi,
+                    "fromDate": from_date,
+                    "toDate": to_date,
+                },
+            )
         )
 
-    def fetch_intraday_candles(
+    async def fetch_intraday_candles(
         self,
         symbol: str,
         from_date: str,
@@ -283,21 +299,23 @@ class DhanClient:
         exchange_segment: Optional[str] = None,
     ) -> dict[str, Any]:
         inst = self._resolve(symbol, exchange_segment=exchange_segment)
-        return self.request(
-            "POST",
-            "/charts/intraday",
-            {
-                "securityId": inst.security_id,
-                "exchangeSegment": inst.exchange_segment,
-                "instrument": inst.instrument,
-                "interval": str(interval),
-                "oi": oi,
-                "fromDate": from_date,
-                "toDate": to_date,
-            },
+        return await maybe_await(
+            self.request(
+                "POST",
+                "/charts/intraday",
+                {
+                    "securityId": inst.security_id,
+                    "exchangeSegment": inst.exchange_segment,
+                    "instrument": inst.instrument,
+                    "interval": str(interval),
+                    "oi": oi,
+                    "fromDate": from_date,
+                    "toDate": to_date,
+                },
+            )
         )
 
-    def fetch_ohlcv_dataframe(
+    async def fetch_ohlcv_dataframe(
         self,
         symbol: str,
         period: str = "6mo",
@@ -324,7 +342,7 @@ class DhanClient:
                 if time.monotonic() > deadline:
                     break
                 cur_start = max(start_d, cur_end - timedelta(days=win - 1))
-                raw = self.fetch_historical_daily(
+                raw = await self.fetch_historical_daily(
                     symbol,
                     from_date=cur_start.isoformat(),
                     to_date=(cur_end + timedelta(days=1)).isoformat(),
@@ -346,7 +364,7 @@ class DhanClient:
                 if time.monotonic() > deadline:
                     break
                 cur_start = max(min_start, cur_end - timedelta(days=win - 1))
-                raw = self.fetch_intraday_candles(
+                raw = await self.fetch_intraday_candles(
                     symbol,
                     from_date=f"{cur_start.isoformat()} 09:00:00",
                     to_date=f"{cur_end.isoformat()} 15:30:00",
@@ -386,43 +404,45 @@ class DhanClient:
 
     # --- Market Quotes ---
 
-    def get_ltp(self, symbols: Iterable[str], exchange_segment: Optional[str] = None) -> dict[str, Any]:
+    async def get_ltp(self, symbols: Iterable[str], exchange_segment: Optional[str] = None) -> dict[str, Any]:
         sec_map: dict[str, list[int]] = {}
         for sym in symbols:
             inst = self._resolve(sym, exchange_segment=exchange_segment)
             sec_map.setdefault(inst.exchange_segment, []).append(int(inst.security_id))
-        return self.request("POST", "/marketfeed/ltp", sec_map)
+        return await maybe_await(self.request("POST", "/marketfeed/ltp", sec_map))
 
-    def get_quote(self, symbols: Iterable[str], exchange_segment: Optional[str] = None) -> dict[str, Any]:
+    async def get_quote(self, symbols: Iterable[str], exchange_segment: Optional[str] = None) -> dict[str, Any]:
         sec_map: dict[str, list[int]] = {}
         for sym in symbols:
             inst = self._resolve(sym, exchange_segment=exchange_segment)
             sec_map.setdefault(inst.exchange_segment, []).append(int(inst.security_id))
-        return self.request("POST", "/marketfeed/quote", sec_map)
+        return await maybe_await(self.request("POST", "/marketfeed/quote", sec_map))
 
     # --- 1. Company Info API ---
 
-    def get_company_info(
+    async def get_company_info(
         self,
         symbol: str,
         metrics: Optional[list[str]] = None,
         exchange_segment: Optional[str] = None,
     ) -> dict[str, Any]:
         inst = self._resolve(symbol, exchange_segment=exchange_segment)
-        return self.request(
-            "POST",
-            "/data/companyinfo",
-            {
-                "securityId": inst.security_id,
-                "exchangeSegment": inst.exchange_segment,
-                "instrument": "EQUITY",
-                "metrics": metrics or ["CO", "RATIOS", "SHP"],
-            },
+        return await maybe_await(
+            self.request(
+                "POST",
+                "/data/companyinfo",
+                {
+                    "securityId": inst.security_id,
+                    "exchangeSegment": inst.exchange_segment,
+                    "instrument": "EQUITY",
+                    "metrics": metrics or ["CO", "RATIOS", "SHP"],
+                },
+            )
         )
 
     # --- 2. Technical Indicator API (24 Indicators) ---
 
-    def get_technical_indicators(
+    async def get_technical_indicators(
         self,
         symbol: str,
         timeframe: str = "D",
@@ -433,21 +453,23 @@ class DhanClient:
         tf = str(timeframe).upper()
         if tf not in {"1", "5", "15", "D"}:
             tf = "D"
-        return self.request(
-            "POST",
-            "/data/technical",
-            {
-                "securityId": inst.security_id,
-                "exchangeSegment": inst.exchange_segment,
-                "instrument": inst.instrument if inst.instrument in {"EQUITY", "INDEX"} else "EQUITY",
-                "timeframe": tf,
-                "indicators": indicators or ALL_24_DHAN_INDICATORS,
-            },
+        return await maybe_await(
+            self.request(
+                "POST",
+                "/data/technical",
+                {
+                    "securityId": inst.security_id,
+                    "exchangeSegment": inst.exchange_segment,
+                    "instrument": inst.instrument if inst.instrument in {"EQUITY", "INDEX"} else "EQUITY",
+                    "timeframe": tf,
+                    "indicators": indicators or ALL_24_DHAN_INDICATORS,
+                },
+            )
         )
 
     # --- 3. Market Movers API ---
 
-    def get_market_movers(
+    async def get_market_movers(
         self,
         exchange_segment: str = "NSE_EQ",
         instrument: str | list[str] = "EQUITY",
@@ -468,11 +490,11 @@ class DhanClient:
             payload["universe"] = universe
         if limit is not None:
             payload["limit"] = max(1, min(100, int(limit)))
-        return self.request("POST", "/data/marketmovers", payload)
+        return await maybe_await(self.request("POST", "/data/marketmovers", payload))
 
     # --- 4. News Headlines API (19 Categories + Sentiment) ---
 
-    def get_news_headlines(
+    async def get_news_headlines(
         self,
         categories: Optional[list[str]] = None,
         limit: int = 20,
@@ -491,32 +513,32 @@ class DhanClient:
                 inst = resolve_instrument(s)
                 sec_ids.append(inst.security_id if inst else str(s))
             payload["stockList"] = sec_ids
-        return self.request("POST", "/data/newsheadline", payload)
+        return await maybe_await(self.request("POST", "/data/newsheadline", payload))
 
     # --- Portfolio, Orders & eDIS ---
 
-    def get_holdings(self) -> list[dict[str, Any]]:
-        raw = self.request("GET", "/holdings")
+    async def get_holdings(self) -> list[dict[str, Any]]:
+        raw = await maybe_await(self.request("GET", "/holdings"))
         rows = raw.get("data", raw) if isinstance(raw, dict) else raw
         return rows if isinstance(rows, list) else []
 
-    def get_positions(self) -> list[dict[str, Any]]:
-        raw = self.request("GET", "/positions")
+    async def get_positions(self) -> list[dict[str, Any]]:
+        raw = await maybe_await(self.request("GET", "/positions"))
         rows = raw.get("data", raw) if isinstance(raw, dict) else raw
         return rows if isinstance(rows, list) else []
 
-    def get_orders(self) -> list[dict[str, Any]]:
-        raw = self.request("GET", "/orders")
+    async def get_orders(self) -> list[dict[str, Any]]:
+        raw = await maybe_await(self.request("GET", "/orders"))
         rows = raw.get("data", raw) if isinstance(raw, dict) else raw
         return rows if isinstance(rows, list) else []
 
-    def get_order_by_id(self, order_id: str) -> dict[str, Any]:
+    async def get_order_by_id(self, order_id: str) -> dict[str, Any]:
         oid = str(order_id or "").strip()
         if not oid:
             raise DhanApiError("order_id is required.")
-        return self.request("GET", f"/orders/{oid}")
+        return await maybe_await(self.request("GET", f"/orders/{oid}"))
 
-    def place_order(
+    async def place_order(
         self,
         *,
         symbol: Optional[str] = None,
@@ -579,22 +601,22 @@ class DhanClient:
             payload["correlationId"] = str(correlation_id).strip()[:25]
 
         # Do not auto-retry POST /orders on network timeouts to avoid duplicate live orders.
-        return self.request("POST", "/orders", payload, retry_transient=False)
+        return await maybe_await(self.request("POST", "/orders", payload, retry_transient=False))
 
-    def cancel_order(self, order_id: str) -> dict[str, Any]:
+    async def cancel_order(self, order_id: str) -> dict[str, Any]:
         oid = str(order_id or "").strip()
         if not oid:
             raise DhanApiError("order_id is required to cancel.")
-        return self.request("DELETE", f"/orders/{oid}", retry_transient=False)
+        return await maybe_await(self.request("DELETE", f"/orders/{oid}", retry_transient=False))
 
-    def get_edis_status(self, isin: str = "ALL") -> dict[str, Any]:
+    async def get_edis_status(self, isin: str = "ALL") -> dict[str, Any]:
         clean_isin = (isin or "ALL").strip().upper()
-        return self.request("GET", f"/edis/inquire/{clean_isin}")
+        return await maybe_await(self.request("GET", f"/edis/inquire/{clean_isin}"))
 
-    def generate_edis_tpin(self) -> dict[str, Any]:
-        return self.request("GET", "/edis/tpin")
+    async def generate_edis_tpin(self) -> dict[str, Any]:
+        return await maybe_await(self.request("GET", "/edis/tpin"))
 
-    def generate_edis_form(
+    async def generate_edis_form(
         self,
         isin: str,
         qty: int,
@@ -609,7 +631,7 @@ class DhanClient:
             "segment": segment.strip().upper(),
             "bulk": bool(bulk),
         }
-        return self.request("POST", "/edis/form", payload, retry_transient=False)
+        return await maybe_await(self.request("POST", "/edis/form", payload, retry_transient=False))
 
 
 def get_dhan_client() -> DhanClient:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException
@@ -19,6 +20,7 @@ from backend.auto_sell import (
     save_auto_sell_config,
     update_auto_sell_rule,
 )
+from backend.brokers._loop import maybe_await
 from backend.brokers.kite import KiteApiError, KiteAuthError
 from backend.brokers.dhan import DhanApiError, get_dhan_client
 from backend.brokers.dhan_auth import (
@@ -139,12 +141,12 @@ def _handle_dhan_error(exc: Exception) -> HTTPException:
 
 
 @router.get("/status")
-def status(verify: Optional[bool] = None):
-    return get_dhan_status(verify=verify)
+async def status(verify: Optional[bool] = None):
+    return await asyncio.to_thread(get_dhan_status, verify=verify)
 
 
 @router.post("/credentials")
-def save_credentials(req: DhanCredentialsRequest):
+async def save_credentials(req: DhanCredentialsRequest):
     save_dhan_credentials(
         client_id=req.client_id,
         access_token=req.access_token,
@@ -158,25 +160,26 @@ def save_credentials(req: DhanCredentialsRequest):
 
 
 @router.post("/auth/totp")
-def auth_totp(req: DhanTotpAuthRequest):
+async def auth_totp(req: DhanTotpAuthRequest):
     try:
-        return generate_token_with_totp(totp_code=req.totp_code, pin=req.pin, client_id=req.client_id)
+        return await asyncio.to_thread(generate_token_with_totp, totp_code=req.totp_code, pin=req.pin, client_id=req.client_id)
     except Exception as exc:
         raise _handle_dhan_error(exc)
 
 
 @router.post("/auth/consent/start")
-def auth_consent_start(req: DhanConsentStartRequest):
+async def auth_consent_start(req: DhanConsentStartRequest):
     try:
-        return generate_consent_url(client_id=req.client_id, api_key=req.api_key, api_secret=req.api_secret)
+        return await asyncio.to_thread(generate_consent_url, client_id=req.client_id, api_key=req.api_key, api_secret=req.api_secret)
     except Exception as exc:
         raise _handle_dhan_error(exc)
 
 
 @router.post("/auth/consent/consume")
-def auth_consent_consume(req: DhanConsentConsumeRequest):
+async def auth_consent_consume(req: DhanConsentConsumeRequest):
     try:
-        return consume_consent_token(
+        return await asyncio.to_thread(
+            consume_consent_token,
             token_id=req.token_id,
             client_id=req.client_id,
             api_key=req.api_key,
@@ -187,72 +190,78 @@ def auth_consent_consume(req: DhanConsentConsumeRequest):
 
 
 @router.post("/auth/renew")
-def auth_renew():
+async def auth_renew():
     try:
-        return renew_access_token()
+        return await asyncio.to_thread(renew_access_token)
     except Exception as exc:
         raise _handle_dhan_error(exc)
 
 
 @router.get("/company-info/{symbol}")
-def company_info(symbol: str, exchange_segment: Optional[str] = None):
+async def company_info(symbol: str, exchange_segment: Optional[str] = None):
     try:
-        return get_dhan_client().get_company_info(symbol, exchange_segment=exchange_segment)
+        return await maybe_await(get_dhan_client().get_company_info(symbol, exchange_segment=exchange_segment))
     except Exception as exc:
         raise _handle_dhan_error(exc)
 
 
 @router.get("/technicals/{symbol}")
-def technicals(symbol: str, timeframe: str = "D", exchange_segment: Optional[str] = None):
+async def technicals(symbol: str, timeframe: str = "D", exchange_segment: Optional[str] = None):
     try:
-        return get_dhan_client().get_technical_indicators(symbol, timeframe=timeframe, exchange_segment=exchange_segment)
+        return await maybe_await(
+            get_dhan_client().get_technical_indicators(symbol, timeframe=timeframe, exchange_segment=exchange_segment)
+        )
     except Exception as exc:
         raise _handle_dhan_error(exc)
 
 
 @router.post("/market-movers")
-def market_movers(req: DhanMoversRequest):
+async def market_movers(req: DhanMoversRequest):
     try:
-        return get_dhan_client().get_market_movers(
-            exchange_segment=req.exchange_segment,
-            instrument=req.instrument,
-            category=req.category,
-            expiry=req.expiry,
-            universe=req.universe,
-            limit=req.limit,
+        return await maybe_await(
+            get_dhan_client().get_market_movers(
+                exchange_segment=req.exchange_segment,
+                instrument=req.instrument,
+                category=req.category,
+                expiry=req.expiry,
+                universe=req.universe,
+                limit=req.limit,
+            )
         )
     except Exception as exc:
         raise _handle_dhan_error(exc)
 
 
 @router.post("/news")
-def news(req: DhanNewsRequest):
+async def news(req: DhanNewsRequest):
     try:
-        return get_dhan_client().get_news_headlines(
-            categories=req.categories,
-            limit=req.limit,
-            universe=req.universe,
-            stock_symbols=req.stock_symbols,
+        return await maybe_await(
+            get_dhan_client().get_news_headlines(
+                categories=req.categories,
+                limit=req.limit,
+                universe=req.universe,
+                stock_symbols=req.stock_symbols,
+            )
         )
     except Exception as exc:
         raise _handle_dhan_error(exc)
 
 
 @router.post("/positions/sync")
-def sync_positions():
+async def sync_positions():
     try:
-        return sync_positions_from_dhan()
+        return await asyncio.to_thread(sync_positions_from_dhan)
     except Exception as exc:
         raise _handle_dhan_error(exc)
 
 
 @router.get("/cas/status")
-def cas_status():
+async def cas_status():
     return get_cas_manager().status()
 
 
 @router.post("/cas/start")
-def cas_start(req: CASStartRequest):
+async def cas_start(req: CASStartRequest):
     try:
         symbols = [s.strip() for s in (req.symbols or []) if s and s.strip()]
         if not symbols and req.universe:
@@ -271,22 +280,22 @@ def cas_start(req: CASStartRequest):
 
 
 @router.post("/cas/stop")
-def cas_stop():
+async def cas_stop():
     return get_cas_manager().stop()
 
 
 # --- Automated Daily Sell Orders ---
 
 @router.get("/auto-sell/overview")
-def auto_sell_overview(live: bool = True):
+async def auto_sell_overview(live: bool = True):
     try:
-        return get_auto_sell_overview(live=live)
+        return await asyncio.to_thread(get_auto_sell_overview, live=live)
     except Exception as exc:
         raise _handle_dhan_error(exc)
 
 
 @router.post("/auto-sell/config")
-def auto_sell_config(req: AutoSellConfigRequest):
+async def auto_sell_config(req: AutoSellConfigRequest):
     try:
         return {"config": save_auto_sell_config(req.model_dump(exclude_none=True))}
     except Exception as exc:
@@ -294,7 +303,7 @@ def auto_sell_config(req: AutoSellConfigRequest):
 
 
 @router.post("/auto-sell/rules")
-def auto_sell_create_rule(req: AutoSellRuleCreateRequest):
+async def auto_sell_create_rule(req: AutoSellRuleCreateRequest):
     try:
         return {"rule": create_auto_sell_rule(req.model_dump())}
     except Exception as exc:
@@ -302,7 +311,7 @@ def auto_sell_create_rule(req: AutoSellRuleCreateRequest):
 
 
 @router.put("/auto-sell/rules/{rule_id}")
-def auto_sell_update_rule(rule_id: int, req: AutoSellRuleUpdateRequest):
+async def auto_sell_update_rule(rule_id: int, req: AutoSellRuleUpdateRequest):
     try:
         return {"rule": update_auto_sell_rule(rule_id, req.model_dump(exclude_unset=True))}
     except Exception as exc:
@@ -310,7 +319,7 @@ def auto_sell_update_rule(rule_id: int, req: AutoSellRuleUpdateRequest):
 
 
 @router.delete("/auto-sell/rules/{rule_id}")
-def auto_sell_delete_rule(rule_id: int):
+async def auto_sell_delete_rule(rule_id: int):
     deleted = delete_auto_sell_rule(rule_id)
     if not deleted:
         raise HTTPException(status_code=404, detail=f"Auto-sell rule #{rule_id} not found.")
@@ -318,9 +327,10 @@ def auto_sell_delete_rule(rule_id: int):
 
 
 @router.post("/auto-sell/execute")
-def auto_sell_execute(req: AutoSellExecuteRequest):
+async def auto_sell_execute(req: AutoSellExecuteRequest):
     try:
-        return execute_auto_sell(
+        return await asyncio.to_thread(
+            execute_auto_sell,
             dry_run=req.dry_run,
             timing_filter=req.timing_filter,
             broker_filter=req.broker_filter,
@@ -332,24 +342,24 @@ def auto_sell_execute(req: AutoSellExecuteRequest):
 
 
 @router.post("/auto-sell/orders/{order_id}/cancel")
-def auto_sell_cancel_order(order_id: str, broker: str = "DHAN", variety: str = "regular"):
+async def auto_sell_cancel_order(order_id: str, broker: str = "DHAN", variety: str = "regular"):
     try:
-        return cancel_auto_sell_order(order_id=order_id, broker=broker, variety=variety)
+        return await asyncio.to_thread(cancel_auto_sell_order, order_id=order_id, broker=broker, variety=variety)
     except Exception as exc:
         raise _handle_dhan_error(exc)
 
 
 @router.get("/auto-sell/edis/check")
-def auto_sell_edis_check(symbol: Optional[str] = None):
+async def auto_sell_edis_check(symbol: Optional[str] = None):
     try:
-        return check_holdings_edis(symbol=symbol)
+        return await asyncio.to_thread(check_holdings_edis, symbol=symbol)
     except Exception as exc:
         raise _handle_dhan_error(exc)
 
 
 @router.post("/auto-sell/edis/form")
-def auto_sell_edis_form(req: AutoSellEdisFormRequest):
+async def auto_sell_edis_form(req: AutoSellEdisFormRequest):
     try:
-        return generate_edis_tpin_and_form(req.symbol)
+        return await asyncio.to_thread(generate_edis_tpin_and_form, req.symbol)
     except Exception as exc:
         raise _handle_dhan_error(exc)

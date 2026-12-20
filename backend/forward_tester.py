@@ -1194,36 +1194,42 @@ def maybe_place_locked_live_buy(
     brk = str(armed_cfg.get("broker") or "DHAN").upper()
     try:
         if brk == "KITE":
+            from backend.brokers._loop import run_sync
             from backend.brokers.kite import get_kite_client
 
-            res = get_kite_client().place_order(
-                tradingsymbol=ticker,
-                exchange="NSE",
-                transaction_type="BUY",
-                quantity=quantity,
-                price=limit_price,
-                order_type="LIMIT",
-                product="MIS" if is_intraday else "CNC",
-                validity="DAY",
-                tag=f"AQFT_{strategy[:10]}",
+            res = run_sync(
+                get_kite_client().place_order(
+                    tradingsymbol=ticker,
+                    exchange="NSE",
+                    transaction_type="BUY",
+                    quantity=quantity,
+                    price=limit_price,
+                    order_type="LIMIT",
+                    product="MIS" if is_intraday else "CNC",
+                    validity="DAY",
+                    tag=f"AQFT_{strategy[:10]}",
+                )
             )
             return {"status": "LIVE_PLACED", "broker": "KITE", "order_id": res.get("order_id")}
+        from backend.brokers._loop import run_sync
         from backend.brokers.dhan import get_dhan_client
         from backend.brokers.dhan_instruments import resolve_instrument
 
         inst = resolve_instrument(ticker)
         if not inst:
             return {"status": "SKIPPED_NO_INSTRUMENT", "broker": "DHAN"}
-        res = get_dhan_client().place_order(
-            symbol=ticker,
-            security_id=inst.security_id,
-            exchange_segment=inst.exchange_segment,
-            transaction_type="BUY",
-            quantity=quantity,
-            price=limit_price,
-            order_type="LIMIT",
-            product_type="INTRADAY" if is_intraday else "CNC",
-            validity="DAY",
+        res = run_sync(
+            get_dhan_client().place_order(
+                symbol=ticker,
+                security_id=inst.security_id,
+                exchange_segment=inst.exchange_segment,
+                transaction_type="BUY",
+                quantity=quantity,
+                price=limit_price,
+                order_type="LIMIT",
+                product_type="INTRADAY" if is_intraday else "CNC",
+                validity="DAY",
+            )
         )
         oid = res.get("orderId") or (res.get("data") or {}).get("orderId")
         return {"status": "LIVE_PLACED", "broker": "DHAN", "order_id": oid}

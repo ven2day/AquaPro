@@ -56,6 +56,9 @@ class KiteV3Tests(IsolatedStateTestCase, unittest.TestCase):
         )
 
     def test_exchange_request_token_checksum_and_client_id_guard(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+
         from backend.brokers.kite import KiteAuthError, exchange_kite_request_token
         from backend.brokers.kite_config import load_kite_config
 
@@ -73,9 +76,11 @@ class KiteV3Tests(IsolatedStateTestCase, unittest.TestCase):
                 "access_token": "bad_acc_tok",
             },
         }
-        with patch("backend.brokers.kite.requests.post", return_value=mismatch_resp):
+        mock_http = MagicMock()
+        mock_http.post = AsyncMock(return_value=mismatch_resp)
+        with patch("backend.brokers.kite.get_kite_http_client", return_value=mock_http):
             with self.assertRaises(KiteAuthError):
-                exchange_kite_request_token("req_tok_999")
+                asyncio.run(exchange_kite_request_token("req_tok_999"))
         self.assertEqual(load_kite_config().access_token, "")
 
         ok_resp = MagicMock()
@@ -88,20 +93,24 @@ class KiteV3Tests(IsolatedStateTestCase, unittest.TestCase):
                 "access_token": "daily_kite_access_token_xyz",
             },
         }
-        with patch("backend.brokers.kite.requests.post", return_value=ok_resp) as mpost:
-            res = exchange_kite_request_token(
-                "https://nse.ventoday.com/api/kite/callback?status=success&request_token=req_tok_999"
+        mock_http.post = AsyncMock(return_value=ok_resp)
+        with patch("backend.brokers.kite.get_kite_http_client", return_value=mock_http):
+            res = asyncio.run(
+                exchange_kite_request_token(
+                    "https://nse.ventoday.com/api/kite/callback?status=success&request_token=req_tok_999"
+                )
             )
             self.assertEqual(res["status"], "authenticated")
             self.assertTrue(res["kite"]["token_active"])
             self.assertEqual(res["kite"]["user_name"], "Aqua Trader")
-            self.assertEqual(mpost.call_args.kwargs["data"]["checksum"], expected_checksum)
-            self.assertEqual(mpost.call_args.kwargs["headers"]["X-Kite-Version"], "3")
+            self.assertEqual(mock_http.post.call_args.kwargs["data"]["checksum"], expected_checksum)
+            self.assertEqual(mock_http.post.call_args.kwargs["headers"]["X-Kite-Version"], "3")
             self.assertNotIn("daily_kite_access_token_xyz", str(res))
 
         self.assertEqual(load_kite_config().access_token, "daily_kite_access_token_xyz")
 
     def test_sync_positions_from_kite_preserves_manual_rows(self):
+        from unittest.mock import AsyncMock
         from backend.brokers.kite_config import save_kite_credentials
         from backend.positions import get_positions_view, save_manual_position, sync_positions_from_kite
 
@@ -151,7 +160,9 @@ class KiteV3Tests(IsolatedStateTestCase, unittest.TestCase):
             ],
         }
 
-        with patch("backend.brokers.kite.requests.Session.get", return_value=holdings_resp_1):
+        mock_http = MagicMock()
+        mock_http.get = AsyncMock(return_value=holdings_resp_1)
+        with patch("backend.brokers.kite.get_kite_http_client", return_value=mock_http):
             sync_res = sync_positions_from_kite()
             self.assertEqual(sync_res["status"], "synced")
             self.assertEqual(sync_res["broker"], "kite")
@@ -184,7 +195,8 @@ class KiteV3Tests(IsolatedStateTestCase, unittest.TestCase):
                 }
             ],
         }
-        with patch("backend.brokers.kite.requests.Session.get", return_value=holdings_resp_2):
+        mock_http.get = AsyncMock(return_value=holdings_resp_2)
+        with patch("backend.brokers.kite.get_kite_http_client", return_value=mock_http):
             sync_positions_from_kite()
 
         view2 = get_positions_view()
@@ -192,6 +204,8 @@ class KiteV3Tests(IsolatedStateTestCase, unittest.TestCase):
         self.assertEqual(syms2, {("RELIANCE", "manual"), ("INFY", "kite")})
 
     def test_kite_fastapi_endpoints_and_oauth_callback(self):
+        from unittest.mock import AsyncMock
+
         with fresh_test_client() as client:
             login(client)
             headers = csrf_headers(client)
@@ -219,7 +233,9 @@ class KiteV3Tests(IsolatedStateTestCase, unittest.TestCase):
                 "status": "success",
                 "data": {"user_id": "AB1234", "user_name": "Kite Tester", "access_token": "tok_api_123"},
             }
-            with patch("backend.brokers.kite.requests.post", return_value=token_resp):
+            mock_http = MagicMock()
+            mock_http.post = AsyncMock(return_value=token_resp)
+            with patch("backend.brokers.kite.get_kite_http_client", return_value=mock_http):
                 sess_res = client.post(
                     "/api/kite/session",
                     json={"request_token": "req_123"},
@@ -228,7 +244,7 @@ class KiteV3Tests(IsolatedStateTestCase, unittest.TestCase):
                 self.assertEqual(sess_res.status_code, 200, sess_res.text)
                 self.assertTrue(sess_res.json()["kite"]["token_active"])
 
-            with patch("backend.brokers.kite.requests.post", return_value=token_resp):
+            with patch("backend.brokers.kite.get_kite_http_client", return_value=mock_http):
                 cb_ok = client.get(
                     "/api/kite/callback?status=success&request_token=req_cb_1",
                     follow_redirects=False,
@@ -256,12 +272,14 @@ class KiteV3Tests(IsolatedStateTestCase, unittest.TestCase):
                     }
                 ],
             }
-            with patch("backend.brokers.kite.requests.Session.get", return_value=holdings_resp):
+            mock_http.get = AsyncMock(return_value=holdings_resp)
+            with patch("backend.brokers.kite.get_kite_http_client", return_value=mock_http):
                 sync_res = client.post("/api/kite/positions/sync", json={}, headers=headers)
                 self.assertEqual(sync_res.status_code, 200, sync_res.text)
                 self.assertEqual(sync_res.json()["synced_count"], 1)
 
-            with patch("backend.brokers.kite.requests.delete"):
+            mock_http.delete = AsyncMock(return_value=MagicMock(status_code=200))
+            with patch("backend.brokers.kite.get_kite_http_client", return_value=mock_http):
                 del_res = client.delete("/api/kite/session", headers=headers)
                 self.assertEqual(del_res.status_code, 200, del_res.text)
                 self.assertFalse(del_res.json()["kite"]["token_active"])

@@ -117,16 +117,18 @@ async def floor_run_tick(market_open: bool | None = None) -> dict:
 async def dhan_company_info(symbol: str, exchange_segment: str | None = None) -> dict:
     """Fetch DhanHQ v2 Company Info (overview, financial ratios, shareholding pattern)."""
     ensure_db()
+    from backend.brokers._loop import maybe_await
     from backend.brokers.dhan import get_dhan_client
-    return get_dhan_client().get_company_info(symbol, exchange_segment=exchange_segment)
+    return await maybe_await(get_dhan_client().get_company_info(symbol, exchange_segment=exchange_segment))
 
 
 @mcp.tool()
 async def dhan_technical_indicators(symbol: str, timeframe: str = "D") -> dict:
     """Fetch all 24 DhanHQ v2 server-computed technical indicators for a stock or index."""
     ensure_db()
+    from backend.brokers._loop import maybe_await
     from backend.brokers.dhan import get_dhan_client
-    return get_dhan_client().get_technical_indicators(symbol, timeframe=timeframe)
+    return await maybe_await(get_dhan_client().get_technical_indicators(symbol, timeframe=timeframe))
 
 
 @mcp.tool()
@@ -139,13 +141,16 @@ async def dhan_market_movers(
 ) -> dict:
     """Fetch DhanHQ v2 Market Movers (Equity, Futures, Options, Commodity)."""
     ensure_db()
+    from backend.brokers._loop import maybe_await
     from backend.brokers.dhan import get_dhan_client
-    return get_dhan_client().get_market_movers(
-        exchange_segment=exchange_segment,
-        instrument=instrument,
-        category=category,
-        universe=universe,
-        limit=limit,
+    return await maybe_await(
+        get_dhan_client().get_market_movers(
+            exchange_segment=exchange_segment,
+            instrument=instrument,
+            category=category,
+            universe=universe,
+            limit=limit,
+        )
     )
 
 
@@ -158,12 +163,15 @@ async def dhan_news_headlines(
 ) -> dict:
     """Fetch DhanHQ v2 News Headlines with sentiment tags (19 categories)."""
     ensure_db()
+    from backend.brokers._loop import maybe_await
     from backend.brokers.dhan import get_dhan_client
-    return get_dhan_client().get_news_headlines(
-        categories=categories,
-        universe=universe,
-        stock_symbols=[symbol] if symbol else None,
-        limit=limit,
+    return await maybe_await(
+        get_dhan_client().get_news_headlines(
+            categories=categories,
+            universe=universe,
+            stock_symbols=[symbol] if symbol else None,
+            limit=limit,
+        )
     )
 
 
