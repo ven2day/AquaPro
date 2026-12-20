@@ -44,6 +44,7 @@ _LAST_BULK_REFRESH: Dict[str, Dict[str, Any]] = {}
 _GLOBAL_LAST_REFRESH: Optional[Dict[str, Any]] = None
 _HYDRATED_DB_PATH: Optional[str] = None
 _UNAVAILABLE_COOLDOWN: Dict[str, float] = {}
+_TRANSIENT_BACKOFF: Dict[str, float] = {}
 _PREFETCH_INFLIGHT_LOCK = threading.Lock()
 _PREFETCH_INFLIGHT: Dict[tuple, tuple[threading.Event, Optional[dict[str, pd.DataFrame]]]] = {}
 _STATS = {"hits": 0, "misses": 0, "evictions": 0}
@@ -290,8 +291,10 @@ def _sanitize_ohlcv_df(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def _is_unavailable_cooled(symbol: str, now_mono: Optional[float] = None) -> bool:
-    """Check L1 memory + L2/L3 fast_store for recent delisted/unavailable cooldown."""
+    """Check L1 memory, transient backoff, and L2/L3 fast_store for recent cooldowns."""
     now = now_mono if now_mono is not None else time.monotonic()
+    if _TRANSIENT_BACKOFF.get(symbol, 0.0) > now:
+        return True
     if _UNAVAILABLE_COOLDOWN.get(symbol, 0.0) > now:
         return True
     try:
@@ -306,7 +309,7 @@ def _is_unavailable_cooled(symbol: str, now_mono: Optional[float] = None) -> boo
 
 
 def _mark_unavailable(symbol: str, ttl_sec: float = 21600.0) -> None:
-    """Record unavailable/delisted cooldown in L1 + persistent fast_store."""
+    """Record confirmed unavailable/delisted cooldown in L1 + persistent fast_store."""
     _UNAVAILABLE_COOLDOWN[symbol] = time.monotonic() + ttl_sec
     try:
         from backend.fast_store import fast_set
@@ -316,14 +319,85 @@ def _mark_unavailable(symbol: str, ttl_sec: float = 21600.0) -> None:
         pass
 
 
+def _mark_transient_backoff(symbol: str, ttl_sec: float = 300.0) -> None:
+    """Record short in-memory backoff for transient errors (429/5xx/timeouts); not persisted."""
+    _TRANSIENT_BACKOFF[symbol] = time.monotonic() + float(ttl_sec)
+
+
 def _clear_unavailable(symbol: str) -> None:
     _UNAVAILABLE_COOLDOWN.pop(symbol, None)
+    _TRANSIENT_BACKOFF.pop(symbol, None)
     try:
         from backend.fast_store import fast_invalidate
 
         fast_invalidate(f"unavail:{symbol}")
     except Exception:
         pass
+
+
+def list_unavailable() -> dict[str, Any]:
+    """Inspect active persistent unavailable cooldowns and transient in-memory backoffs."""
+    now_mono = time.monotonic()
+    now_wall = time.time()
+    permanent = {
+        sym: round(exp - now_mono, 1)
+        for sym, exp in _UNAVAILABLE_COOLDOWN.items()
+        if exp > now_mono
+    }
+    transient = {
+        sym: round(exp - now_mono, 1)
+        for sym, exp in _TRANSIENT_BACKOFF.items()
+        if exp > now_mono
+    }
+    persisted: list[str] = []
+    try:
+        from backend.db import ensure_db, get_db
+
+        ensure_db()
+        with get_db() as conn:
+            rows = conn.execute(
+                "SELECT cache_key, expires_at FROM fast_kv_cache WHERE cache_key LIKE 'unavail:%' AND (expires_at IS NULL OR expires_at > ?)",
+                (now_wall,),
+            ).fetchall()
+            for r in rows:
+                k = str(r["cache_key"])
+                persisted.append(k[len("unavail:"):] if k.startswith("unavail:") else k)
+    except Exception:
+        pass
+    all_symbols = sorted(set(permanent.keys()) | set(persisted))
+    return {
+        "unavailable_symbols": all_symbols,
+        "unavailable_ttl_seconds": permanent,
+        "persisted_unavail_symbols": persisted,
+        "transient_backoff_ttl_seconds": transient,
+    }
+
+
+def reset_all_unavailable() -> dict[str, int]:
+    """Clear all unavailable cooldowns across RAM and fast_store (`unavail:*`)."""
+    cleared_perm = len(_UNAVAILABLE_COOLDOWN)
+    cleared_transient = len(_TRANSIENT_BACKOFF)
+    _UNAVAILABLE_COOLDOWN.clear()
+    _TRANSIENT_BACKOFF.clear()
+    cleared_persisted = 0
+    try:
+        from backend.db import ensure_db, get_db
+        from backend.fast_store import fast_invalidate
+
+        ensure_db()
+        with get_db() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM fast_kv_cache WHERE cache_key LIKE 'unavail:%'"
+            ).fetchone()
+            cleared_persisted = int(row["cnt"] if row else 0)
+        fast_invalidate("unavail:")
+    except Exception:
+        pass
+    return {
+        "cleared_cooldowns": cleared_perm,
+        "cleared_transient_backoffs": cleared_transient,
+        "cleared_persisted_keys": cleared_persisted,
+    }
 
 
 def _normalize_daily_index(df: pd.DataFrame) -> pd.DataFrame:
@@ -1425,6 +1499,9 @@ def get_history_meta(
                                 pass
                     # If merged is None -> >25% split divergence detected -> fall through to full pull
 
+        dhan_confirmed_empty = False
+        yf_confirmed_empty = False
+        transient_error = False
         if df.empty:
             # Full period pull (Prefer DhanHQ v2 when configured, else yfinance)
             try:
@@ -1435,8 +1512,12 @@ def get_history_meta(
                     df = run_sync(get_dhan_client().fetch_ohlcv_dataframe(symbol, period=period, interval=interval))
                     if df is not None and not df.empty:
                         source = "dhan"
-            except Exception:
+                    else:
+                        dhan_confirmed_empty = True
+            except Exception as exc:
                 df = pd.DataFrame()
+                transient_error = True
+                _logger.warning("Dhan history fetch failed for %s: %s", symbol, exc)
 
             if df is None or df.empty:
                 source = "yfinance"
@@ -1444,8 +1525,12 @@ def get_history_meta(
                     df = yf.Ticker(symbol).history(period=period, interval=interval)
                     if df is None:
                         df = pd.DataFrame()
-                except Exception:
+                    if df.empty and not transient_error:
+                        yf_confirmed_empty = True
+                except Exception as exc:
                     df = pd.DataFrame()
+                    transient_error = True
+                    _logger.warning("yfinance history fetch failed for %s: %s", symbol, exc)
 
             # Append today's/latest session candle from Dhan quote if historical daily EOD stops at D-1
             if df is not None and not df.empty and interval == "1d":
@@ -1482,8 +1567,11 @@ def get_history_meta(
             stored_meta["age_seconds"] = 0.0
             return df, stored_meta
 
-        # Cache negative result briefly (6h) across L1 + fast_store
-        _mark_unavailable(symbol, 21600.0)
+        # Scope persistent 6h cooldown strictly to confirmed empty payloads; transient errors get short RAM backoff
+        if dhan_confirmed_empty or (not transient_error and yf_confirmed_empty):
+            _mark_unavailable(symbol, 21600.0)
+        else:
+            _mark_transient_backoff(symbol, 300.0)
         return df, {
             "symbol": symbol,
             "source": "missing",
@@ -2460,6 +2548,7 @@ def clear_cache(clear_db: bool = False) -> None:
         _HISTORY_META.clear()
         _LAST_BULK_REFRESH.clear()
         _UNAVAILABLE_COOLDOWN.clear()
+        _TRANSIENT_BACKOFF.clear()
         _ACTIVE_UI_TARGETS.clear()
         _GLOBAL_LAST_REFRESH = None
         _HYDRATED_DB_PATH = None
@@ -2577,8 +2666,8 @@ def _live_cache_worker() -> None:
                     fetched = prefetch_histories(missing_list, period=p, interval=iv, max_workers=6, force_refresh=False)
                     for t in missing_list:
                         sym = normalize_yf_symbol(t)
-                        if sym not in fetched:
-                            _mark_unavailable(sym, 21600.0)
+                        if sym not in fetched and not _is_unavailable_cooled(sym):
+                            _mark_transient_backoff(sym, 300.0)
                     if idx_target == 0:
                         get_history("^NSEI", period="5d")
                         get_history("^NSEBANK", period="5d")
