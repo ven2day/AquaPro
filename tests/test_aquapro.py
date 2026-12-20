@@ -112,13 +112,14 @@ def test_protection_8_layers_and_savings(isolated_home):
         "recommendation": "SELL",
         "trade_plan": {"rr_ratio": 1.0},
     }
-    # L1 circuit breaker
-    d1 = evaluate_protection("NHPC", ind, deep_pos, {"regime": "BEAR"}, day_pnl_pct=-3.5)
+    # L1 circuit breaker blocks new entries
+    flat_pos = intel.classify("NHPC", avg_buy=0.0, qty=0, current_price=72.0)
+    d1 = evaluate_protection("NHPC", ind, flat_pos, {"regime": "BEAR"}, day_pnl_pct=-3.5)
     assert d1["layer"] == "L1_CIRCUIT_BREAKER"
     assert d1["action"] == "WAIT"
 
-    # L3 deep loss bear protection
-    d3 = evaluate_protection("NHPC", ind, deep_pos, {"regime": "BEAR", "nifty_change": -0.5})
+    # L3 deep loss bear protection (when hard stop explicitly disabled)
+    d3 = evaluate_protection("NHPC", ind, deep_pos, {"regime": "BEAR", "nifty_change": -0.5}, enforce_hard_stop=False)
     assert d3["layer"] == "L3_DEEP_BEAR"
     assert d3["action"] == "HOLD"
 

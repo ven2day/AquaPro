@@ -172,27 +172,7 @@ def evaluate_protection(
             "timestamp": datetime.now().isoformat(),
         }
 
-    # L1: Daily Circuit Breaker
-    if day_pnl_pct <= -abs(max_daily_loss_pct):
-        return out(
-            "WAIT",
-            95,
-            f"L1 Circuit Breaker — Daily portfolio loss ({day_pnl_pct:.1f}%) breached -{max_daily_loss_pct:.1f}% limit.",
-            "L1_CIRCUIT_BREAKER",
-        )
-    if day_trades >= max_trades_day:
-        return out("HOLD", 85, f"L1 Trade Cap — Max {max_trades_day} trades executed today.", "L1_TRADE_CAP")
-
-    # L2: Volatility / No-Trade Zone
-    if market.get("no_trade_zone") or regime == "HIGH_VOL" or abs(nifty_chg) >= 2.0:
-        return out(
-            "WAIT",
-            92,
-            f"L2 No-Trade Zone — Extreme market volatility ({regime}, NIFTY {nifty_chg:+.2f}%).",
-            "L2_NO_TRADE_ZONE",
-        )
-
-    # L3: Hard Stop-Loss (when enabled) or Deep-Loss Bear Market Protection
+    # L3 Hard Stop (runs before L1/L2 so stop-loss exits are never blocked by breakers)
     if enforce_hard_stop and cat != "NO_POSITION" and pp <= -abs(hard_stop_loss_pct):
         return out(
             "SELL",
@@ -200,6 +180,31 @@ def evaluate_protection(
             f"L3 Hard Stop — {symbol} drawdown ({pp:.1f}%) breached -{abs(hard_stop_loss_pct):.1f}% max stop-loss cap.",
             "L3_HARD_STOP",
         )
+
+    # L1 & L2: Daily Circuit Breaker & Volatility Zone apply to new entries only (must not block exits)
+    l1_breached = day_pnl_pct <= -abs(max_daily_loss_pct)
+    l1_trade_cap = day_trades >= max_trades_day
+    l2_no_trade = bool(market.get("no_trade_zone") or regime == "HIGH_VOL" or abs(nifty_chg) >= 2.0)
+    entry_blocked = l1_breached or l1_trade_cap or l2_no_trade
+    if cat == "NO_POSITION":
+        if l1_breached:
+            return out(
+                "WAIT",
+                95,
+                f"L1 Circuit Breaker — Daily portfolio loss ({day_pnl_pct:.1f}%) breached -{max_daily_loss_pct:.1f}% limit.",
+                "L1_CIRCUIT_BREAKER",
+            )
+        if l1_trade_cap:
+            return out("HOLD", 85, f"L1 Trade Cap — Max {max_trades_day} trades executed today.", "L1_TRADE_CAP")
+        if l2_no_trade:
+            return out(
+                "WAIT",
+                92,
+                f"L2 No-Trade Zone — Extreme market volatility ({regime}, NIFTY {nifty_chg:+.2f}%).",
+                "L2_NO_TRADE_ZONE",
+            )
+
+    # L3 Deep-Loss Bear Market / Reversal Protection
     if cat in ("DEEP_LOSS", "VERY_DEEP"):
         if regime == "BEAR":
             return out(
@@ -252,7 +257,7 @@ def evaluate_protection(
                 f"L6 Profit Protect — {symbol} +{pp:.1f}% in BEAR regime. Trim 50% to lock gains.",
                 "L6_PROTECT",
             )
-        if regime == "BULL" and score >= 65 and bp >= 65:
+        if not entry_blocked and regime == "BULL" and score >= 65 and bp >= 65:
             return out(
                 "ACCUMULATE",
                 74,
@@ -263,7 +268,7 @@ def evaluate_protection(
 
     # L7: Strong Technical Signal
     rr = float(ind.get("trade_plan", {}).get("rr_ratio", 0) or 0)
-    if rec == "STRONG_BUY" and regime != "BEAR" and (rr >= 1.5 or rr == 0):
+    if not entry_blocked and rec == "STRONG_BUY" and regime != "BEAR" and (rr >= 1.5 or rr == 0):
         return out(
             "BUY",
             87,
@@ -287,6 +292,8 @@ def evaluate_protection(
     if ai_act in ("SELL", "REDUCE") and rev >= 40 and cat != "NO_POSITION":
         return out("HOLD", 70, f"L8 Reversal Override — AI suggests {ai_act}, but reversal odds are {rev:.0f}%.", "L8_REVERSAL_OVR")
     if ai_conf >= min_ai_confidence and ai_act in ("BUY", "SELL", "ACCUMULATE", "REDUCE"):
+        if entry_blocked and ai_act in ("BUY", "ACCUMULATE"):
+            return out("HOLD", 75, "L8 Entry Blocked — L1/L2 guard active; skipping new entry addition.", "L8_ENTRY_BLOCKED")
         reasons = " | ".join(ai.get("reasons", [])[:2])
         return out(ai_act, ai_conf, f"L8 AI Council — {ai_act} ({ai_conf}%): {reasons}", "L8_AI")
 
