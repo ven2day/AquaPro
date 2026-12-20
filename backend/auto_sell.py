@@ -845,8 +845,14 @@ def _compute_plan(
 
         if not h or avail_qty <= 0:
             t1_note = f" ({h['t1_qty']} unsettled T+1 shares)" if h and h.get("t1_qty", 0) > 0 else ""
+            if not h:
+                logger.info("Auto-sell skipped %s (%s): skipped: not_held", sym, brk)
+                reason_text = f"skipped: not_held — symbol {sym} is not in {brk} holdings with qty > 0"
+            else:
+                logger.info("Auto-sell skipped %s (%s): no settled availableQty", sym, brk)
+                reason_text = f"No settled availableQty in {brk} holdings{t1_note}"
             base_entry["action"] = "SKIPPED_NO_HOLDING"
-            base_entry["reason"] = f"No settled availableQty in {brk} holdings{t1_note}"
+            base_entry["reason"] = reason_text
             plan.append(base_entry)
             continue
 

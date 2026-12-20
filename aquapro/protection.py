@@ -45,6 +45,7 @@ class PositionIntel:
         "MID_LOSS": "Wait for RSI oversold turn + MACD bullish crossover before exiting.",
         "DEEP_LOSS": "HOLD in BEAR/weak market. Never panic-sell deep drawdown at bottom.",
         "VERY_DEEP": "HOLD FIRMLY or reassess thesis only on confirmed structural breakdown.",
+        "SHORT": "Short position active — block new long entries; respect 2x ATR / -10% cover stop.",
         "NO_POSITION": "Evaluate entry only if R:R >= 1:2 and market regime allows.",
     }
 
@@ -58,10 +59,11 @@ class PositionIntel:
         sym = symbol.upper().replace(".NS", "").replace(".BO", "")
         sector = EXTENDED_SECTORS.get(sym, "Other")
 
-        if qty <= 0 or avg_buy <= 0:
+        if qty == 0 or avg_buy <= 0:
             return {
                 "symbol": sym,
                 "sector": sector,
+                "side": "FLAT",
                 "category": "NO_POSITION",
                 "pnl_pct": 0.0,
                 "pnl_inr": 0.0,
@@ -71,6 +73,25 @@ class PositionIntel:
                 "avg_buy": 0.0,
                 "cur_price": round(current_price, 2),
                 "strategy": self.STRATEGIES["NO_POSITION"],
+            }
+
+        if qty < 0:
+            abs_qty = abs(float(qty))
+            pnl_pct = ((avg_buy - current_price) / avg_buy) * 100.0
+            pnl_inr = (avg_buy - current_price) * abs_qty
+            return {
+                "symbol": sym,
+                "sector": sector,
+                "side": "SHORT",
+                "category": "SHORT",
+                "pnl_pct": round(pnl_pct, 2),
+                "pnl_inr": round(pnl_inr, 2),
+                "cur_val": round(current_price * qty, 2),
+                "inv_val": round(avg_buy * abs_qty, 2),
+                "qty": qty,
+                "avg_buy": round(avg_buy, 2),
+                "cur_price": round(current_price, 2),
+                "strategy": self.STRATEGIES["SHORT"],
             }
 
         pnl_pct = ((current_price - avg_buy) / avg_buy) * 100.0
@@ -89,6 +110,7 @@ class PositionIntel:
         return {
             "symbol": sym,
             "sector": sector,
+            "side": "LONG",
             "category": cat,
             "pnl_pct": round(pnl_pct, 2),
             "pnl_inr": round(pnl_inr, 2),
@@ -103,7 +125,7 @@ class PositionIntel:
     def sector_health(self, classified: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
         sectors: dict[str, list[float]] = {}
         for c in classified:
-            if c["qty"] <= 0:
+            if c["qty"] == 0 or c.get("category") == "NO_POSITION":
                 continue
             sectors.setdefault(c["sector"], []).append(c["pnl_pct"])
 
@@ -283,7 +305,7 @@ def evaluate_protection(
 
     # L7: Strong Technical Signal
     rr = float(ind.get("trade_plan", {}).get("rr_ratio", 0) or 0)
-    if not entry_blocked and rec == "STRONG_BUY" and regime != "BEAR" and (rr >= 1.5 or rr == 0):
+    if not entry_blocked and cat != "SHORT" and rec == "STRONG_BUY" and regime != "BEAR" and (rr >= 1.5 or rr == 0):
         return out(
             "BUY",
             87,
@@ -302,6 +324,20 @@ def evaluate_protection(
     ai = ai_consensus or {}
     ai_act = str(ai.get("action", "HOLD")).upper()
     ai_conf = int(ai.get("confidence", 50) or 50)
+    if cat == "SHORT" and ai_act in ("BUY", "ACCUMULATE"):
+        return out(
+            "HOLD",
+            70,
+            "L8 Short Position Guard — blocking new BUY entry while SHORT position is active.",
+            "L8_SHORT_BLOCK_BUY",
+        )
+    if ai_act in ("SELL", "REDUCE") and cat == "NO_POSITION":
+        return out(
+            "WAIT",
+            70,
+            "no_position_cannot_sell: cannot emit SELL/REDUCE without an active holding.",
+            "L8_NO_POSITION",
+        )
     if ai_act == "BUY" and regime == "BEAR":
         return out("WAIT", 75, "L8 Bear Caution — AI Council favors BUY, but BEAR market active. Wait for stabilization.", "L8_BEAR_WAIT")
     if ai_act in ("SELL", "REDUCE") and rev >= 40 and cat != "NO_POSITION":
