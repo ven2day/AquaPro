@@ -7,7 +7,21 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from backend.auth import CSRF_COOKIE, SESSION_COOKIE, auth_required, cookie_secure, make_session, public_mode, revoke_session, secret_matches, valid_session
+from backend.auth import (
+    CSRF_COOKIE,
+    SESSION_COOKIE,
+    auth_required,
+    check_login_blocked,
+    cookie_secure,
+    login_client_key,
+    make_session,
+    public_mode,
+    record_login_failure,
+    record_login_success,
+    revoke_session,
+    secret_matches,
+    valid_session,
+)
 
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
@@ -23,8 +37,20 @@ class LoginRequest(BaseModel):
 
 
 @router.post("/login")
-def login(data: LoginRequest):
-    """Establish an HTTP-only session after constant-time secret validation."""
+def login(data: LoginRequest, request: Request):
+    """Establish an HTTP-only session after constant-time secret validation and rate-limit check."""
+    client_key = login_client_key(
+        request.client.host if request.client else None,
+        request.headers.get("x-forwarded-for"),
+    )
+    retry_after = check_login_blocked(client_key)
+    if retry_after > 0:
+        return JSONResponse(
+            {"detail": "Too many failed login attempts. Try again later."},
+            status_code=429,
+            headers={"Retry-After": str(retry_after)},
+        )
+
     expected_username = (os.getenv("TRADINGAGENTS_AUTH_USERNAME") or "").strip()
     username_ok = (
         bool(expected_username and data.username and data.password)
@@ -38,8 +64,16 @@ def login(data: LoginRequest):
         else username_ok or secret_ok
     )
     if not authenticated:
+        locked_for = record_login_failure(client_key)
+        if locked_for > 0:
+            return JSONResponse(
+                {"detail": "Too many failed login attempts. Try again later."},
+                status_code=429,
+                headers={"Retry-After": str(locked_for)},
+            )
         return JSONResponse({"detail": "Invalid credentials"}, status_code=401)
 
+    record_login_success(client_key)
     session = make_session()
     csrf = secrets.token_urlsafe(24)
     response = JSONResponse({"status": "authenticated", "csrf_token": csrf})

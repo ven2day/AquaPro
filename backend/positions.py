@@ -17,6 +17,7 @@ from backend.db import (
 
 POSITIONS_LAST_SYNC = "dhan_positions_last_sync_at"
 KITE_POSITIONS_LAST_SYNC = "kite_positions_last_sync_at"
+PRICES_LAST_REFRESH = "portfolio_prices_last_refresh_at"
 _SYNC_LOCK = Lock()
 
 
@@ -58,7 +59,8 @@ def get_positions_view() -> dict:
 
     dhan_last_sync = get_setting(POSITIONS_LAST_SYNC)
     kite_last_sync = get_setting(KITE_POSITIONS_LAST_SYNC)
-    sync_candidates = [ts for ts in (dhan_last_sync, kite_last_sync) if ts]
+    prices_last_refresh = get_setting(PRICES_LAST_REFRESH)
+    sync_candidates = [ts for ts in (dhan_last_sync, kite_last_sync, prices_last_refresh) if ts]
     last_sync = max(sync_candidates) if sync_candidates else None
 
     return {
@@ -67,6 +69,7 @@ def get_positions_view() -> dict:
         "last_sync": last_sync,
         "dhan_last_sync": dhan_last_sync,
         "kite_last_sync": kite_last_sync,
+        "prices_last_refresh": prices_last_refresh,
         "source_mode": source_mode,
         "summary": {
             "total_positions": len(enriched),
@@ -241,3 +244,115 @@ def sync_positions_from_kite() -> dict:
 
 def remove_position(tradingsymbol: str, exchange: str = "NSE") -> bool:
     return delete_position(tradingsymbol, exchange)
+
+
+def refresh_stored_positions_prices(
+    force: bool = False,
+    sources: tuple[str, ...] | None = None,
+) -> dict:
+    """Update live LTP, day change, and P&L for stored positions using market data (no Kite login needed)."""
+    from backend.market_cache import prefetch_histories
+
+    rows = list_positions()
+    if sources:
+        allowed = {s.lower() for s in sources}
+        rows = [r for r in rows if str(r.get("source") or "").lower() in allowed]
+    if not rows:
+        return {"status": "empty", "updated_count": 0, "refreshed_at": None}
+
+    ticker_map: dict[tuple[str, str], str] = {}
+    for r in rows:
+        sym = str(r.get("tradingsymbol") or "").strip().upper()
+        exch = str(r.get("exchange") or "NSE").strip().upper()
+        if not sym:
+            continue
+        suffix = ".BO" if exch == "BSE" else ".NS"
+        ticker_map[(sym, exch)] = f"{sym}{suffix}"
+
+    frames = prefetch_histories(
+        list(set(ticker_map.values())),
+        period="5d",
+        interval="1d",
+        ttl_seconds=(60 if force else None),
+        max_workers=6,
+        force_refresh=force,
+    )
+
+    updated = 0
+    with _SYNC_LOCK:
+        for r in rows:
+            sym = str(r.get("tradingsymbol") or "").strip().upper()
+            exch = str(r.get("exchange") or "NSE").strip().upper()
+            yf_sym = ticker_map.get((sym, exch))
+            df = frames.get(yf_sym) if yf_sym else None
+            if df is None or getattr(df, "empty", True) or "Close" not in df.columns:
+                continue
+            closes = df["Close"].dropna()
+            if closes.empty:
+                continue
+            last_price = round(float(closes.iloc[-1]), 2)
+            if last_price <= 0:
+                continue
+            prev_close = round(float(closes.iloc[-2]), 2) if len(closes) >= 2 else round(_num(r.get("close_price")) or last_price, 2)
+            day_change = round(last_price - prev_close, 2)
+            day_change_pct = round((day_change / prev_close) * 100, 2) if prev_close > 0 else 0.0
+            qty = _num(r.get("quantity"))
+            avg = _num(r.get("average_price"))
+            upsert_position(
+                {
+                    **r,
+                    "last_price": last_price,
+                    "close_price": prev_close,
+                    "day_change": day_change,
+                    "day_change_pct": day_change_pct,
+                    **_derived(qty, avg, last_price),
+                }
+            )
+            updated += 1
+
+    refreshed_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    if updated > 0:
+        set_setting(PRICES_LAST_REFRESH, refreshed_at)
+    return {"status": "refreshed", "updated_count": updated, "refreshed_at": refreshed_at}
+
+
+def auto_refresh_portfolio(force_prices: bool = False) -> dict:
+    """Best-effort automatic portfolio sync: active brokers first, then live market prices for all remaining rows."""
+    from backend.brokers.dhan import dhan_ready
+    from backend.brokers.kite_config import is_kite_token_known_invalid, is_kite_configured
+
+    dhan_synced = False
+    kite_synced = False
+    synced_sources: list[str] = []
+
+    if dhan_ready():
+        try:
+            sync_positions_from_dhan()
+            dhan_synced = True
+            synced_sources.append("dhan")
+        except Exception:
+            pass
+
+    if is_kite_configured() and not is_kite_token_known_invalid()[0]:
+        try:
+            sync_positions_from_kite()
+            kite_synced = True
+            synced_sources.append("kite")
+        except Exception:
+            pass
+
+    # Refresh prices via market cache / Dhan quotes for any stored positions not just synced from their broker
+    all_rows = list_positions()
+    remaining_sources = tuple({str(r.get("source") or "manual").lower() for r in all_rows} - set(synced_sources))
+    price_res = {"updated_count": 0}
+    if remaining_sources or force_prices:
+        target_sources = remaining_sources if remaining_sources and not force_prices else None
+        if target_sources or all_rows:
+            price_res = refresh_stored_positions_prices(force=force_prices, sources=target_sources)
+
+    return {
+        "dhan_synced": dhan_synced,
+        "kite_synced": kite_synced,
+        "prices_updated": int(price_res.get("updated_count") or 0),
+        "view": get_positions_view(),
+    }

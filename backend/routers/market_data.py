@@ -59,8 +59,8 @@ def search_stocks(q: str = Query("", description="Search query — ticker or com
 
 
 @router.get("/quote/{ticker}")
-def get_quote(ticker: str, force_refresh: bool = Query(False)):
-    """Get real-time quote for a ticker with freshness metadata."""
+def get_quote(ticker: str, force_refresh: bool = Query(False), include_info: bool = Query(False)):
+    """Get real-time quote for a ticker with consistent OHLCV change & freshness metadata."""
     from tradingagents.utils.market_calendar import is_market_open
 
     symbol = normalize_ticker(ticker)
@@ -72,22 +72,24 @@ def get_quote(ticker: str, force_refresh: bool = Query(False)):
     )
 
     info: dict = {}
-    try:
-        t = yf.Ticker(symbol)
-        info = t.info or {}
-        if hist.empty:
-            hist = t.history(period="2d")
-    except Exception:
-        pass
+    if hist.empty or include_info:
+        try:
+            t = yf.Ticker(symbol)
+            if include_info:
+                info = t.info or {}
+            if hist.empty:
+                hist = t.history(period="5d")
+        except Exception:
+            pass
 
     if hist.empty:
         return {"error": f"No data found for {symbol}"}
 
     current = hist.iloc[-1]
-    prev_close = info.get("previousClose") or (hist.iloc[-2]["Close"] if len(hist) > 1 else current["Close"])
+    prev_close = float(hist.iloc[-2]["Close"]) if len(hist) > 1 else float(current["Close"])
     price = float(current["Close"])
-    change = price - float(prev_close)
-    change_pct = (change / float(prev_close) * 100) if prev_close else 0
+    change = price - prev_close
+    change_pct = (change / prev_close * 100) if prev_close else 0.0
 
     return {
         "ticker": symbol,
@@ -95,11 +97,11 @@ def get_quote(ticker: str, force_refresh: bool = Query(False)):
         "price": round(price, 2),
         "change": round(change, 2),
         "change_percent": round(change_pct, 2),
-        "volume": int(current.get("Volume", 0)),
+        "volume": int(current.get("Volume", 0) or 0),
         "high": round(float(current["High"]), 2),
         "low": round(float(current["Low"]), 2),
         "open": round(float(current["Open"]), 2),
-        "prev_close": round(float(prev_close), 2),
+        "prev_close": round(prev_close, 2),
         "market_cap": info.get("marketCap"),
         "pe_ratio": info.get("trailingPE"),
         "fifty_two_week_high": info.get("fiftyTwoWeekHigh"),
@@ -153,19 +155,21 @@ def get_chart_data(
         for ts, o, h, l, c, v in zip(times, opens, highs, lows, closes, vols)
     ]
 
-    bar_status = "FORMING" if (iv in ("2h", "4h") and is_bar_forming(hist.index[-1], iv)) else "CLOSED"
+    bar_status = "FORMING" if is_bar_forming(hist.index[-1], iv) else "CLOSED"
 
     ob_info = {"primary": None, "zones": []}
     try:
         from backend.orderblocks import locate_actionable_order_block
 
+        # Evaluate actionable order blocks on closed candles only to prevent forming-bar flip-flops
+        ob_slice = slice(None, -1) if (bar_status == "FORMING" and len(opens) > 25) else slice(None)
         ob_info = locate_actionable_order_block(
-            opens=opens,
-            highs=highs,
-            lows=lows,
-            closes=closes,
-            volumes=vols,
-            timestamps=hist.index,
+            opens=opens[ob_slice],
+            highs=highs[ob_slice],
+            lows=lows[ob_slice],
+            closes=closes[ob_slice],
+            volumes=vols[ob_slice],
+            timestamps=hist.index[ob_slice],
             is_intraday=(iv in ("1m", "5m", "15m", "1h", "2h", "4h")),
         )
     except Exception:

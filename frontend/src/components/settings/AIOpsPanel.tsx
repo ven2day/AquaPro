@@ -113,6 +113,7 @@ export function AIOpsPanel() {
   };
 
   const handleReset = async () => {
+    if (!window.confirm("Clear all AI Ops call history and monthly cost ledger entries?")) return;
     try {
       await resetAIOpsLedger();
       await loadSummary();

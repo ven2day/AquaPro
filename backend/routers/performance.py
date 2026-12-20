@@ -26,6 +26,8 @@ class ForwardTestConfigUpdate(BaseModel):
     slippage_pct: Optional[float] = None
     max_open_trades: Optional[int] = None
     capital_per_trade: Optional[float] = None
+    include_statutory_costs: Optional[bool] = None
+    min_adv_cr: Optional[float] = None
     mirror_to_paper_trades: Optional[bool] = None
 
 

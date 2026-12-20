@@ -266,6 +266,57 @@ class KiteV3Tests(IsolatedStateTestCase, unittest.TestCase):
                 self.assertEqual(del_res.status_code, 200, del_res.text)
                 self.assertFalse(del_res.json()["kite"]["token_active"])
 
+    def test_auto_refresh_portfolio_updates_kite_prices_without_kite_login(self):
+        import pandas as pd
+        from backend.db import upsert_position
+        from backend.positions import auto_refresh_portfolio, get_positions_view
+
+        # Seed a stored Kite holding WITHOUT an active Kite access_token (token expired at 6 AM)
+        upsert_position(
+            {
+                "tradingsymbol": "TCS",
+                "exchange": "NSE",
+                "product": "CNC",
+                "quantity": 5,
+                "t1_quantity": 0,
+                "average_price": 3500.0,
+                "last_price": 3500.0,
+                "close_price": 3500.0,
+                "invested_value": 17500.0,
+                "current_value": 17500.0,
+                "pnl": 0.0,
+                "pnl_pct": 0.0,
+                "day_change": 0.0,
+                "day_change_pct": 0.0,
+                "source": "kite",
+            }
+        )
+
+        mock_df = pd.DataFrame({"Close": [3600.0, 3780.0]})
+        with patch("backend.market_cache.prefetch_histories", return_value={"TCS.NS": mock_df}), patch(
+            "backend.brokers.dhan.dhan_ready", return_value=False
+        ):
+            res = auto_refresh_portfolio(force_prices=True)
+            self.assertEqual(res["prices_updated"], 1)
+            self.assertFalse(res["kite_synced"])
+
+        pos = get_positions_view()["positions"][0]
+        self.assertEqual(pos["last_price"], 3780.0)
+        self.assertEqual(pos["day_change"], 180.0)
+        self.assertEqual(pos["day_change_pct"], 5.0)
+        self.assertEqual(pos["current_value"], 18900.0)
+        self.assertEqual(pos["pnl"], 1400.0)
+
+        with fresh_test_client() as client:
+            login(client)
+            headers = csrf_headers(client)
+            with patch("backend.market_cache.prefetch_histories", return_value={"TCS.NS": mock_df}), patch(
+                "backend.brokers.dhan.dhan_ready", return_value=False
+            ):
+                r = client.post("/api/positions/refresh-prices", json={}, headers=headers)
+                self.assertEqual(r.status_code, 200, r.text)
+                self.assertEqual(r.json()["prices_updated"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -4,6 +4,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { ThemeToggle } from "@/components/theme/ThemeToggle";
+import { GlobalRefreshControl } from "@/components/layout/GlobalRefreshControl";
+import { UniversePicker } from "@/components/UniversePicker";
+import { useRecommendationWorkflowStore } from "@/lib/store";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { logout, getAIOpsSummary } from "@/lib/api";
@@ -13,6 +16,7 @@ import {
   Home,
   Radio,
   Radar,
+  History,
   Target,
   Search,
   CandlestickChart,
@@ -54,43 +58,46 @@ type NavMenuGroup = {
 
 const PRIMARY_NAV_LINKS: NavItem[] = [
   { href: "/", label: "Today", icon: Home, hint: "Daily verdict, top picks & next-day queue" },
-  { href: "/recommendations", label: "Signals", icon: Radio, hint: "Unified live signals, strategy filters & movers" },
-  { href: "/predictor", label: "Predict", icon: Radar, hint: "5D/10D/20D swing move predictor & scorecard" },
+  { href: "/recommendations", label: "Signals", icon: Radio, hint: "Signals, S/R buy zones, Order Blocks, Thresholds & CAS" },
+  { href: "/predictor", label: "Predict & AI", icon: Radar, hint: "All 6 models, Actual vs Predicted chart, 1Y-5Y accuracy, Technicals & AI" },
 ];
 
 const RESEARCH_SECTION: NavSection[] = [
   {
-    heading: "Charts, Flow & AI",
+    heading: "Predict, Accuracy & AI",
     items: [
-      { href: "/technicals", label: "Technicals & Charts", icon: ShieldCheck, hint: "Interactive charts, 20+ indicators & capital guard" },
-      { href: "/orderblocks", label: "Order Blocks & Flow", icon: Layers, hint: "OB zones, volume profile & flow confluence" },
-      { href: "/analysis", label: "Deep AI Analysis", icon: Brain, hint: "Multi-agent AI bull/bear debate & journal" },
+      { href: "/predictor", label: "All Models & Actual vs Pred", icon: Radar, hint: "6-model consensus, ZigZag swings & 1-click AI verdict" },
+      { href: "/predictor?tab=accuracy_scan", label: "Universe Accuracy Scanner", icon: History, hint: "Stocks ranked by 1Y/2Y/3Y/5Y win rates" },
+      { href: "/predictor?tab=ml_tech", label: "ML, 20+ Technicals & S/R", icon: ShieldCheck, hint: "LightGBM 5-20D, 8-layer Guard & S/R pivots" },
+      { href: "/predictor?tab=debate", label: "Deep AI Debate & Journal", icon: Brain, hint: "Multi-agent bull/bear debate & trade journal" },
     ],
   },
   {
-    heading: "Scan & Seasonality",
+    heading: "Signals, Sectors & Lab",
     items: [
-      { href: "/scanner", label: "Threshold Scanner", icon: Search, hint: "Custom Gap / Volume / Breakout rules" },
-      { href: "/universes", label: "Watchlists & Swingers", icon: Flame, hint: "15 NSE Sector CSVs & high-swing screener" },
-      { href: "/strategies/cyclical", label: "Seasonality", icon: Target, hint: "Monthly seasonality & sector rotation" },
+      { href: "/recommendations?tab=sr", label: "Support & Resistance", icon: Target, hint: "Buy-only S/R universe screener" },
+      { href: "/recommendations?tab=orderblocks", label: "Order Blocks & Flow", icon: Layers, hint: "OB zones, volume profile & flow confluence" },
+      { href: "/sectors", label: "Sectors, Seasonality & Pairs", icon: Compass, hint: "RRG sector radar, cyclical seasonality, quant pairs & CSV lists" },
+      { href: "/news", label: "Market News & Sentiment", icon: Newspaper, hint: "RSS feeds & Dhan sentiment news" },
     ],
   },
 ];
 
-const PORTFOLIO_LAB_SECTION: NavSection[] = [
+const TOOLS_LAB_SECTION: NavSection[] = [
   {
-    heading: "Capital & Simulation",
+    heading: "Portfolio & Execution",
     items: [
-      { href: "/equity-portfolio-analysis", label: "Portfolio & Guard", icon: PieChart, hint: "Holdings, 8-layer guard & sector risk" },
-      { href: "/simulation", label: "Simulation & Backtest", icon: FlaskConical, hint: "Paper trades, auto-paper & 1Y backtests" },
+      { href: "/equity-portfolio-analysis", label: "Portfolio", icon: PieChart, hint: "Holdings, live P&L, 8-layer guard & risk" },
+      { href: "/equity-portfolio-analysis?tab=autosell", label: "Auto-Sell (Dhan & Kite)", icon: Target, hint: "Automated daily sell & Kite 365d GTT rules" },
+      { href: "/equity-portfolio-analysis?tab=brokers", label: "Dhan & Kite Sync", icon: Zap, hint: "Broker credentials, TOTP & 1-click Kite OAuth" },
     ],
   },
   {
-    heading: "Calibration & Feeds",
+    heading: "Simulation & Calibration",
     items: [
-      { href: "/signals", label: "Calibration & Tuning", icon: Brain, hint: "Signal weights, verdict checks & AI council" },
-      { href: "/dhan", label: "DhanHQ & CAS", icon: Zap, hint: "Broker auth, CAS closing auction & NSE movers" },
-      { href: "/news", label: "Market News", icon: Newspaper, hint: "Indian market RSS & Dhan sentiment" },
+      { href: "/simulation", label: "Paper & Backtest Lab", icon: FlaskConical, hint: "Paper trades, auto-paper & 1Y backtests" },
+      { href: "/simulation?tab=calibration", label: "Weights & Calibration", icon: Brain, hint: "Signal weights, shadow trades & verdict checks" },
+      { href: "/recommendations?tab=movers", label: "Movers & CAS Auction", icon: TrendingUp, hint: "NSE movers & Closing Auction session" },
     ],
   },
 ];
@@ -103,17 +110,17 @@ const TOP_GROUPS: NavMenuGroup[] = [
     sections: RESEARCH_SECTION,
   },
   {
-    id: "portfolio-lab",
-    label: "Portfolio & Lab",
+    id: "brokers",
+    label: "Brokers",
     icon: Compass,
-    sections: PORTFOLIO_LAB_SECTION,
+    sections: TOOLS_LAB_SECTION,
   },
 ];
 
 const ALL_MOBILE_GROUPS: { title?: string; items: NavItem[] }[] = [
   { title: "CORE WORKFLOW", items: PRIMARY_NAV_LINKS },
   { title: "RESEARCH", items: [...RESEARCH_SECTION[0].items, ...RESEARCH_SECTION[1].items] },
-  { title: "PORTFOLIO & LAB", items: [...PORTFOLIO_LAB_SECTION[0].items, ...PORTFOLIO_LAB_SECTION[1].items] },
+  { title: "BROKERS", items: [...TOOLS_LAB_SECTION[0].items, ...TOOLS_LAB_SECTION[1].items] },
   { items: [{ href: "/settings", label: "Settings", icon: Settings }] },
 ];
 
@@ -144,6 +151,8 @@ let cachedAiBudget: BudgetPill | null = null;
 export function Sidebar() {
   const pathname = usePathname();
   const router = useRouter();
+  const universe = useRecommendationWorkflowStore((s) => s.universe) || "nifty100_plus_csv";
+  const setUniverse = useRecommendationWorkflowStore((s) => s.setUniverse);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const [aiBudget, setAiBudget] = useState<BudgetPill | null>(cachedAiBudget);
@@ -172,9 +181,9 @@ export function Sidebar() {
 
   useEffect(() => {
     loadBudget();
-  }, [pathname, loadBudget]);
+  }, [loadBudget]);
 
-  useVisibleInterval(loadBudget, 30_000);
+  useVisibleInterval(loadBudget, 60_000);
 
   useEffect(() => {
     const onMouseDown = (e: MouseEvent) => {
@@ -210,152 +219,174 @@ export function Sidebar() {
       <header className="fixed top-0 inset-x-0 z-50 h-14 bg-sidebar/95 backdrop-blur-md border-b border-sidebar-border">
         <div
           ref={navRef}
-          className="h-full max-w-[1440px] mx-auto px-3 sm:px-5 flex items-center justify-between gap-3"
+          className="h-full max-w-[1440px] mx-auto px-3 sm:px-5 flex items-center justify-between gap-2 xl:gap-4"
         >
-          {/* Left: Mobile Drawer Trigger + Brand */}
-          <div className="flex items-center gap-2.5 shrink-0">
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              className="lg:hidden"
-              onClick={() => setMobileOpen(true)}
-              aria-label="Open navigation menu"
-              aria-expanded={mobileOpen}
+          {/* Left: Mobile Drawer Trigger, Brand & Primary Navigation (Desktop >= lg) */}
+          <div className="flex items-center gap-2 xl:gap-4 min-w-0">
+            <div className="flex items-center gap-2 shrink-0">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                className="lg:hidden"
+                onClick={() => setMobileOpen(true)}
+                aria-label="Open navigation menu"
+                aria-expanded={mobileOpen}
+              >
+                <Menu className="h-5 w-5" aria-hidden="true" />
+              </Button>
+              <BrandMark onClick={() => setOpenMenu(null)} />
+            </div>
+
+            <nav
+              aria-label="Primary navigation"
+              className="hidden lg:flex items-center gap-0.5 xl:gap-1 min-w-0 shrink-0"
             >
-              <Menu className="h-5 w-5" aria-hidden="true" />
-            </Button>
-            <BrandMark onClick={() => setOpenMenu(null)} />
-          </div>
-
-          {/* Top Middle: Direct 1-Click Core Tabs + Research & Tools Menu (Desktop >= lg) */}
-          <nav
-            aria-label="Primary navigation"
-            className="hidden lg:flex flex-1 items-center justify-center gap-1 min-w-0"
-          >
-            {PRIMARY_NAV_LINKS.map((item) => {
-              const active = isPathActive(pathname, item.href);
-              const ItemIcon = item.icon;
-              return (
-                <Link
-                  key={item.href}
-                  href={item.href}
-                  onClick={() => setOpenMenu(null)}
-                  aria-current={active ? "page" : undefined}
-                  title={item.hint}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium transition-smooth ${
-                    active
-                      ? "bg-accent text-accent-foreground border border-primary/25 shadow-xs"
-                      : "text-muted-foreground hover:text-foreground hover:bg-secondary/70"
-                  }`}
-                >
-                  <ItemIcon className={`h-3.5 w-3.5 ${active ? "text-primary" : ""}`} aria-hidden="true" />
-                  {item.label}
-                </Link>
-              );
-            })}
-
-            {TOP_GROUPS.map((group) => {
-              const allGroupItems = group.sections.flatMap((s) => s.items);
-              const groupActive = allGroupItems.some((item) => isPathActive(pathname, item.href));
-              const isOpen = openMenu === group.id;
-              const isWide = group.sections.length > 1;
-              const GroupIcon = group.icon;
-
-              return (
-                <div key={group.id} className="relative">
-                  <button
-                    type="button"
-                    aria-expanded={isOpen}
-                    aria-haspopup="true"
-                    onClick={() => setOpenMenu((cur) => (cur === group.id ? null : group.id))}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium transition-smooth ${
-                      groupActive || isOpen
+              {PRIMARY_NAV_LINKS.map((item) => {
+                const active = isPathActive(pathname, item.href);
+                const ItemIcon = item.icon;
+                return (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    onClick={() => setOpenMenu(null)}
+                    aria-current={active ? "page" : undefined}
+                    title={item.hint}
+                    className={`inline-flex items-center gap-1.5 px-2 xl:px-2.5 py-1.5 rounded-lg text-[13px] xl:text-sm font-medium whitespace-nowrap transition-smooth ${
+                      active
                         ? "bg-accent text-accent-foreground border border-primary/25 shadow-xs"
                         : "text-muted-foreground hover:text-foreground hover:bg-secondary/70"
                     }`}
                   >
-                    <GroupIcon className={`h-3.5 w-3.5 ${groupActive ? "text-primary" : ""}`} aria-hidden="true" />
-                    {group.label}
-                    <ChevronDown
-                      className={`h-3.5 w-3.5 opacity-70 transition-transform duration-150 ${isOpen ? "rotate-180" : ""}`}
-                      aria-hidden="true"
-                    />
-                  </button>
+                    <ItemIcon className={`h-3.5 w-3.5 shrink-0 ${active ? "text-primary" : ""}`} aria-hidden="true" />
+                    {item.label}
+                  </Link>
+                );
+              })}
 
-                  {isOpen && (
-                    <div
-                      className={`absolute left-1/2 -translate-x-1/2 top-full mt-2 rounded-xl border border-border bg-popover p-3 shadow-xl z-50 ${
-                        isWide ? "w-[540px] grid grid-cols-2 gap-3" : "w-[290px]"
+              {TOP_GROUPS.map((group) => {
+                const allGroupItems = group.sections.flatMap((s) => s.items);
+                const groupActive = allGroupItems.some((item) => isPathActive(pathname, item.href));
+                const isOpen = openMenu === group.id;
+                const isWide = group.sections.length > 1;
+                const GroupIcon = group.icon;
+
+                return (
+                  <div key={group.id} className="relative shrink-0">
+                    <button
+                      type="button"
+                      aria-expanded={isOpen}
+                      aria-haspopup="true"
+                      onClick={() => setOpenMenu((cur) => (cur === group.id ? null : group.id))}
+                      className={`inline-flex items-center gap-1.5 px-2 xl:px-2.5 py-1.5 rounded-lg text-[13px] xl:text-sm font-medium whitespace-nowrap transition-smooth ${
+                        groupActive || isOpen
+                          ? "bg-accent text-accent-foreground border border-primary/25 shadow-xs"
+                          : "text-muted-foreground hover:text-foreground hover:bg-secondary/70"
                       }`}
                     >
-                      {group.sections.map((section, si) => (
-                        <div key={si} className="space-y-1">
-                          {section.heading && (
-                            <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/80 px-2.5 pb-1">
-                              {section.heading}
-                            </p>
-                          )}
-                          {section.items.map((item) => {
-                            const active = isPathActive(pathname, item.href);
-                            return (
-                              <Link
-                                key={item.href}
-                                href={item.href}
-                                onClick={() => setOpenMenu(null)}
-                                aria-current={active ? "page" : undefined}
-                                className={`flex items-start gap-2.5 rounded-lg px-2.5 py-2 text-sm transition-smooth ${
-                                  active
-                                    ? "bg-accent text-accent-foreground font-medium border border-primary/25"
-                                    : "text-foreground/90 hover:bg-secondary/70"
-                                }`}
-                              >
-                                <item.icon
-                                  className={`h-4 w-4 mt-0.5 shrink-0 ${active ? "text-primary" : "text-muted-foreground"}`}
-                                  aria-hidden="true"
-                                />
-                                <div className="min-w-0">
-                                  <div className="leading-snug">{item.label}</div>
-                                  {item.hint && (
-                                    <div className="text-[11px] text-muted-foreground truncate">
-                                      {item.hint}
-                                    </div>
-                                  )}
-                                </div>
-                              </Link>
-                            );
-                          })}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+                      <GroupIcon className={`h-3.5 w-3.5 shrink-0 ${groupActive ? "text-primary" : ""}`} aria-hidden="true" />
+                      {group.id === "portfolio-lab" ? (
+                        <>
+                          <span className="2xl:hidden">Portfolio</span>
+                          <span className="hidden 2xl:inline">{group.label}</span>
+                        </>
+                      ) : (
+                        group.label
+                      )}
+                      <ChevronDown
+                        className={`h-3.5 w-3.5 opacity-70 transition-transform duration-150 ${isOpen ? "rotate-180" : ""}`}
+                        aria-hidden="true"
+                      />
+                    </button>
 
-            <Link
-              href="/settings"
-              onClick={() => setOpenMenu(null)}
-              aria-current={isPathActive(pathname, "/settings") ? "page" : undefined}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium transition-smooth ${
-                isPathActive(pathname, "/settings")
-                  ? "bg-accent text-accent-foreground border border-primary/25 shadow-xs"
-                  : "text-muted-foreground hover:text-foreground hover:bg-secondary/70"
-              }`}
-            >
-              <Settings
-                className={`h-3.5 w-3.5 ${isPathActive(pathname, "/settings") ? "text-primary" : ""}`}
-                aria-hidden="true"
+                    {isOpen && (
+                      <div
+                        className={`absolute left-0 xl:left-1/2 xl:-translate-x-1/2 top-full mt-2 rounded-xl border border-border bg-popover p-3 shadow-xl z-50 ${
+                          isWide ? "w-[540px] grid grid-cols-2 gap-3" : "w-[290px]"
+                        }`}
+                      >
+                        {group.sections.map((section, si) => (
+                          <div key={si} className="space-y-1">
+                            {section.heading && (
+                              <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/80 px-2.5 pb-1">
+                                {section.heading}
+                              </p>
+                            )}
+                            {section.items.map((item) => {
+                              const active = isPathActive(pathname, item.href);
+                              return (
+                                <Link
+                                  key={item.href}
+                                  href={item.href}
+                                  onClick={() => setOpenMenu(null)}
+                                  aria-current={active ? "page" : undefined}
+                                  className={`flex items-start gap-2.5 rounded-lg px-2.5 py-2 text-sm transition-smooth ${
+                                    active
+                                      ? "bg-accent text-accent-foreground font-medium border border-primary/25"
+                                      : "text-foreground/90 hover:bg-secondary/70"
+                                  }`}
+                                >
+                                  <item.icon
+                                    className={`h-4 w-4 mt-0.5 shrink-0 ${active ? "text-primary" : "text-muted-foreground"}`}
+                                    aria-hidden="true"
+                                  />
+                                  <div className="min-w-0">
+                                    <div className="leading-snug">{item.label}</div>
+                                    {item.hint && (
+                                      <div className="text-[11px] text-muted-foreground truncate">
+                                        {item.hint}
+                                      </div>
+                                    )}
+                                  </div>
+                                </Link>
+                              );
+                            })}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </nav>
+          </div>
+
+          {/* Right: Global Universe & Refresh + Settings + AI Budget + Theme + Sign Out */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            <div className="hidden lg:flex items-center gap-1.5 pr-1.5 border-r border-border/60">
+              <UniversePicker
+                compact
+                variant="select"
+                value={universe}
+                onChange={setUniverse}
+                showUploadButton
               />
-              Settings
-            </Link>
-          </nav>
-
-          {/* Right: Live AI Budget pill, Theme Toggle & Sign Out */}
-          <div className="flex items-center gap-2 shrink-0">
+              <GlobalRefreshControl />
+              <Link
+                href="/settings"
+                onClick={() => setOpenMenu(null)}
+                aria-current={isPathActive(pathname, "/settings") ? "page" : undefined}
+                title="Settings & broker setup"
+                aria-label="Settings"
+                className={`inline-flex items-center gap-1.5 h-7 px-2 rounded-md text-xs font-medium whitespace-nowrap transition-smooth ${
+                  isPathActive(pathname, "/settings")
+                    ? "bg-accent text-accent-foreground border border-primary/25 shadow-xs"
+                    : "text-muted-foreground hover:text-foreground hover:bg-secondary/70"
+                }`}
+              >
+                <Settings
+                  className={`h-3.5 w-3.5 shrink-0 ${isPathActive(pathname, "/settings") ? "text-primary" : ""}`}
+                  aria-hidden="true"
+                />
+                <span className="hidden 2xl:inline">Settings</span>
+              </Link>
+            </div>
+            <div className="lg:hidden">
+              <GlobalRefreshControl compact />
+            </div>
             <Link
               href="/settings#ai-ops"
-              className="hidden md:inline-flex items-center gap-1.5 rounded-full bg-secondary hover:bg-secondary/80 px-2.5 py-1 text-[10px] font-medium text-secondary-foreground transition-smooth"
+              className="hidden xl:inline-flex items-center gap-1.5 rounded-full bg-secondary hover:bg-secondary/80 px-2.5 py-1 text-[10px] font-medium whitespace-nowrap text-secondary-foreground transition-smooth"
               title="View AI Ops per-call cost & $30 spending limit"
             >
               <span
@@ -372,9 +403,7 @@ export function Sidebar() {
                 ? `AI: $${aiBudget.remaining_usd.toFixed(2)}/$${aiBudget.limit_usd.toFixed(0)}`
                 : "AI Budget"}
             </Link>
-            <div className="w-24 sm:w-28">
-              <ThemeToggle />
-            </div>
+            <ThemeToggle compact />
             <Button
               type="button"
               variant="ghost"
@@ -382,7 +411,7 @@ export function Sidebar() {
               onClick={signOut}
               title="Sign out"
               aria-label="Sign out"
-              className="hidden sm:inline-flex text-muted-foreground hover:text-foreground"
+              className="hidden sm:inline-flex h-7 w-7 text-muted-foreground hover:text-foreground"
             >
               <LogOut className="h-4 w-4" aria-hidden="true" />
             </Button>
@@ -430,6 +459,16 @@ export function Sidebar() {
             ))}
           </nav>
           <div className="p-4 border-t border-sidebar-border space-y-3">
+            <div className="space-y-1">
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Active Universe</p>
+              <UniversePicker
+                variant="select"
+                value={universe}
+                onChange={setUniverse}
+                showUploadButton
+                className="w-full"
+              />
+            </div>
             <Link
               href="/settings#ai-ops"
               onClick={() => setMobileOpen(false)}

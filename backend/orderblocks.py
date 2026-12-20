@@ -40,6 +40,10 @@ def _ist_minute_from_ts(ts: Any) -> Optional[int]:
     if ts is None:
         return None
     try:
+        if hasattr(ts, "tzinfo") and getattr(ts, "tzinfo", None) is not None and hasattr(ts, "astimezone"):
+            from tradingagents.utils.market_calendar import IST
+            ts_ist = ts.astimezone(IST)
+            return int(ts_ist.hour) * 60 + int(ts_ist.minute)
         if hasattr(ts, "hour") and hasattr(ts, "minute"):
             return int(ts.hour) * 60 + int(ts.minute)
         s = str(ts)
@@ -90,102 +94,126 @@ def detect_order_blocks(
     ranges = np.maximum(0.0, h_arr - l_arr)
     ranges = np.where(np.isfinite(ranges), ranges, 0.0)
     prefix = np.concatenate(([0.0], np.cumsum(ranges)))
+    v_finite = np.where(np.isfinite(v_arr), v_arr, 0.0)
+    vol_prefix = np.concatenate(([0.0], np.cumsum(v_finite)))
 
-    def _trailing_avg_range(idx: int) -> float:
-        start = max(0, idx - max(1, atr_lookback))
-        cnt = idx - start
-        avg = float(prefix[idx] - prefix[start]) / cnt if cnt > 0 else 0.0
-        if avg > 0 and math.isfinite(avg):
-            return avg
-        cc = float(c_arr[idx]) if math.isfinite(c_arr[idx]) else 100.0
-        return max(1e-6, abs(cc) * 0.0005)
+    # O(1) suffix extrema for exact vectorized mitigation & invalidation checks
+    l_clean = np.where(np.isfinite(l_arr), l_arr, np.inf)
+    h_clean = np.where(np.isfinite(h_arr), h_arr, -np.inf)
+    c_clean_lo = np.where(np.isfinite(c_arr), c_arr, np.inf)
+    c_clean_hi = np.where(np.isfinite(c_arr), c_arr, -np.inf)
+    suf_min_l = np.minimum.accumulate(l_clean[::-1])[::-1]
+    suf_max_h = np.maximum.accumulate(h_clean[::-1])[::-1]
+    suf_min_c = np.minimum.accumulate(c_clean_lo[::-1])[::-1]
+    suf_max_c = np.maximum.accumulate(c_clean_hi[::-1])[::-1]
+
+    o_list = o_arr.tolist()
+    h_list = h_arr.tolist()
+    l_list = l_arr.tolist()
+    c_list = c_arr.tolist()
+    pref_list = prefix.tolist()
+    vpref_list = vol_prefix.tolist()
+    s_min_l = suf_min_l.tolist()
+    s_max_h = suf_max_h.tolist()
+    s_min_c = suf_min_c.tolist()
+    s_max_c = suf_max_c.tolist()
 
     impulse_mult = float(OB_RULES["impulse_mult"])
     candidates: list[dict[str, Any]] = []
+    lb = max(1, atr_lookback)
 
     for l_idx in range(3, n - 1):
-        ro, rh, rl, rc = float(o_arr[l_idx]), float(h_arr[l_idx]), float(l_arr[l_idx]), float(c_arr[l_idx])
+        ro, rh, rl, rc = o_list[l_idx], h_list[l_idx], l_list[l_idx], c_list[l_idx]
         if not (math.isfinite(ro) and math.isfinite(rh) and math.isfinite(rl) and math.isfinite(rc)):
             continue
-        avg_range = _trailing_avg_range(l_idx)
+        start_atr = max(0, l_idx - lb)
+        cnt_atr = l_idx - start_atr
+        avg_range = (pref_list[l_idx] - pref_list[start_atr]) / cnt_atr if cnt_atr > 0 else 0.0
+        if not (avg_range > 0 and math.isfinite(avg_range)):
+            avg_range = max(1e-6, abs(rc) * 0.0005)
+
         prev_start = max(0, l_idx - 6)
-        prev_hi = float(np.nanmax(h_arr[prev_start : l_idx + 1]))
-        prev_lo = float(np.nanmin(l_arr[prev_start : l_idx + 1]))
+        prev_hi = max((x for x in h_list[prev_start : l_idx + 1] if math.isfinite(x)), default=rh)
+        prev_lo = min((x for x in l_list[prev_start : l_idx + 1] if math.isfinite(x)), default=rl)
         next_end = min(n, l_idx + 4)
         if next_end <= l_idx + 1:
             continue
-        next_closes = c_arr[l_idx + 1 : next_end]
-        if not np.any(np.isfinite(next_closes)):
+
+        next_slice = c_list[l_idx + 1 : next_end]
+        if not any(math.isfinite(x) for x in next_slice):
             continue
 
-        for bull in (True, False):
-            # Bullish OB requires down candle; Bearish OB requires up candle
-            if bull and rc >= ro:
-                continue
-            if (not bull) and rc <= ro:
-                continue
+        if rc < ro:
+            # Bullish OB candidate (down candle followed by upward break of structure)
+            bull = True
+            extreme_close = max(x for x in next_slice if math.isfinite(x))
+            broke_structure = extreme_close > prev_hi
+            move = extreme_close - rl
+        elif rc > ro:
+            # Bearish OB candidate (up candle followed by downward break of structure)
+            bull = False
+            extreme_close = min(x for x in next_slice if math.isfinite(x))
+            broke_structure = extreme_close < prev_lo
+            move = rh - extreme_close
+        else:
+            continue
 
+        if not broke_structure or move < impulse_mult * avg_range:
+            continue
+
+        rel_idx = 0
+        for r_i, val in enumerate(next_slice):
+            if val == extreme_close:
+                rel_idx = r_i
+                break
+        break_idx = l_idx + 1 + rel_idx
+        top = rh
+        bot = rl
+
+        post_start = break_idx + 1
+        if post_start < n:
             if bull:
-                extreme_close = float(np.nanmax(next_closes))
-                broke_structure = extreme_close > prev_hi
-                move = extreme_close - rl
+                mit = s_min_l[post_start] <= top
+                invalidated = s_min_c[post_start] < bot
             else:
-                extreme_close = float(np.nanmin(next_closes))
-                broke_structure = extreme_close < prev_lo
-                move = rh - extreme_close
+                mit = s_max_h[post_start] >= bot
+                invalidated = s_max_c[post_start] > top
+        else:
+            mit = False
+            invalidated = False
 
-            if not broke_structure or move < impulse_mult * avg_range:
-                continue
+        vol = vpref_list[break_idx + 1] - vpref_list[l_idx]
+        candidates.append(
+            {
+                "bull": bull,
+                "side": "BULL" if bull else "BEAR",
+                "action": "BUY" if bull else "SELL",
+                "ob_idx": l_idx,
+                "break_idx": break_idx,
+                "date_str": None,
+                "top": round(top, 2),
+                "bot": round(bot, 2),
+                "mid": round((top + bot) / 2.0, 2),
+                "vol": round(vol, 0),
+                "str": round(move / avg_range, 2),
+                "mit": mit,
+                "invalidated": invalidated,
+            }
+        )
 
-            rel_matches = np.where(next_closes == extreme_close)[0]
-            rel_idx = int(rel_matches[0]) if len(rel_matches) > 0 else 0
-            break_idx = l_idx + 1 + rel_idx
-            top = rh
-            bot = rl
-
-            post_l = l_arr[break_idx + 1 :]
-            post_h = h_arr[break_idx + 1 :]
-            post_c = c_arr[break_idx + 1 :]
-            if len(post_c) > 0:
-                if bull:
-                    mit = bool(np.any(post_l <= top))
-                    invalidated = bool(np.any(post_c < bot))
-                else:
-                    mit = bool(np.any(post_h >= bot))
-                    invalidated = bool(np.any(post_c > top))
-            else:
-                mit = False
-                invalidated = False
-
-            vol = float(np.nansum(v_arr[l_idx : break_idx + 1]))
-            candidates.append(
-                {
-                    "bull": bull,
-                    "side": "BULL" if bull else "BEAR",
-                    "action": "BUY" if bull else "SELL",
-                    "ob_idx": l_idx,
-                    "break_idx": break_idx,
-                    "date_str": _fmt_ts(timestamps[l_idx]) if timestamps is not None and l_idx < len(timestamps) else None,
-                    "top": round(top, 2),
-                    "bot": round(bot, 2),
-                    "mid": round((top + bot) / 2.0, 2),
-                    "vol": round(vol, 0),
-                    "str": round(move / avg_range, 2),
-                    "mit": mit,
-                    "invalidated": invalidated,
-                }
-            )
-
-    # Sort: unmitigated first, then highest impulse strength
-    candidates.sort(key=lambda x: (1 if x["mit"] else 0, -x["str"]))
+    # Sort: valid (non-invalidated) and unmitigated first, then highest impulse strength
+    candidates.sort(key=lambda x: (1 if x["invalidated"] else 0, 1 if x["mit"] else 0, -x["str"]))
 
     selected: list[dict[str, Any]] = []
+    ts_len = len(timestamps) if timestamps is not None else 0
     for ob in candidates:
         overlaps = any(
             ex["bull"] == ob["bull"] and ob["bot"] <= ex["top"] and ob["top"] >= ex["bot"]
             for ex in selected
         )
         if not overlaps:
+            if timestamps is not None and ob["ob_idx"] < ts_len:
+                ob["date_str"] = _fmt_ts(timestamps[ob["ob_idx"]])
             selected.append(ob)
             if len(selected) >= max_blocks:
                 break
@@ -500,8 +528,8 @@ def compute_volume_profile_metrics(
             b_lo = bl if math.isfinite(bl) else bc
             b_hi = bh if math.isfinite(bh) else bc
             # Spread bar volume evenly across buckets touched by [b_lo, b_hi]
-            idx_start = max(0, min(bins - 1, int((b_lo - lo_min) / (hi_max - lo_min) * (bins - 1))))
-            idx_end = max(idx_start, min(bins - 1, int((b_hi - lo_min) / (hi_max - lo_min) * (bins - 1))))
+            idx_start = max(0, min(bins - 1, int((b_lo - lo_min) / (hi_max - lo_min) * bins)))
+            idx_end = max(idx_start, min(bins - 1, int((b_hi - lo_min) / (hi_max - lo_min) * bins)))
             share = bv / (idx_end - idx_start + 1)
             hist_vol[idx_start : idx_end + 1] += share
         poc_idx = int(np.argmax(hist_vol))

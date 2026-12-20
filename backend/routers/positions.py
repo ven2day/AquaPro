@@ -3,7 +3,14 @@
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from backend.positions import PositionsError, get_positions_view, remove_position, save_manual_position, update_position_fields
+from backend.positions import (
+    PositionsError,
+    auto_refresh_portfolio,
+    get_positions_view,
+    remove_position,
+    save_manual_position,
+    update_position_fields,
+)
 
 router = APIRouter(prefix="/api/positions", tags=["positions"])
 
@@ -52,3 +59,9 @@ def delete(exchange: str, symbol: str):
     if not remove_position(symbol, exchange):
         raise HTTPException(status_code=404, detail=f"Position {symbol} ({exchange}) not found")
     return {"status": "deleted", "tradingsymbol": symbol.upper(), "exchange": exchange.upper()}
+
+
+@router.post("/refresh-prices")
+def refresh_prices():
+    """Sync active brokers (if connected) and refresh live market prices for all stored holdings."""
+    return auto_refresh_portfolio(force_prices=True)

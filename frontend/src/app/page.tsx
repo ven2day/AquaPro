@@ -16,7 +16,6 @@ import { RegimeBadge } from "@/components/dashboard/RegimeBadge";
 import { TickerSearch } from "@/components/TickerSearch";
 import { PositionSizeCalculator } from "@/components/PositionSizeCalculator";
 import { NextDayDeskPanel } from "@/components/dashboard/NextDayDeskPanel";
-import { DataFreshnessBanner } from "@/components/dashboard/DataFreshnessBanner";
 
 const InteractiveStockChart = dynamic(
   () => import("@/components/charts/InteractiveStockChart").then((m) => m.InteractiveStockChart),
@@ -26,6 +25,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
 import { useRecommendationWorkflowStore } from "@/lib/store";
 import {
+  Activity,
   CandlestickChart,
   Calculator,
   Search,
@@ -109,10 +109,21 @@ export default function DashboardPage() {
             type="button"
             size="sm"
             className="h-8 gap-1.5"
-            onClick={() => router.push(`/analysis?ticker=${encodeURIComponent(targetTicker)}`)}
+            onClick={() => router.push(`/predictor?symbol=${encodeURIComponent(targetTicker)}`)}
           >
             <Search className="h-3.5 w-3.5" aria-hidden="true" />
-            Analyze {jumpTicker.trim() ? targetTicker : ""}
+            Predict &amp; AI {jumpTicker.trim() ? targetTicker : ""}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-8 gap-1.5"
+            onClick={() => router.push(`/predictor?symbol=${encodeURIComponent(targetTicker)}&tab=debate`)}
+            title={`Run 10-Agent AI Debate & Journal for ${targetTicker}`}
+          >
+            <Activity className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+            <span>Debate {jumpTicker.trim() ? targetTicker : ""}</span>
           </Button>
           <Button
             type="button"
@@ -128,13 +139,8 @@ export default function DashboardPage() {
         </div>
       </div>
 
-      {/* Live Index Tape & Data Freshness Audit */}
+      {/* Live Index Tape */}
       <MarketOverview />
-      <DataFreshnessBanner
-        compact
-        universeOverride={workflow.universe}
-        showUniversePicker={false}
-      />
 
       {/* Main Two-Column Trader's Desk Workspace */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-3 items-start">
@@ -167,16 +173,16 @@ export default function DashboardPage() {
               </TabsTrigger>
             </TabsList>
 
-            <TabsContent value="desk" keepMounted className="space-y-2.5 mt-0">
+            <TabsContent value="desk" className="space-y-2.5 mt-0">
               <DailyVerdict universe={workflow.universe} />
               <TodayPicks universe={workflow.universe} />
             </TabsContent>
 
-            <TabsContent value="nextday" keepMounted className="space-y-2.5 mt-0">
+            <TabsContent value="nextday" className="space-y-2.5 mt-0">
               <NextDayDeskPanel />
             </TabsContent>
 
-            <TabsContent value="chart" keepMounted className="space-y-3 mt-0">
+            <TabsContent value="chart" className="space-y-3 mt-0">
               {quickPicks.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="text-xs text-muted-foreground">Load pick:</span>
@@ -199,7 +205,7 @@ export default function DashboardPage() {
               <InteractiveStockChart symbol={activeChartSymbol} height={420} />
             </TabsContent>
 
-            <TabsContent value="macro" keepMounted className="space-y-4 mt-0">
+            <TabsContent value="macro" className="space-y-4 mt-0">
               <ConcentrationWidget />
               <CalendarBanner />
               <SectorHeatmap />

@@ -8,6 +8,8 @@ from collections import OrderedDict
 TICKER_ALIASES: dict[str, str] = {
     "BAJAJ_AUTO": "BAJAJ-AUTO",
     "SUDEEPHRM": "SUDEEPPHRM",
+    "TATAMOTORS": "TMPV",
+    "ZOMATO": "ETERNAL",
 }
 
 ALL_CSV_SECTORS_SLUG = "all_csv_sectors"

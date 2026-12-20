@@ -151,9 +151,22 @@ class DhanClient:
                 return True
         return False
 
-    def request(self, method: str, endpoint: str, payload: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    def request(
+        self,
+        method: str,
+        endpoint: str,
+        payload: Optional[dict[str, Any]] = None,
+        *,
+        retry_transient: bool = True,
+    ) -> dict[str, Any]:
         self._require_auth()
-        return self._request_once(method, endpoint, payload, allow_refresh=True)
+        return self._request_once(
+            method,
+            endpoint,
+            payload,
+            allow_refresh=True,
+            retry_transient=retry_transient,
+        )
 
     def _request_once(
         self,
@@ -161,14 +174,16 @@ class DhanClient:
         endpoint: str,
         payload: Optional[dict[str, Any]] = None,
         allow_refresh: bool = True,
+        retry_transient: bool = True,
     ) -> dict[str, Any]:
         url = f"{self.cfg.api_base_url}{endpoint}"
         body = dict(payload) if payload is not None else None
         if body is not None:
             body.setdefault("dhanClientId", self.cfg.client_id)
 
+        attempts = self.cfg.max_attempts if retry_transient else 1
         last_err: Optional[Exception] = None
-        for attempt in range(self.cfg.max_attempts):
+        for attempt in range(attempts):
             _LIMITER.acquire(self.cfg.max_requests_per_second, self.cfg.max_concurrent_requests)
             try:
                 resp = self.session.request(
@@ -180,7 +195,7 @@ class DhanClient:
                 )
             except Exception as exc:
                 last_err = exc
-                if attempt + 1 < self.cfg.max_attempts:
+                if attempt + 1 < attempts:
                     time.sleep(0.4 * (2 ** attempt))
                     continue
                 raise DhanApiError(f"Dhan request failed ({endpoint}): {exc}") from exc
@@ -210,10 +225,16 @@ class DhanClient:
 
                     if try_auto_refresh_totp(failed_token=self.cfg.access_token):
                         self.cfg = load_dhan_config()
-                        return self._request_once(method, endpoint, payload, allow_refresh=False)
+                        return self._request_once(
+                            method,
+                            endpoint,
+                            payload,
+                            allow_refresh=False,
+                            retry_transient=retry_transient,
+                        )
                 raise DhanApiError(f"Dhan API error {resp.status_code} ({endpoint}): {msg}")
 
-            if resp.status_code in (429, 500, 502, 503, 504) and attempt + 1 < self.cfg.max_attempts:
+            if resp.status_code in (429, 500, 502, 503, 504) and attempt + 1 < attempts:
                 time.sleep(0.5 * (2 ** attempt))
                 continue
 
@@ -284,8 +305,10 @@ class DhanClient:
         exchange_segment: Optional[str] = None,
     ) -> pd.DataFrame:
         """Fetch OHLCV candles from DhanHQ v2 formatted identically to yfinance DataFrames."""
+        from tradingagents.utils.market_calendar import IST
+
         days = _period_to_days(period)
-        end_d = date.today()
+        end_d = datetime.now(IST).date()
         start_d = end_d - timedelta(days=days)
         intraday_mins = _interval_to_dhan_minutes(interval)
 
@@ -293,14 +316,14 @@ class DhanClient:
         deadline = time.monotonic() + self.cfg.candle_request_deadline_seconds
 
         if intraday_mins is None:
-            # Daily candles in chunks up to daily_window_days
+            # Daily candles in chunks stepping backward from end_d so newest bars are never truncated
             win = self.cfg.daily_window_days
-            cur_start = start_d
+            cur_end = end_d
             windows_used = 0
-            while cur_start <= end_d and windows_used < self.cfg.candle_max_windows_per_request:
+            while cur_end >= start_d and windows_used < self.cfg.candle_max_windows_per_request:
                 if time.monotonic() > deadline:
                     break
-                cur_end = min(end_d, cur_start + timedelta(days=win - 1))
+                cur_start = max(start_d, cur_end - timedelta(days=win - 1))
                 raw = self.fetch_historical_daily(
                     symbol,
                     from_date=cur_start.isoformat(),
@@ -310,18 +333,19 @@ class DhanClient:
                 df = self._raw_candles_to_df(raw)
                 if not df.empty:
                     frames.append(df)
-                cur_start = cur_end + timedelta(days=1)
+                cur_end = cur_start - timedelta(days=1)
                 windows_used += 1
         else:
-            # Intraday candles in chunks up to intraday_window_days (90d)
+            # Intraday candles stepping backward from end_d so the newest sessions are always included
             max_hist = min(days, self.cfg.intraday_history_days)
-            cur_start = end_d - timedelta(days=max_hist)
+            min_start = end_d - timedelta(days=max_hist)
             win = self.cfg.intraday_window_days
+            cur_end = end_d
             windows_used = 0
-            while cur_start <= end_d and windows_used < self.cfg.candle_max_windows_per_request:
+            while cur_end >= min_start and windows_used < self.cfg.candle_max_windows_per_request:
                 if time.monotonic() > deadline:
                     break
-                cur_end = min(end_d, cur_start + timedelta(days=win - 1))
+                cur_start = max(min_start, cur_end - timedelta(days=win - 1))
                 raw = self.fetch_intraday_candles(
                     symbol,
                     from_date=f"{cur_start.isoformat()} 09:00:00",
@@ -332,7 +356,7 @@ class DhanClient:
                 df = self._raw_candles_to_df(raw)
                 if not df.empty:
                     frames.append(df)
-                cur_start = cur_end + timedelta(days=1)
+                cur_end = cur_start - timedelta(days=1)
                 windows_used += 1
 
         if not frames:
@@ -469,7 +493,7 @@ class DhanClient:
             payload["stockList"] = sec_ids
         return self.request("POST", "/data/newsheadline", payload)
 
-    # --- Read-Only Portfolio Sync (Holdings & Positions) ---
+    # --- Portfolio, Orders & eDIS ---
 
     def get_holdings(self) -> list[dict[str, Any]]:
         raw = self.request("GET", "/holdings")
@@ -480,6 +504,112 @@ class DhanClient:
         raw = self.request("GET", "/positions")
         rows = raw.get("data", raw) if isinstance(raw, dict) else raw
         return rows if isinstance(rows, list) else []
+
+    def get_orders(self) -> list[dict[str, Any]]:
+        raw = self.request("GET", "/orders")
+        rows = raw.get("data", raw) if isinstance(raw, dict) else raw
+        return rows if isinstance(rows, list) else []
+
+    def get_order_by_id(self, order_id: str) -> dict[str, Any]:
+        oid = str(order_id or "").strip()
+        if not oid:
+            raise DhanApiError("order_id is required.")
+        return self.request("GET", f"/orders/{oid}")
+
+    def place_order(
+        self,
+        *,
+        symbol: Optional[str] = None,
+        security_id: Optional[str] = None,
+        exchange_segment: Optional[str] = None,
+        transaction_type: str = "SELL",
+        quantity: int,
+        price: float = 0.0,
+        order_type: str = "LIMIT",
+        product_type: str = "CNC",
+        validity: str = "DAY",
+        trigger_price: float = 0.0,
+        disclosed_quantity: int = 0,
+        after_market_order: bool = False,
+        amo_time: str = "OPEN",
+        correlation_id: Optional[str] = None,
+    ) -> dict[str, Any]:
+        qty = int(quantity)
+        if qty <= 0:
+            raise DhanApiError("Order quantity must be greater than zero.")
+        seg = (exchange_segment or "NSE_EQ").strip().upper()
+        sec_id = str(security_id or "").strip()
+        tick = 0.05
+        if not sec_id:
+            if not symbol:
+                raise DhanApiError("Either symbol or security_id is required to place an order.")
+            inst = self._resolve(symbol, exchange_segment=seg)
+            sec_id = inst.security_id
+            seg = inst.exchange_segment
+            tick = inst.tick_size
+
+        tx = transaction_type.strip().upper()
+        otype = order_type.strip().upper()
+        prod = product_type.strip().upper()
+        val = validity.strip().upper()
+        from backend.brokers.dhan_instruments import round_to_tick
+
+        clean_price = round_to_tick(float(price), tick) if otype in {"LIMIT", "STOP_LOSS"} else 0.0
+        clean_trigger = round_to_tick(float(trigger_price), tick) if otype in {"STOP_LOSS", "STOP_LOSS_MARKET"} else 0.0
+        if otype == "LIMIT" and clean_price <= 0:
+            raise DhanApiError("Limit price must be greater than zero for LIMIT orders.")
+
+        payload: dict[str, Any] = {
+            "dhanClientId": self.cfg.client_id,
+            "transactionType": tx,
+            "exchangeSegment": seg,
+            "productType": prod,
+            "orderType": otype,
+            "validity": val,
+            "securityId": sec_id,
+            "quantity": qty,
+            "disclosedQuantity": max(0, int(disclosed_quantity)),
+            "price": clean_price,
+            "triggerPrice": clean_trigger,
+            "afterMarketOrder": bool(after_market_order),
+        }
+        if after_market_order:
+            payload["amoTime"] = (amo_time or "OPEN").strip().upper()
+        if correlation_id:
+            payload["correlationId"] = str(correlation_id).strip()[:25]
+
+        # Do not auto-retry POST /orders on network timeouts to avoid duplicate live orders.
+        return self.request("POST", "/orders", payload, retry_transient=False)
+
+    def cancel_order(self, order_id: str) -> dict[str, Any]:
+        oid = str(order_id or "").strip()
+        if not oid:
+            raise DhanApiError("order_id is required to cancel.")
+        return self.request("DELETE", f"/orders/{oid}", retry_transient=False)
+
+    def get_edis_status(self, isin: str = "ALL") -> dict[str, Any]:
+        clean_isin = (isin or "ALL").strip().upper()
+        return self.request("GET", f"/edis/inquire/{clean_isin}")
+
+    def generate_edis_tpin(self) -> dict[str, Any]:
+        return self.request("GET", "/edis/tpin")
+
+    def generate_edis_form(
+        self,
+        isin: str,
+        qty: int,
+        exchange: str = "NSE",
+        segment: str = "EQ",
+        bulk: bool = False,
+    ) -> dict[str, Any]:
+        payload = {
+            "isin": isin.strip().upper(),
+            "qty": max(1, int(qty)),
+            "exchange": exchange.strip().upper(),
+            "segment": segment.strip().upper(),
+            "bulk": bool(bulk),
+        }
+        return self.request("POST", "/edis/form", payload, retry_transient=False)
 
 
 def get_dhan_client() -> DhanClient:

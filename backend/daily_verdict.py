@@ -15,6 +15,19 @@ This is the "what should I actually do today" answer that ties everything togeth
 """
 
 from datetime import date
+import threading
+
+_VERDICT_LOCKS_GUARD = threading.Lock()
+_VERDICT_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _get_verdict_lock(key: str) -> threading.Lock:
+    with _VERDICT_LOCKS_GUARD:
+        lock = _VERDICT_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _VERDICT_LOCKS[key] = lock
+        return lock
 
 
 def compute_daily_verdict(force_refresh: bool = False, universe: str = "nifty100") -> dict:
@@ -38,6 +51,18 @@ def compute_daily_verdict(force_refresh: bool = False, universe: str = "nifty100
         cached = fast_get(cache_key)
         if isinstance(cached, dict) and cached.get("verdict"):
             return cached
+
+    with _get_verdict_lock(cache_key):
+        if real_mc and not force_refresh:
+            cached = fast_get(cache_key)
+            if isinstance(cached, dict) and cached.get("verdict"):
+                return cached
+        return _compute_daily_verdict_uncached(universe_key, universe_label, cache_key, real_mc)
+
+
+def _compute_daily_verdict_uncached(universe_key: str, universe_label: str, cache_key: str, real_mc: bool) -> dict:
+    from backend.fast_store import fast_set
+    from backend.market_cache import _ttl_seconds
 
     caution_flags = []
     favorable_flags = []

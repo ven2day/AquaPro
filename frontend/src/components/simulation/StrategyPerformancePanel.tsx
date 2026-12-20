@@ -58,7 +58,7 @@ export interface PerformanceAllResponse {
   universe: string;
   lookback_days: number;
   hold_days: number[];
-  strategies: Record<"gap" | "volume" | "breakout" | "sr_bounce", StrategyPerformance>;
+  strategies: Record<string, StrategyPerformance>;
 }
 
 interface BestStrategy {
@@ -101,6 +101,9 @@ const strategyIcons: Record<string, LucideIcon> = {
   volume: Volume2,
   breakout: TrendingUp,
   sr_bounce: Target,
+  donchian: TrendingUp,
+  bollinger_reversion: Sparkles,
+  golden_cross: Award,
 };
 
 const strategyColors: Record<string, string> = {
@@ -108,6 +111,9 @@ const strategyColors: Record<string, string> = {
   volume: iconBadge("info") + " border border-blue-200 dark:border-blue-800",
   breakout: iconBadge("bullish") + " border border-green-200 dark:border-green-800",
   sr_bounce: iconBadge("purple") + " border border-purple-200 dark:border-purple-800",
+  donchian: iconBadge("bullish") + " border border-emerald-200 dark:border-emerald-800",
+  bollinger_reversion: iconBadge("info") + " border border-cyan-200 dark:border-cyan-800",
+  golden_cross: iconBadge("orange") + " border border-amber-200 dark:border-amber-800",
 };
 
 export const STRATEGY_NAMES: Record<string, string> = {
@@ -115,6 +121,9 @@ export const STRATEGY_NAMES: Record<string, string> = {
   volume: "Volume Spike",
   breakout: "Breakout (20-day)",
   sr_bounce: "Support Bounce",
+  donchian: "Donchian Breakout (20d)",
+  bollinger_reversion: "Bollinger Reversion",
+  golden_cross: "Golden Cross (20/50)",
 };
 
 function getRatingLabel(winRate: number, avgReturn: number): { label: string; color: string } {
@@ -197,7 +206,7 @@ export function StrategyPerformancePanel({
           </div>
           {status === "running" && (
             <p className="text-xs text-muted-foreground mt-3">
-              Analyzing {universe.toUpperCase()} over {lookbackDays} days across 4 strategies... (30-120 seconds)
+              Analyzing {universe.toUpperCase()} over {lookbackDays} days across 7 cash-equity strategies... (30-120 seconds)
             </p>
           )}
         </CardContent>
@@ -224,7 +233,7 @@ export function StrategyPerformancePanel({
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {Object.entries(results.strategies).map(([key, data]) => {
             const Icon = strategyIcons[key] || Zap;
-            const colorClass = strategyColors[key];
+            const colorClass = strategyColors[key] || "text-primary bg-primary/10 border border-border";
             const day3 = data.hold_periods?.day_3;
             const rating = day3 ? getRatingLabel(day3.win_rate, day3.avg_return) : null;
 

@@ -1,10 +1,11 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { getSectorRotation } from "@/lib/api";
 import { Card, CardContent } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
-import { Loader2, LayoutGrid, RefreshCw, AlertCircle } from "lucide-react";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { Loader2, LayoutGrid, RefreshCw, AlertCircle, ExternalLink } from "lucide-react";
 import { sectorHeatmapColor, splitStatusColor, statusColors } from "@/lib/status-colors";
 import { errorMessage } from "@/lib/utils";
 
@@ -138,9 +139,10 @@ export function SectorHeatmap() {
             {sectors.map((s) => {
               const colors = getSectorColor(s.avg_return_pct);
               return (
-                <div
+                <Link
                   key={s.sector}
-                  className={`p-3 rounded-lg border ${colors.bg} ${colors.text} ${colors.border} transition-all hover:scale-105 cursor-default`}
+                  href="/sectors"
+                  className={`block p-3 rounded-lg border ${colors.bg} ${colors.text} ${colors.border} transition-all hover:scale-[1.03] cursor-pointer`}
                   title={`${s.sector}: ${s.avg_return_pct >= 0 ? "+" : ""}${s.avg_return_pct}%\nTop stocks: ${s.top_stocks.join(", ")}`}
                 >
                   <p className="font-semibold text-sm">{s.sector}</p>
@@ -150,7 +152,7 @@ export function SectorHeatmap() {
                   <p className="text-[10px] opacity-75 truncate">
                     {s.top_stocks.slice(0, 3).join(", ")}
                   </p>
-                </div>
+                </Link>
               );
             })}
           </div>
@@ -184,7 +186,12 @@ export function SectorHeatmap() {
                 <span>Strong</span>
               </div>
             </div>
-            <span>Hover for details</span>
+            <Link
+              href="/sectors"
+              className={buttonVariants({ size: "sm", variant: "ghost", className: "h-6 px-2 text-xs gap-1" })}
+            >
+              Sector Radar <ExternalLink className="h-3 w-3" />
+            </Link>
           </div>
         )}
       </CardContent>

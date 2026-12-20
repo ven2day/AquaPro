@@ -4,7 +4,7 @@ import asyncio
 import uuid
 import time
 import threading
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect, BackgroundTasks
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect, BackgroundTasks, Query
 from backend.models import AnalysisRequest, AnalysisResponse
 from backend.ws import manager
 from backend.db import save_analysis, get_analysis, get_analysis_history, update_analysis_pnl
@@ -403,6 +403,6 @@ def get_memory_stats():
 
 
 @router.get("/history/list")
-def list_analysis_history(limit: int = 50, offset: int = 0):
+def list_analysis_history(limit: int = Query(50, ge=1, le=500), offset: int = Query(0, ge=0)):
     """List past analyses."""
     return get_analysis_history(limit, offset)

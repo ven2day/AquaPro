@@ -74,12 +74,26 @@ def login_url(redirect_params: Optional[str] = None):
 @router.post("/session")
 def create_session(req: KiteSessionRequest):
     try:
-        return exchange_kite_request_token(
+        res = exchange_kite_request_token(
             request_token_or_url=req.request_token,
             api_key=req.api_key,
             api_secret=req.api_secret,
             expected_user_id=req.user_id if req.user_id is not None else req.client_id,
         )
+        try:
+            sync_res = sync_positions_from_kite()
+            res["synced_count"] = sync_res.get("synced_count", 0)
+        except Exception:
+            pass
+        try:
+            from backend.auto_sell import execute_pending_kite_on_login
+
+            as_res = execute_pending_kite_on_login()
+            if as_res:
+                res["auto_sell"] = as_res
+        except Exception:
+            pass
+        return res
     except Exception as exc:
         raise _handle_kite_error(exc)
 
@@ -109,7 +123,19 @@ def oauth_callback(
         )
     try:
         exchange_kite_request_token(request_token)
-        return RedirectResponse(url=f"{target}{sep}kite=connected", status_code=302)
+        synced_suffix = ""
+        try:
+            sync_res = sync_positions_from_kite()
+            synced_suffix = f"&kite_synced={int(sync_res.get('synced_count') or 0)}"
+        except Exception:
+            pass
+        try:
+            from backend.auto_sell import execute_pending_kite_on_login
+
+            execute_pending_kite_on_login()
+        except Exception:
+            pass
+        return RedirectResponse(url=f"{target}{sep}kite=connected{synced_suffix}", status_code=302)
     except Exception as exc:
         return RedirectResponse(url=f"{target}{sep}kite_error={quote_plus(str(exc))}", status_code=302)
 

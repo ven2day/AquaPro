@@ -464,14 +464,14 @@ def parse_dhan_technicals(raw: Any, current_price: float) -> dict[str, Any]:
     if stoch is not None:
         if stoch < 22 or (50 < stoch <= 78):
             bull += 1
-        elif stoch > 84:
+        elif stoch > 84 or (22 <= stoch < 50):
             bear += 1
 
     stoch_rsi = _extract_indicator_scalar(root, "STOCHRSI_14")
     if stoch_rsi is not None:
         if stoch_rsi < 20 or (50 < stoch_rsi <= 80):
             bull += 1
-        elif stoch_rsi > 85:
+        elif stoch_rsi > 85 or (20 <= stoch_rsi < 50):
             bear += 1
 
     adx = _extract_indicator_scalar(root, "ADX_14")
@@ -852,8 +852,12 @@ def fetch_quote_depth_map(
 def _reclassify_item(item: dict[str, Any], new_score: float) -> None:
     """Recompute direction, signal counts, confidence, and success_probability after Dhan signals."""
     sigs = item.get("signals") or []
-    bull_count = sum(1 for s in sigs if s.get("direction") == "BULLISH")
-    bear_count = sum(1 for s in sigs if s.get("direction") in ("BEARISH", "FADE"))
+    weighted = [
+        s for s in sigs
+        if not s.get("evidence_only") and abs(float(s.get("weight") or 0.0)) > 1e-9
+    ]
+    bull_count = sum(1 for s in weighted if s.get("direction") == "BULLISH")
+    bear_count = sum(1 for s in weighted if s.get("direction") in ("BEARISH", "FADE"))
     item["bullish_signal_count"] = bull_count
     item["bearish_signal_count"] = bear_count
 
@@ -1134,7 +1138,7 @@ def enrich_universe_with_dhan_intelligence(
             iep = cas.get("iep")
             iep_pct = cas.get("iep_vs_ref_pct") or 0.0
             if cas.get("btst_signal") == "BULLISH_BTST":
-                w = round(float(weights.get("dhan_cas_bullish", 1.75)), 2)
+                w = round(float(weights.get("dhan_cas_bullish", 1.75)) * scale, 2)
                 added_score += w
                 item["short_term_score"] = round(float(item.get("short_term_score") or 0.0) + w, 2)
                 iep_txt = f" · IEP ₹{iep} ({iep_pct:+.2f}%)" if iep else ""
@@ -1145,7 +1149,7 @@ def enrich_universe_with_dhan_intelligence(
                     "weight": w,
                 })
             elif cas.get("btst_signal") == "BEARISH_CLOSE":
-                w = round(float(weights.get("dhan_cas_bearish", -1.75)), 2)
+                w = round(float(weights.get("dhan_cas_bearish", -1.75)) * scale, 2)
                 added_score += w
                 iep_txt = f" · IEP ₹{iep} ({iep_pct:+.2f}%)" if iep else ""
                 new_signals.append({
@@ -1163,7 +1167,11 @@ def enrich_universe_with_dhan_intelligence(
         existing_fc = item.get("flow_confluence") if isinstance(item.get("flow_confluence"), dict) else None
         merged_fc = existing_fc
         if qd:
-            eff_ltp = (qd.get("dhan_ltp") if qd.get("dhan_ltp") else None) or price
+            dhan_ltp = float(qd.get("dhan_ltp") or 0.0)
+            if dhan_ltp > 0 and price > 0 and abs(dhan_ltp - price) / price <= 0.25:
+                item["price"] = round(dhan_ltp, 2)
+                price = round(dhan_ltp, 2)
+            eff_ltp = dhan_ltp if dhan_ltp > 0 else price
             eff_vwap = qd.get("dhan_vwap") or (existing_fc.get("vwap") if existing_fc else None)
             eff_poc = existing_fc.get("poc") if existing_fc else None
             eff_buy = existing_fc.get("buy_pct") if existing_fc else None
@@ -1173,7 +1181,8 @@ def enrich_universe_with_dhan_intelligence(
                 if qd.get("book_imbalance_pct") is not None
                 else (existing_fc.get("book_imbalance_pct") if existing_fc else None)
             )
-            eff_vol = qd.get("volume")
+            # Keep 20d profile volume paired with 20d CVD so threshold scale stays consistent
+            eff_vol = (existing_fc.get("volume") if existing_fc else None) or qd.get("volume")
             merged_fc = evaluate_flow_confluence(
                 ltp=eff_ltp,
                 vwap=eff_vwap,

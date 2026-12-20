@@ -13,13 +13,40 @@ const options = [
   { value: "system", label: "System", icon: Monitor },
 ] as const;
 
-export function ThemeToggle() {
+export function ThemeToggle({ compact = false }: { compact?: boolean }) {
   const { theme, setTheme } = useTheme();
   const mounted = useSyncExternalStore(
     () => () => {},
     () => true,
     () => false,
   );
+
+  if (compact) {
+    if (!mounted) {
+      return <div className="h-7 w-7 rounded-md bg-muted animate-pulse" />;
+    }
+    const currentIdx = options.findIndex((o) => o.value === theme);
+    const cur = options[currentIdx >= 0 ? currentIdx : 1];
+    const next = options[(currentIdx >= 0 ? currentIdx + 1 : 0) % options.length];
+    const CurIcon = cur.icon;
+    return (
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-sm"
+        aria-label={`Theme: ${cur.label}. Switch to ${next.label}`}
+        title={`Theme: ${cur.label} (click for ${next.label})`}
+        onClick={() => {
+          withoutThemeTransitions(() => {
+            startTransition(() => setTheme(next.value));
+          });
+        }}
+        className="h-7 w-7 text-muted-foreground hover:text-foreground"
+      >
+        <CurIcon className="h-3.5 w-3.5" aria-hidden="true" />
+      </Button>
+    );
+  }
 
   if (!mounted) {
     return (

@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import logging
 import math
+import os
+import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from typing import Any, Optional
@@ -20,7 +22,12 @@ from pydantic import BaseModel
 from backend.brokers.dhan_config import get_dhan_status
 from backend.concentration import get_sector_for_ticker
 from backend.dhan_intelligence import _build_universe_lookup, _clean_symbol, fetch_quote_depth_map
-from backend.market_cache import get_history, prefetch_histories
+from backend.market_cache import (
+    get_history,
+    normalize_yf_symbol,
+    prefetch_cached_histories,
+    prefetch_histories,
+)
 from backend.orderblocks import (
     analyze_smc_structure,
     apply_p90_flow_strength,
@@ -51,6 +58,67 @@ _INTERVAL_PERIOD_MAP = {
     "4h": "6mo",
     "1d": "1y",
 }
+
+_TERMINAL_LOCKS_GUARD = threading.Lock()
+_TERMINAL_CACHE_LOCKS: dict[str, threading.Lock] = {}
+_BG_WARM_LOCK = threading.Lock()
+_BG_WARM_INFLIGHT: set[str] = set()
+
+
+def _get_terminal_lock(cache_key: str) -> threading.Lock:
+    with _TERMINAL_LOCKS_GUARD:
+        lock = _TERMINAL_CACHE_LOCKS.get(cache_key)
+        if lock is None:
+            lock = threading.Lock()
+            _TERMINAL_CACHE_LOCKS[cache_key] = lock
+        return lock
+
+
+def _schedule_ob_bg_warm(
+    *,
+    cache_key: str,
+    tickers: list[str],
+    period: str,
+    interval: str,
+    use_tredye: bool,
+    force_refresh: bool = False,
+) -> None:
+    """Warm missing/stale OHLCV frames in background and invalidate stale terminal snapshot."""
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return
+    with _BG_WARM_LOCK:
+        if cache_key in _BG_WARM_INFLIGHT:
+            return
+        _BG_WARM_INFLIGHT.add(cache_key)
+
+    def _run() -> None:
+        try:
+            prefetch_histories(
+                tickers,
+                period=period,
+                interval=interval,
+                max_workers=6,
+                force_refresh=force_refresh,
+            )
+            if use_tredye:
+                try:
+                    fetch_orderflow_map(force_refresh=force_refresh)
+                except Exception:
+                    pass
+            try:
+                from backend.fast_store import fast_invalidate
+
+                fast_invalidate(cache_key)
+            except Exception:
+                pass
+        except Exception as exc:
+            logger.debug("Order blocks background warm skipped (%s): %s", cache_key, exc)
+        finally:
+            with _BG_WARM_LOCK:
+                _BG_WARM_INFLIGHT.discard(cache_key)
+
+    t = threading.Thread(target=_run, daemon=True, name=f"ob-warm-{interval}")
+    t.start()
 
 
 class TredyeConfigRequest(BaseModel):
@@ -136,22 +204,30 @@ def _analyze_ob_symbol(
     force_refresh: bool,
     dhan_depth_map: dict[str, dict[str, Any]],
     tredye_map: dict[str, dict[str, Any]],
+    prefetched_map: Optional[dict[str, Any]] = None,
 ) -> Optional[dict[str, Any]]:
     clean = _clean_symbol(ticker)
     if not clean:
         return None
     symbol = f"{clean}.NS"
     real_mc = getattr(get_history, "__module__", "") == "backend.market_cache"
-    try:
-        hist = (
-            get_history(symbol, period=period, interval=interval, force_refresh=force_refresh)
-            if real_mc
-            else get_history(symbol, period=period, interval=interval)
-        )
-    except TypeError:
-        hist = get_history(symbol, period=period)
-    except Exception:
-        return None
+    if prefetched_map is not None:
+        hist = prefetched_map.get(symbol)
+        if hist is None:
+            hist = prefetched_map.get(normalize_yf_symbol(symbol))
+        if hist is None:
+            hist = prefetched_map.get(clean)
+    else:
+        try:
+            hist = (
+                get_history(symbol, period=period, interval=interval, force_refresh=force_refresh)
+                if real_mc
+                else get_history(symbol, period=period, interval=interval)
+            )
+        except TypeError:
+            hist = get_history(symbol, period=period)
+        except Exception:
+            return None
 
     if hist is None or hist.empty or len(hist) < 10:
         return None
@@ -201,7 +277,8 @@ def _analyze_ob_symbol(
     poc = td.get("poc") or vp_metrics.get("poc")
     buy_pct = td.get("buy_pct") if td.get("buy_pct") is not None else vp_metrics.get("buy_pct")
     cvd = td.get("cvd") if td.get("cvd") is not None else vp_metrics.get("cvd")
-    vol_total = dq.get("volume") or td.get("volume") or vp_metrics.get("volume")
+    # Keep 24-bar OHLCV volume paired with 24-bar CVD when Tredye tick volume isn't active
+    vol_total = td.get("volume") or vp_metrics.get("volume") or dq.get("volume")
     book_imb = (
         dq.get("book_imbalance_pct")
         if dq.get("book_imbalance_pct") is not None
@@ -301,11 +378,16 @@ def _analyze_ob_symbol(
     else:
         flow_source = "ohlcv"
 
-    # Estimate R:R targets around aligned OB / ATR
-    active_ob = aligned_ob or primary_ob
+    # Estimate R:R targets around aligned OB only (never fall back to opposite-direction OB SL)
+    active_ob = aligned_ob
+    raw_ob_sl = active_ob.get("ob_sl") if active_ob else None
+    valid_ob_sl = (
+        raw_ob_sl is not None
+        and ((aligned_side == "BULL" and float(raw_ob_sl) < ltp) or (aligned_side == "BEAR" and float(raw_ob_sl) > ltp))
+    )
     sl_price = (
-        active_ob.get("ob_sl")
-        if active_ob and active_ob.get("ob_sl")
+        float(raw_ob_sl)
+        if valid_ob_sl
         else round(ltp - 1.5 * atr14 if aligned_side == "BULL" else ltp + 1.5 * atr14, 2)
     )
     risk = max(abs(ltp - float(sl_price)), atr14 * 0.5)
@@ -432,76 +514,202 @@ def get_orderblock_terminal(
     sector_filter = (sector or "ALL").strip()
 
     universe = canonicalize_universe_slug(universe, base_universes=UNIVERSES, default_key="nifty100")
-    tickers = resolve_universe_tickers(universe, base_universes=UNIVERSES, default_key="nifty100")
     real_mc = getattr(get_history, "__module__", "") == "backend.market_cache"
-    if real_mc:
-        try:
-            prefetch_histories(tickers, period=period, interval=iv, max_workers=8, force_refresh=force_refresh)
-        except Exception:
-            pass
+    cache_key = f"ob_terminal_base:{universe}:{iv}:{1 if use_tredye else 0}"
+    raw_items: list[dict[str, Any]] = []
+    dhan_configured = False
+    dhan_depth_count = 0
+    tredye_st = get_tredye_status()
 
-    # Live DhanHQ v2 quote + 5-level depth imbalance (batched 45 at a time)
-    dhan_depth_map: dict[str, dict[str, Any]] = {}
-    dhan_st = get_dhan_status(verify=False)
-    if dhan_st.get("configured"):
-        try:
-            from backend.brokers.dhan import dhan_ready, get_dhan_client
+    cached_base = None
+    use_fast_cache = real_mc and not os.environ.get("PYTEST_CURRENT_TEST")
+    if use_fast_cache and not force_refresh:
+        from backend.fast_store import fast_get
+        cached_base = fast_get(cache_key)
 
-            if dhan_ready():
-                client = get_dhan_client()
-                sym_set, sec_to_sym, _ = _build_universe_lookup(tickers)
-                for i in range(0, len(tickers), 250):
-                    chunk = tickers[i : i + 250]
+    if not (isinstance(cached_base, dict) and isinstance(cached_base.get("raw_items"), list)):
+        with _get_terminal_lock(cache_key):
+            if use_fast_cache and not force_refresh:
+                from backend.fast_store import fast_get
+                cached_base = fast_get(cache_key)
+
+            if not (isinstance(cached_base, dict) and isinstance(cached_base.get("raw_items"), list)):
+                tickers = resolve_universe_tickers(universe, base_universes=UNIVERSES, default_key="nifty100")
+                prefetched_map: Optional[dict[str, Any]] = None
+                if real_mc and not os.environ.get("PYTEST_CURRENT_TEST"):
                     try:
-                        dhan_depth_map.update(
-                            fetch_quote_depth_map(
-                                client=client,
-                                target_symbols=chunk,
-                                sym_set=sym_set,
-                                sec_to_sym=sec_to_sym,
-                                force_refresh=force_refresh,
+                        # Cache-first batch load (L1 RAM -> Redis L2 -> SQLite L3) so large universes never time out
+                        prefetched_map = prefetch_cached_histories(tickers, period=period, interval=iv)
+                    except Exception:
+                        prefetched_map = {}
+
+                    cached_count = len(prefetched_map)
+                    cold_threshold = min(len(tickers), 30)
+                    if cached_count < cold_threshold:
+                        # Completely cold interval/universe: sync-fetch a fast starter batch so UI renders immediately
+                        starter = tickers[: min(len(tickers), 60)]
+                        try:
+                            starter_map = prefetch_histories(
+                                starter,
+                                period=period,
+                                interval=iv,
+                                max_workers=8,
+                                force_refresh=False,
                             )
+                            prefetched_map.update(starter_map)
+                        except Exception:
+                            pass
+                        if len(tickers) > len(starter):
+                            _schedule_ob_bg_warm(
+                                cache_key=cache_key,
+                                tickers=tickers,
+                                period=period,
+                                interval=iv,
+                                use_tredye=use_tredye,
+                                force_refresh=False,
+                            )
+                    elif force_refresh:
+                        if len(tickers) <= 120:
+                            try:
+                                refreshed_map = prefetch_histories(
+                                    tickers,
+                                    period=period,
+                                    interval=iv,
+                                    max_workers=8,
+                                    force_refresh=True,
+                                )
+                                prefetched_map.update(refreshed_map)
+                            except Exception:
+                                pass
+                        else:
+                            # Large universe (>120): keep response <5s via Dhan batch quote overlay + async backfill
+                            _schedule_ob_bg_warm(
+                                cache_key=cache_key,
+                                tickers=tickers,
+                                period=period,
+                                interval=iv,
+                                use_tredye=use_tredye,
+                                force_refresh=True,
+                            )
+                    elif cached_count < len(tickers) or is_market_open():
+                        _schedule_ob_bg_warm(
+                            cache_key=cache_key,
+                            tickers=tickers,
+                            period=period,
+                            interval=iv,
+                            use_tredye=use_tredye,
+                            force_refresh=False,
+                        )
+                elif real_mc:
+                    try:
+                        prefetched_map = prefetch_histories(
+                            tickers,
+                            period=period,
+                            interval=iv,
+                            max_workers=8,
+                            force_refresh=force_refresh,
                         )
                     except Exception:
-                        continue
-        except Exception as exc:
-            logger.debug("Dhan quote depth fetch skipped: %s", exc)
+                        prefetched_map = None
 
-    # Optional Tredye orderflow merge
-    tredye_map: dict[str, dict[str, Any]] = {}
-    if use_tredye:
-        try:
-            tredye_map = fetch_orderflow_map(force_refresh=force_refresh)
-        except Exception as exc:
-            logger.debug("Tredye orderflow fetch skipped: %s", exc)
+                # Live DhanHQ v2 quote + 5-level depth imbalance (batched 250 at a time)
+                dhan_depth_map: dict[str, dict[str, Any]] = {}
+                dhan_st = get_dhan_status(verify=False)
+                dhan_configured = bool(dhan_st.get("configured"))
+                if dhan_configured:
+                    try:
+                        from backend.brokers.dhan import dhan_ready, get_dhan_client
 
-    raw_items: list[dict[str, Any]] = []
-    workers = min(8, max(2, len(tickers)))
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        futs = {
-            pool.submit(_analyze_ob_symbol, t, period, iv, force_refresh, dhan_depth_map, tredye_map): t
-            for t in tickers
-        }
-        for fut in as_completed(futs):
-            try:
-                res = fut.result()
-                if res:
-                    raw_items.append(res)
-            except Exception:
-                continue
+                        if dhan_ready():
+                            client = get_dhan_client()
+                            sym_set, sec_to_sym, _ = _build_universe_lookup(tickers)
+                            for i in range(0, len(tickers), 250):
+                                chunk = tickers[i : i + 250]
+                                try:
+                                    chunk_res = fetch_quote_depth_map(
+                                        client=client,
+                                        target_symbols=chunk,
+                                        sym_set=sym_set,
+                                        sec_to_sym=sec_to_sym,
+                                        force_refresh=force_refresh,
+                                    )
+                                    dhan_depth_map.update(chunk_res)
+                                    if i == 0 and not chunk_res:
+                                        # Token expired / empty Dhan response: skip redundant failing chunks
+                                        break
+                                except Exception:
+                                    if i == 0:
+                                        break
+                                    continue
+                    except Exception as exc:
+                        logger.debug("Dhan quote depth fetch skipped: %s", exc)
+                dhan_depth_count = len(dhan_depth_map)
 
-    # Universe-wide P90 flow strength normalization (0-100)
-    apply_p90_flow_strength(raw_items)
+                # Optional Tredye orderflow merge
+                tredye_map: dict[str, dict[str, Any]] = {}
+                if use_tredye:
+                    try:
+                        tredye_map = fetch_orderflow_map(force_refresh=force_refresh)
+                    except Exception as exc:
+                        logger.debug("Tredye orderflow fetch skipped: %s", exc)
 
-    # Populate Setup Score (60% Flow + 20% Momentum + 20% OB Proximity * Quality)
-    for it in raw_items:
-        fc = it.get("flow_confluence") or {}
-        ob = it.get("order_block")
-        it["setup_score"] = compute_setup_score(
-            strength_score=float(fc.get("strength_score") or 0.0),
-            chg_pct=float(it.get("chg_pct") or 0.0),
-            ob=ob,
-        )
+                worker_force = False if real_mc else force_refresh
+                workers = min(8, max(2, len(tickers)))
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    futs = {
+                        pool.submit(
+                            _analyze_ob_symbol,
+                            t,
+                            period,
+                            iv,
+                            worker_force,
+                            dhan_depth_map,
+                            tredye_map,
+                            prefetched_map,
+                        ): t
+                        for t in tickers
+                    }
+                    for fut in as_completed(futs):
+                        try:
+                            res = fut.result()
+                            if res:
+                                raw_items.append(res)
+                        except Exception:
+                            continue
+
+                # Universe-wide P90 flow strength normalization (0-100)
+                apply_p90_flow_strength(raw_items)
+
+                # Populate Setup Score (60% Flow + 20% Momentum + 20% OB Proximity * Quality)
+                for it in raw_items:
+                    fc = it.get("flow_confluence") or {}
+                    ob = it.get("order_block")
+                    it["setup_score"] = compute_setup_score(
+                        strength_score=float(fc.get("strength_score") or 0.0),
+                        chg_pct=float(it.get("chg_pct") or 0.0),
+                        ob=ob,
+                    )
+
+                if use_fast_cache and raw_items:
+                    try:
+                        from backend.fast_store import fast_set
+                        fast_set(
+                            cache_key,
+                            {
+                                "raw_items": _sanitize_json_safe(raw_items),
+                                "dhan_configured": dhan_configured,
+                                "dhan_depth_count": dhan_depth_count,
+                            },
+                            ttl_seconds=(120 if is_market_open() else 900),
+                        )
+                    except Exception:
+                        pass
+
+    if isinstance(cached_base, dict) and isinstance(cached_base.get("raw_items"), list):
+        # Shallow-copy items so per-request hero flags never mutate shared L1 cache entries
+        raw_items = [{**it, "is_hero": False, "hero_rank": None} for it in cached_base["raw_items"]]
+        dhan_configured = bool(cached_base.get("dhan_configured"))
+        dhan_depth_count = int(cached_base.get("dhan_depth_count") or 0)
 
     # Market Pulse stats BEFORE UI filters so breadth reflects whole universe
     n_bull_all = sum(1 for it in raw_items if it["aligned_side"] == "BULL")
@@ -586,7 +794,6 @@ def get_orderblock_terminal(
         for it in sorted(raw_items, key=lambda x: float(x.get("chg_pct") or 0.0))
     ]
 
-    tredye_st = get_tredye_status()
     payload = {
         "universe": universe,
         "interval": iv,
@@ -600,9 +807,9 @@ def get_orderblock_terminal(
         "feeds": {
             "ohlcv": {"active": True, "symbols": len(raw_items)},
             "dhan": {
-                "configured": bool(dhan_st.get("configured")),
-                "active": len(dhan_depth_map) > 0,
-                "depth_symbols": len(dhan_depth_map),
+                "configured": dhan_configured,
+                "active": dhan_depth_count > 0,
+                "depth_symbols": dhan_depth_count,
             },
             "tredye": {
                 **tredye_st,

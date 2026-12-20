@@ -178,7 +178,9 @@ export interface RecommendationItem {
   signals: RecommendationSignal[];
   strategy_tags?: CanonicalStrategyKey[];
   plain_summary?: string;
+  in_nifty50?: boolean;
   in_nifty100?: boolean;
+  in_619_csv?: boolean;
   in_custom_csv?: boolean;
   csv_lists?: string[];
   bullish_signal_count: number;
@@ -246,6 +248,7 @@ export interface DataFreshnessSummary {
 
 export interface UniverseBreakdown {
   total_symbols: number;
+  nifty50_symbols?: number;
   nifty100_symbols: number;
   custom_csv_symbols: number;
   custom_lists_count: number;
@@ -365,6 +368,11 @@ export const useRecommendationWorkflowStore = create<RecommendationWorkflowState
     {
       name: "aquapro-recommendation-workflow-v2",
       storage: createJSONStorage(() => localStorage),
+      onRehydrateStorage: () => (state) => {
+        if (state && state.universe === "all_csv_sectors") {
+          state.universe = "nifty100_plus_csv";
+        }
+      },
     },
   ),
 );
@@ -560,10 +568,13 @@ export interface UniverseOption {
   symbols?: string[];
   is_custom: boolean;
   is_combined?: boolean;
+  is_master?: boolean;
   is_sector?: boolean;
   sector_name?: string | null;
   short_name?: string | null;
+  nifty50_count?: number;
   nifty100_count?: number;
+  sectors_619_count?: number;
   csv_total_symbols?: number;
   csv_unique_added?: number;
   custom_lists_count?: number;
@@ -571,6 +582,7 @@ export interface UniverseOption {
 
 const DEFAULT_UNIVERSES: UniverseOption[] = [
   { slug: "nifty100_plus_csv", label: "NIFTY 100 + My CSV", count: 100, is_custom: false, is_combined: true },
+  { slug: "unified", label: "Unified (All Equities)", count: 625, is_custom: false, is_master: true },
   { slug: "nifty100", label: "NIFTY 100", count: 100, is_custom: false },
   { slug: "nifty50", label: "NIFTY 50", count: 50, is_custom: false },
 ];

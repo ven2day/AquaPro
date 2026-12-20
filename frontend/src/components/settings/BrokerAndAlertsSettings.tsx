@@ -11,6 +11,7 @@ import {
   getKiteLoginUrl,
   getKiteStatus,
   getTelegramStatus,
+  pollTelegramCommands,
   saveKiteCredentials,
   saveTelegramSettings,
   sendTelegramTest,
@@ -44,6 +45,14 @@ type KiteStatus = {
 type TelegramStatus = {
   configured: boolean;
   enabled: boolean;
+  commands_enabled?: boolean;
+  supported_commands?: Array<{ command: string; description: string }>;
+  bot_runtime?: {
+    running?: boolean;
+    last_command?: string | null;
+    last_command_at_ist?: string | null;
+    commands_handled?: number;
+  };
   masked_bot_token?: string | null;
   masked_chat_id?: string | null;
 };
@@ -189,6 +198,19 @@ export function BrokerAndAlertsSettings() {
     }
   };
 
+  const pollTelegramNow = async () => {
+    setSendingTelegram(true);
+    try {
+      const res = (await pollTelegramCommands()) as { status?: string; processed?: number; replies_sent?: number };
+      toast.success(`Checked Telegram bot (${res.replies_sent ?? 0} reply sent)`);
+      await load();
+    } catch (e: unknown) {
+      toast.error(errorMessage(e, "Failed to poll Telegram commands"));
+    } finally {
+      setSendingTelegram(false);
+    }
+  };
+
   return (
     <div id="integrations" className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
       {/* Zerodha Kite OAuth & Credentials */}
@@ -286,30 +308,66 @@ export function BrokerAndAlertsSettings() {
         </CardContent>
       </Card>
 
-      {/* Telegram Notifications */}
+      {/* Telegram Notifications & Two-Way Bot */}
       <Card>
         <CardHeader className="pb-2">
           <CardTitle className="text-base flex items-center justify-between gap-2">
             <span className="flex items-center gap-2">
-              <Send className="h-4 w-4 text-primary" /> Telegram Notifications
+              <Send className="h-4 w-4 text-primary" /> Telegram Notifications &amp; Bot
+              {telegramStatus?.commands_enabled && (
+                <Badge variant="outline" className="text-[10px] border-emerald-500/40 text-emerald-600 dark:text-emerald-400">
+                  {telegramStatus.bot_runtime?.running ? "BOT LIVE" : "COMMANDS READY"}
+                </Badge>
+              )}
             </span>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={testTelegram}
-              disabled={!telegramStatus?.configured || sendingTelegram}
-            >
-              {sendingTelegram ? <Loader2 className="h-3 w-3 mr-1 animate-spin" /> : <Send className="h-3 w-3 mr-1" />}
-              Test
-            </Button>
+            <div className="flex items-center gap-1.5">
+              {telegramStatus?.configured && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={pollTelegramNow}
+                  disabled={sendingTelegram}
+                  title="Check authorized bot commands immediately"
+                >
+                  Check Bot
+                </Button>
+              )}
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={testTelegram}
+                disabled={!telegramStatus?.configured || sendingTelegram}
+              >
+                {sendingTelegram ? <Loader2 className="h-3 w-3 mr-1 animate-spin" /> : <Send className="h-3 w-3 mr-1" />}
+                Test
+              </Button>
+            </div>
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-3 text-xs">
           <p className="text-muted-foreground">
             {telegramStatus?.configured
-              ? `Configured: Bot ${telegramStatus.masked_bot_token || "saved"} · Chat ${telegramStatus.masked_chat_id || "saved"}`
-              : "Save your Telegram bot token and chat ID for portfolio & signal alerts."}
+              ? `Configured: Bot ${telegramStatus.masked_bot_token || "saved"} · Chat ${telegramStatus.masked_chat_id || "saved"}${telegramStatus.bot_runtime?.last_command ? ` · Last: ${telegramStatus.bot_runtime.last_command}` : ""}`
+              : "Save your Telegram bot token and chat ID for alerts + remote bot commands."}
           </p>
+          <div className="flex flex-wrap gap-1.5">
+            {(telegramStatus?.supported_commands || [
+              { command: "/status", description: "System status" },
+              { command: "/positions", description: "Portfolio P&L" },
+              { command: "/leaderboard", description: "Strategy race" },
+              { command: "/report", description: "Full digest" },
+              { command: "/kill", description: "Emergency pause Auto-Sell" },
+              { command: "/resume", description: "Re-enable Auto-Sell" },
+            ]).map((c) => (
+              <span
+                key={c.command}
+                title={c.description}
+                className="inline-flex items-center rounded border bg-muted/40 px-1.5 py-0.5 font-mono text-[10px]"
+              >
+                {c.command}
+              </span>
+            ))}
+          </div>
           <div className="grid sm:grid-cols-[1fr_1fr_auto] gap-2 items-end">
             <Input
               aria-label="Telegram Bot Token"

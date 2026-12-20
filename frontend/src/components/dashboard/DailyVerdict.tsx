@@ -67,28 +67,39 @@ const verdictStyles: Record<string, {
 export function DailyVerdict({ universe = "nifty100" }: { universe?: string }) {
   const [verdict, setVerdict] = useState<DailyVerdictResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [retryKey, setRetryKey] = useState(0);
   const [expanded, setExpanded] = useState(false);
 
   const [prevUniverse, setPrevUniverse] = useState(universe);
   if (universe !== prevUniverse) {
     setPrevUniverse(universe);
     setLoading(true);
+    setErrorMsg(null);
   }
 
   useEffect(() => {
     let cancelled = false;
+    setErrorMsg(null);
     getDailyVerdict(universe)
       .then((data) => {
-        if (!cancelled) setVerdict(data as DailyVerdictResponse);
+        if (!cancelled) {
+          setVerdict(data as DailyVerdictResponse);
+          setErrorMsg(null);
+        }
       })
-      .catch(() => {})
+      .catch((err) => {
+        if (!cancelled) {
+          setErrorMsg(err instanceof Error ? err.message : "Failed to load daily verdict");
+        }
+      })
       .finally(() => {
         if (!cancelled) setLoading(false);
       });
     return () => {
       cancelled = true;
     };
-  }, [universe]);
+  }, [universe, retryKey]);
 
   if (loading) {
     return (
@@ -102,7 +113,26 @@ export function DailyVerdict({ universe = "nifty100" }: { universe?: string }) {
   }
 
   if (!verdict) {
-    return null;
+    if (!errorMsg) return null;
+    return (
+      <Card className="border border-amber-500/40 bg-amber-500/[0.04]">
+        <CardContent className="px-3.5 py-2.5 flex items-center justify-between gap-2.5 text-xs">
+          <span className="text-muted-foreground truncate">{errorMsg}</span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-7 text-xs shrink-0"
+            onClick={() => {
+              setLoading(true);
+              setRetryKey((k) => k + 1);
+            }}
+          >
+            Retry
+          </Button>
+        </CardContent>
+      </Card>
+    );
   }
 
   const style = verdictStyles[verdict.verdict] || verdictStyles.YELLOW;

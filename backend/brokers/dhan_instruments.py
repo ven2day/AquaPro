@@ -27,6 +27,14 @@ class DhanInstrument:
     exchange_segment: str
     instrument: str
     display_name: str = ""
+    tick_size: float = 0.05
+
+
+def round_to_tick(price: float, tick_size: float = 0.05) -> float:
+    """Snap a limit price to the scrip's valid exchange tick increment."""
+    tick = tick_size if tick_size and tick_size > 0 else 0.05
+    ticks = round(float(price) / tick)
+    return round(ticks * tick, 2)
 
 
 # Built-in instant lookup for core Indian indices (no CSV download needed)
@@ -81,6 +89,15 @@ def _parse_segment_csv(csv_path: str, exchange_segment: str) -> dict[str, DhanIn
             inst = (row.get("INSTRUMENT") or row.get("SEM_INSTRUMENT_NAME") or "EQUITY").strip().upper()
             inst_type_code = (row.get("INSTRUMENT_TYPE") or "").strip().upper()
             series = (row.get("SERIES") or row.get("SEM_SERIES") or "").strip().upper()
+            raw_tick = (row.get("SEM_TICK_SIZE") or row.get("TICK_SIZE") or "").strip()
+            try:
+                tick_val = float(raw_tick) if raw_tick else 0.05
+                if tick_val > 5.0:  # Some feeds report paise instead of rupees
+                    tick_val = tick_val / 100.0
+                if tick_val <= 0:
+                    tick_val = 0.05
+            except ValueError:
+                tick_val = 0.05
             if not sec_id or not trading_sym:
                 continue
             # Prefer EQ / ES equity series when duplicates exist (skip overwriting EQ with bonds/BE)
@@ -91,11 +108,11 @@ def _parse_segment_csv(csv_path: str, exchange_segment: str) -> dict[str, DhanIn
                 is_primary_eq = series in ("EQ", "") and inst_type_code not in ("DBT", "DEB", "PRF", "WAR")
                 if existing and not is_primary_eq:
                     continue
-                entry = DhanInstrument(clean, sec_id, exchange_segment, inst_type, display_name)
+                entry = DhanInstrument(clean, sec_id, exchange_segment, inst_type, display_name, tick_size=round(tick_val, 4))
                 mapping[clean] = entry
                 mapping[trading_sym] = entry
             else:
-                entry = DhanInstrument(trading_sym, sec_id, exchange_segment, inst or "INDEX", display_name)
+                entry = DhanInstrument(trading_sym, sec_id, exchange_segment, inst or "INDEX", display_name, tick_size=round(tick_val, 4))
                 mapping[trading_sym] = entry
                 sym_upper = (row.get("SYMBOL_NAME") or "").strip().upper()
                 if sym_upper and sym_upper not in mapping:

@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 from typing import Optional
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
 from backend.scanner import UNIVERSES
 from backend.sector_catalog import ALL_CSV_SECTORS_SLUG, NSE_CSV_SECTORS, get_sector_catalog_list, get_sector_universes_map
-from backend.swing_movers import analyze_swing_frequency
+from backend.swing_movers import analyze_swing_frequency, analyze_symbol_swing_history
 from backend.universe_store import (
     delete_custom_universe,
+    get_unified_master_directory,
     list_universe_metadata,
     save_custom_universe,
     validate_csv_symbols,
@@ -36,6 +37,12 @@ def list_universes():
     return list_universe_metadata(base_universes=UNIVERSES)
 
 
+@router.get("/master")
+def get_master_universe():
+    """Return one deduplicated master equity directory with NIFTY 50, NIFTY 100, 619 NSE, and My CSV filters."""
+    return get_unified_master_directory(base_universes=UNIVERSES)
+
+
 @router.get("/swing-movers")
 def list_swing_movers(
     universe: str = ALL_CSV_SECTORS_SLUG,
@@ -45,7 +52,7 @@ def list_swing_movers(
     min_days_2pct: float = 0.0,
     min_atr_pct: float = 0.0,
     min_flip_rate: float = 0.0,
-    limit: int = 150,
+    limit: int = Query(150, ge=1, le=650),
     force_refresh: bool = False,
 ):
     """Rank symbols in a universe (default all 619 NSE CSV symbols) by daily/5D swing frequency & whipsaws."""
@@ -60,6 +67,15 @@ def list_swing_movers(
         limit=limit,
         force_refresh=force_refresh,
     )
+
+
+@router.get("/swing-history/{symbol}")
+def get_symbol_swing_history(symbol: str, force_refresh: bool = False):
+    """Return 1Y / 2Y / 3Y / 5Y bottoms, peaks, and week-by-week historical swing accuracy."""
+    res = analyze_symbol_swing_history(symbol, force_refresh=force_refresh)
+    if res.get("error"):
+        raise HTTPException(status_code=404, detail=res["error"])
+    return res
 
 
 @router.get("/sectors")

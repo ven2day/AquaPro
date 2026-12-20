@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import { computeAquaProPositionSize } from "@/lib/api";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -76,10 +77,45 @@ export function PositionSizeCalculator({ open, onClose, defaultEntry, defaultSL,
   const maxProfit = shares * targetDistance;
   const rrRatio = slDistance > 0 && targetDistance > 0 ? targetDistance / slDistance : 0;
 
+  // Itemized NSE Delivery Cost Estimate (STT 0.2% + Stamp 0.015% + Exch/SEBI/IPFT+GST + CDSL DP Rs 21.83)
+  const nseTaxPct = 0.002 + 0.00015 + 0.0000634 * 1.18;
+  const estNseCostInr = positionValue > 0 ? Math.round(positionValue * nseTaxPct + 21.83) : 0;
+  const estNseCostPct = positionValue > 0 ? (estNseCostInr / positionValue) * 100 : 0;
+  const netMaxProfit = maxProfit - estNseCostInr;
+  const netRrRatio = maxLoss + estNseCostInr > 0 && netMaxProfit > 0 ? netMaxProfit / (maxLoss + estNseCostInr) : 0;
+
+  const [riskMeta, setRiskMeta] = useState<{
+    open_heat_pct?: number;
+    projected_heat_pct?: number;
+    max_portfolio_heat_pct?: number;
+    heat_breached?: boolean;
+    nse_costs?: { adv_20d_cr?: number | null; liquidity_flag?: string };
+  } | null>(null);
+
+  useEffect(() => {
+    if (!open || shares <= 0 || capitalNum <= 0 || entryNum <= 0 || slDistance <= 0) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void computeAquaProPositionSize({
+        symbol: ticker || undefined,
+        capital_inr: capitalNum,
+        risk_pct: riskPctNum,
+        entry_price: entryNum,
+        stop_loss_price: slNum,
+        target_price: targetNum > 0 ? targetNum : undefined,
+        direction,
+      })
+        .then((res) => setRiskMeta(res as typeof riskMeta))
+        .catch(() => setRiskMeta(null));
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [open, ticker, capitalNum, riskPctNum, entryNum, slNum, targetNum, direction, shares, slDistance]);
+
   // Validation
   const slInvalid = direction === "long" ? slNum >= entryNum : slNum <= entryNum;
   const targetInvalid = targetNum > 0 && (direction === "long" ? targetNum <= entryNum : targetNum >= entryNum);
-  const positionTooBig = portfolioPct > 30;
+  const positionTooBig = portfolioPct > 25 || Boolean(riskMeta?.heat_breached);
 
   return (
     <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
@@ -235,15 +271,47 @@ export function PositionSizeCalculator({ open, onClose, defaultEntry, defaultSL,
                       rrRatio >= 1.5 ? "bg-yellow-100 text-yellow-800 border-yellow-300" :
                       "bg-red-100 text-red-800 border-red-300"
                     }>
-                      1 : {rrRatio.toFixed(2)} {rrRatio >= 2 ? "(Good)" : rrRatio >= 1.5 ? "(Fair)" : "(Poor)"}
+                      1 : {rrRatio.toFixed(2)} {netRrRatio > 0 ? `(${netRrRatio.toFixed(2)} net)` : ""} {rrRatio >= 2 ? "(Good)" : rrRatio >= 1.5 ? "(Fair)" : "(Poor)"}
                     </Badge>
+                  </div>
+                )}
+
+                <div className="pt-3 border-t grid grid-cols-2 gap-3 text-xs">
+                  <div>
+                    <span className="text-muted-foreground block">Est. NSE Taxes &amp; DP (Round-Trip)</span>
+                    <span className="font-mono font-semibold">
+                      ₹{estNseCostInr.toLocaleString("en-IN")} ({estNseCostPct.toFixed(2)}%)
+                    </span>
+                  </div>
+                  {targetNum > 0 && !targetInvalid && (
+                    <div>
+                      <span className="text-muted-foreground block">Net Profit After Taxes</span>
+                      <span className={`font-mono font-semibold ${netMaxProfit >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600"}`}>
+                        {netMaxProfit >= 0 ? "+" : ""}₹{Math.round(netMaxProfit).toLocaleString("en-IN")}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                {riskMeta && (
+                  <div className="pt-2 border-t flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                    <span>
+                      Portfolio Heat: <strong className={riskMeta.heat_breached ? "text-rose-600" : "text-foreground"}>{riskMeta.open_heat_pct ?? 0}% → {riskMeta.projected_heat_pct ?? 0}%</strong> (cap {riskMeta.max_portfolio_heat_pct ?? 6}%)
+                    </span>
+                    {riskMeta.nse_costs?.adv_20d_cr != null && (
+                      <span>
+                        20D ADV: <strong className={riskMeta.nse_costs.adv_20d_cr < 5 ? "text-amber-600" : "text-foreground"}>₹{riskMeta.nse_costs.adv_20d_cr} Cr</strong>
+                      </span>
+                    )}
                   </div>
                 )}
 
                 {positionTooBig && (
                   <div className="text-xs text-yellow-800 bg-yellow-50 border border-yellow-200 dark:text-yellow-300 dark:bg-yellow-950/40 dark:border-yellow-800 rounded p-2 flex items-start gap-1">
                     <AlertTriangle className="h-3 w-3 mt-0.5 flex-shrink-0" />
-                    This position is {portfolioPct.toFixed(0)}% of your portfolio. Consider a smaller position.
+                    {riskMeta?.heat_breached
+                      ? `Projected open portfolio heat (${riskMeta.projected_heat_pct}%) exceeds ${riskMeta.max_portfolio_heat_pct}% cap. Reduce size or close an existing holding.`
+                      : `This position is ${portfolioPct.toFixed(0)}% of your portfolio. Consider capping single positions under 20%.`}
                   </div>
                 )}
               </CardContent>

@@ -16,6 +16,7 @@ import threading
 import time
 from typing import Any, Dict, Iterable, Optional
 
+import numpy as np
 import orjson
 import pandas as pd
 import yfinance as yf
@@ -59,6 +60,8 @@ _LAST_BULK_REFRESH: Dict[str, Dict[str, Any]] = {}
 _GLOBAL_LAST_REFRESH: Optional[Dict[str, Any]] = None
 _HYDRATED_DB_PATH: Optional[str] = None
 _UNAVAILABLE_COOLDOWN: Dict[str, float] = {}
+_PREFETCH_INFLIGHT_LOCK = threading.Lock()
+_PREFETCH_INFLIGHT: Dict[tuple, tuple[threading.Event, Optional[dict[str, pd.DataFrame]]]] = {}
 _STATS = {"hits": 0, "misses": 0, "evictions": 0}
 _BULK_SETTINGS_KEY = "market_bulk_refresh_report"
 
@@ -460,12 +463,17 @@ def overlay_dhan_live_quotes(frames: dict[str, pd.DataFrame]) -> dict[str, pd.Da
                 open_p = float(ohlc.get("open") or ltp)
                 high_p = max(float(ohlc.get("high") or ltp), ltp)
                 low_p = min(float(ohlc.get("low") or ltp), ltp)
+                quote_ts = _parse_dhan_quote_date(q.get("last_trade_time"))
                 vol_raw = q.get("volume")
-                vol = float(vol_raw) if vol_raw is not None else float(base_df["Volume"].iloc[-1])
+                if vol_raw is not None:
+                    vol = float(vol_raw)
+                elif not base_df.empty and pd.Timestamp(base_df.index[-1]).date() == quote_ts.date():
+                    vol = float(base_df["Volume"].iloc[-1])
+                else:
+                    vol = 0.0
                 # Guard against split/outlier ticks corrupting historical base
                 if prev_close > 0 and abs(ltp - prev_close) / prev_close > 0.25:
                     continue
-                quote_ts = _parse_dhan_quote_date(q.get("last_trade_time"))
                 patch = pd.DataFrame(
                     [{"Open": open_p, "High": high_p, "Low": low_p, "Close": ltp, "Volume": vol}],
                     index=pd.DatetimeIndex([quote_ts]),
@@ -845,7 +853,7 @@ def expected_latest_trading_day() -> date:
     now_ist = datetime.now(IST)
     today_d = now_ist.date()
     if is_trading_day(today_d):
-        if now_ist.time() >= dtime(16, 0):
+        if now_ist.time() >= dtime(15, 35):
             return today_d
         return previous_trading_day(today_d)
     return previous_trading_day(today_d)
@@ -1003,14 +1011,32 @@ def _nse_bucket_start_and_close(ts: pd.Timestamp, interval: str) -> tuple[pd.Tim
 
 
 def is_bar_forming(bar_ts: Any, interval: str) -> bool:
-    """Return True if the given 2h/4h bucket candle has not yet closed in IST."""
-    if interval not in ("2h", "4h") or bar_ts is None:
+    """Return True if the latest candle for `interval` has not yet closed in IST."""
+    if bar_ts is None:
+        return False
+    iv = (interval or "1d").strip().lower()
+    if iv in ("1wk", "1mo"):
         return False
     try:
         ts = pd.Timestamp(bar_ts)
-        _, close_ts = _nse_bucket_start_and_close(ts, interval)
+        ts_ist = ts.tz_localize(IST) if ts.tzinfo is None else ts.tz_convert(IST)
         now_ist = pd.Timestamp(datetime.now(IST))
-        return now_ist < close_ts
+        if iv in ("2h", "4h"):
+            _, close_ts = _nse_bucket_start_and_close(ts_ist, iv)
+            return now_ist < close_ts
+        if iv == "1d":
+            return ts_ist.date() == now_ist.date() and is_trading_day(now_ist.date()) and now_ist.time() < dtime(15, 30)
+        mins_map = {"1m": 1, "5m": 5, "15m": 15, "30m": 30, "1h": 60}
+        step_mins = mins_map.get(iv)
+        if step_mins is not None:
+            if ts_ist.date() != now_ist.date() or not is_trading_day(now_ist.date()):
+                return False
+            close_ts = min(
+                ts_ist + pd.Timedelta(minutes=step_mins),
+                pd.Timestamp(datetime.combine(ts_ist.date(), dtime(15, 30)), tz=IST),
+            )
+            return now_ist < close_ts
+        return False
     except Exception:
         return False
 
@@ -1038,8 +1064,12 @@ def resample_nse_intraday(
         idx = idx.tz_convert(IST)
     df.index = idx
 
-    buckets = [_nse_bucket_start_and_close(ts, interval)[0] for ts in df.index]
-    df["_bucket"] = buckets
+    mins = idx.hour * 60 + idx.minute
+    if interval == "2h":
+        bucket_mins = np.where(mins < 11 * 60 + 15, 9 * 60 + 15, np.where(mins < 13 * 60 + 15, 11 * 60 + 15, 13 * 60 + 15))
+    else:  # "4h"
+        bucket_mins = np.where(mins < 13 * 60 + 15, 9 * 60 + 15, 13 * 60 + 15)
+    df["_bucket"] = idx.normalize() + pd.to_timedelta(bucket_mins, unit="m")
     agg = df.groupby("_bucket", sort=True).agg(
         Open=("Open", "first"),
         High=("High", "max"),
@@ -1130,6 +1160,7 @@ def get_history_meta(
                         float(meta_1y.get("mono_ts") or now),
                         sliced,
                         source=str(meta_1y.get("source") or "yfinance"),
+                        persist=False,
                     )
                     stored_meta["symbol"] = symbol
                     stored_meta["cache_hit"] = True
@@ -1200,7 +1231,7 @@ def get_history_meta(
         # Incremental 5d tail merge when >= 180 daily bars (or >= 100 intraday 1h bars) already cached
         base_df = pd.DataFrame()
         can_incremental_period = (
-            (interval == "1d" and period in ("6mo", "1y"))
+            (interval == "1d" and period in ("6mo", "1y", "2y", "5y"))
             or (interval == "1h" and period in ("3mo", "6mo", "1y"))
         )
         min_base_bars = 180 if interval == "1d" else 100
@@ -1268,7 +1299,8 @@ def get_history_meta(
                     if interval == "1h":
                         merged = _merge_intraday_incremental_tail(base_df, delta_df)
                     else:
-                        merged = _merge_incremental_tail(base_df, delta_df)
+                        max_r = 1400 if period == "5y" else (600 if period == "2y" else 320)
+                        merged = _merge_incremental_tail(base_df, delta_df, max_rows=max_r)
                     if merged is not None and not merged.empty:
                         df = merged
                         source = f"{delta_src}_incremental"
@@ -1345,6 +1377,32 @@ def get_history_meta(
         }
 
 
+def get_cached_history_only(
+    ticker: str,
+    period: str = "5y",
+    interval: str = "1d",
+) -> pd.DataFrame:
+    """Return cached OHLCV DataFrame from L1 RAM or SQLite without network requests."""
+    _ensure_hydrated()
+    symbol = normalize_yf_symbol(ticker)
+    if not symbol or interval in ("2h", "4h"):
+        return pd.DataFrame()
+    key = (symbol, period, interval)
+    with _CACHE_LOCK:
+        cached = _HISTORY_CACHE.get(key)
+        if cached and cached[1] is not None and not cached[1].empty:
+            _HISTORY_CACHE.move_to_end(key)
+            return cached[1].copy()
+        meta_row = _HISTORY_META.get(key)
+    if meta_row:
+        lazy_df = _load_df_from_db(key)
+        if lazy_df is not None and not lazy_df.empty:
+            with _CACHE_LOCK:
+                _HISTORY_CACHE[key] = (float(meta_row.get("mono_ts") or time.monotonic()), lazy_df)
+            return lazy_df.copy()
+    return pd.DataFrame()
+
+
 def get_history(
     ticker: str,
     period: str = "6mo",
@@ -1392,6 +1450,91 @@ def peek_history_meta(
         return out
 
 
+def prefetch_cached_histories(
+    tickers: Iterable[str],
+    period: str = "6mo",
+    interval: str = "1d",
+) -> dict[str, pd.DataFrame]:
+    """Batch-load available cached OHLCV frames from L1 RAM / Redis L2 / SQLite L3 with zero network I/O.
+
+    Also reuses cached longer-period frames (e.g. ``1h/6mo`` -> ``1h/3mo``, ``1d/5y`` -> ``1d/1y``)
+    and resamples cached ``1h`` frames for ``2h``/``4h`` requests so large universes render immediately.
+    """
+    if interval in ("2h", "4h"):
+        raw_map = prefetch_cached_histories(tickers, period=period, interval="1h")
+        out: dict[str, pd.DataFrame] = {}
+        for sym, df in raw_map.items():
+            res = resample_nse_intraday(df, interval, include_forming=True)
+            if not res.empty:
+                out[sym] = res
+        return out
+
+    _ensure_hydrated()
+    symbols = list(dict.fromkeys(normalize_yf_symbol(t) for t in tickers if t))
+    if not symbols:
+        return {}
+
+    fallback_periods: list[str] = [period]
+    if interval == "1h":
+        for p in ("6mo", "1y", "3mo"):
+            if p not in fallback_periods:
+                fallback_periods.append(p)
+    elif interval == "1d":
+        for p in ("1y", "2y", "5y", "6mo"):
+            if p not in fallback_periods:
+                fallback_periods.append(p)
+
+    results: dict[str, pd.DataFrame] = {}
+    remaining = list(symbols)
+
+    for cand_period in fallback_periods:
+        if not remaining:
+            break
+        need_db_keys: list[tuple] = []
+        still_missing: list[str] = []
+        newly_loaded: list[str] = []
+        with _CACHE_LOCK:
+            for sym in remaining:
+                key = (sym, cand_period, interval)
+                cached = _HISTORY_CACHE.get(key)
+                if cached and cached[1] is not None and not cached[1].empty:
+                    _HISTORY_CACHE.move_to_end(key)
+                    results[sym] = cached[1].copy()
+                    newly_loaded.append(sym)
+                elif key in _HISTORY_META:
+                    need_db_keys.append(key)
+                else:
+                    still_missing.append(sym)
+        if need_db_keys:
+            db_frames = _load_batch_from_db(need_db_keys)
+            with _CACHE_LOCK:
+                for k in need_db_keys:
+                    df = db_frames.get(k)
+                    meta = _HISTORY_META.get(k)
+                    if df is not None and not df.empty:
+                        if k not in _HISTORY_CACHE:
+                            _HISTORY_CACHE[k] = (
+                                float((meta or {}).get("mono_ts") or time.monotonic()),
+                                df,
+                            )
+                        results[k[0]] = df.copy()
+                        newly_loaded.append(k[0])
+                    else:
+                        still_missing.append(k[0])
+        # Trim longer fallback windows to requested bar count when reusing broader cache
+        if cand_period != period and interval in ("1d", "1h") and newly_loaded:
+            tail_bars = {"1mo": 25, "3mo": 70, "6mo": 135, "1y": 265}.get(period)
+            if interval == "1h":
+                tail_bars = {"1mo": 160, "3mo": 460, "6mo": 920, "1y": 1800}.get(period)
+            if tail_bars:
+                for sym in newly_loaded:
+                    if len(results[sym]) > tail_bars:
+                        results[sym] = results[sym].iloc[-tail_bars:].copy()
+        remaining = still_missing
+
+    return results
+
+
 def prefetch_histories(
     tickers: Iterable[str],
     period: str = "6mo",
@@ -1423,6 +1566,63 @@ def prefetch_histories(
     now = time.monotonic()
     symbols = [normalize_yf_symbol(t) for t in tickers if t]
     symbols = list(dict.fromkeys(symbols))
+    if not symbols:
+        return {}
+
+    flight_key = (tuple(sorted(symbols)), period, interval, bool(force_refresh))
+    is_leader = False
+    inflight_entry: Optional[tuple[threading.Event, Optional[dict[str, pd.DataFrame]]]] = None
+    with _PREFETCH_INFLIGHT_LOCK:
+        existing = _PREFETCH_INFLIGHT.get(flight_key)
+        if existing is not None:
+            inflight_entry = existing
+        else:
+            ev = threading.Event()
+            inflight_entry = (ev, None)
+            _PREFETCH_INFLIGHT[flight_key] = inflight_entry
+            is_leader = True
+
+    if not is_leader and inflight_entry is not None:
+        inflight_entry[0].wait(timeout=60.0)
+        with _PREFETCH_INFLIGHT_LOCK:
+            done_entry = _PREFETCH_INFLIGHT.get(flight_key)
+        if done_entry and done_entry[1] is not None:
+            return {k: v.copy() for k, v in done_entry[1].items()}
+
+    results: dict[str, pd.DataFrame] = {}
+    try:
+        results = _prefetch_histories_impl(
+            symbols=symbols,
+            period=period,
+            interval=interval,
+            ttl=ttl,
+            explicit_ttl=explicit_ttl,
+            now=now,
+            max_workers=max_workers,
+            force_refresh=force_refresh,
+        )
+        return results
+    finally:
+        if is_leader and inflight_entry is not None:
+            ev = inflight_entry[0]
+            with _PREFETCH_INFLIGHT_LOCK:
+                _PREFETCH_INFLIGHT[flight_key] = (ev, results)
+            ev.set()
+            with _PREFETCH_INFLIGHT_LOCK:
+                _PREFETCH_INFLIGHT.pop(flight_key, None)
+
+
+def _prefetch_histories_impl(
+    *,
+    symbols: list[str],
+    period: str,
+    interval: str,
+    ttl: int,
+    explicit_ttl: bool,
+    now: float,
+    max_workers: Optional[int],
+    force_refresh: bool,
+) -> dict[str, pd.DataFrame]:
     results: dict[str, pd.DataFrame] = {}
     need_db_keys: list[tuple] = []
     missing: list[str] = []
@@ -1467,7 +1667,7 @@ def prefetch_histories(
     # Partition missing/expired symbols for incremental updates whenever sufficient history is cached
     base_frames: dict[str, pd.DataFrame] = {}
     can_incremental_period = (
-        (interval == "1d" and period in ("6mo", "1y"))
+        (interval == "1d" and period in ("6mo", "1y", "2y", "5y"))
         or (interval == "1h" and period in ("3mo", "6mo", "1y"))
     )
     min_base_bars = 180 if interval == "1d" else 100
@@ -1595,9 +1795,13 @@ def prefetch_histories(
 
         if unpatched_inc:
             delta_map = _yf_download_chunked(unpatched_inc, "5d", interval, chunk_size=120)
-            merge_fn = _merge_intraday_incremental_tail if interval == "1h" else _merge_incremental_tail
+            max_r = 1400 if period == "5y" else (600 if period == "2y" else 320)
             for sym, sub in delta_map.items():
-                merged = merge_fn(base_frames[sym], sub)
+                merged = (
+                    _merge_intraday_incremental_tail(base_frames[sym], sub)
+                    if interval == "1h"
+                    else _merge_incremental_tail(base_frames[sym], sub, max_rows=max_r)
+                )
                 if merged is None:
                     full_syms.append(sym)
                 elif not merged.empty:
@@ -2198,23 +2402,19 @@ def _live_cache_worker() -> None:
                 if int(after_cov.get("stale_symbols") or 0) > 0 or int(after_cov.get("missing_symbols") or 0) > 0:
                     any_gap_remaining = True
 
-            # Pre-warm fast computed store so Today / Recommendations / Verdict load in <10ms
+            # Pre-warm fast computed store atomically so Today / Recommendations / Verdict never hit empty caches
             if not _LIVE_STOP.is_set():
                 try:
-                    from backend.fast_store import fast_invalidate
                     from backend.recommender import recommend
                     from backend.daily_verdict import compute_daily_verdict
 
-                    if refreshed_any:
-                        fast_invalidate("recommend:")
-                        fast_invalidate("daily_verdict")
-                    recommend(active_universe, 2, force_refresh=False)
+                    recommend(active_universe, 2, force_refresh=refreshed_any)
                     for u, _p, iv in targets:
                         if u != active_universe or iv != "1d":
-                            recommend(u, 2, force_refresh=False, interval=("4h" if iv == "1h" else "1d"))
+                            recommend(u, 2, force_refresh=refreshed_any, interval=("4h" if iv == "1h" else "1d"))
                     if active_universe != "nifty50" and all(u != "nifty50" for u, _, _ in targets):
-                        recommend("nifty50", 2, force_refresh=False)
-                    compute_daily_verdict()
+                        recommend("nifty50", 2, force_refresh=refreshed_any)
+                    compute_daily_verdict(force_refresh=refreshed_any)
                 except Exception:
                     pass
 
@@ -2225,6 +2425,15 @@ def _live_cache_worker() -> None:
 
                     if get_forward_test_config().get("enabled"):
                         run_forward_test_cycle(force_refresh=False)
+                except Exception:
+                    pass
+
+            # Automatically refresh portfolio broker sync (when connected) & live prices (even without Kite login)
+            if not _LIVE_STOP.is_set():
+                try:
+                    from backend.positions import auto_refresh_portfolio
+
+                    auto_refresh_portfolio(force_prices=bool(is_nse_open()))
                 except Exception:
                     pass
         except Exception:

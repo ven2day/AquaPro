@@ -22,6 +22,8 @@ import {
   TableRow,
 } from "@/components/ui/table";
 
+import { PositionSizeCalculator } from "@/components/PositionSizeCalculator";
+
 const StockChartDialog = dynamic(
   () => import("@/components/charts/StockChartDialog").then((m) => m.StockChartDialog),
   { ssr: false, loading: () => <div className="h-[400px] animate-pulse rounded-md bg-muted" /> },
@@ -34,6 +36,7 @@ import {
   ArrowUpDown,
   ArrowUpRight,
   BarChart3,
+  Calculator,
   CandlestickChart,
   ChevronDown,
   ChevronRight,
@@ -449,6 +452,7 @@ export function UnifiedSignalTable({
   const [sortKey, setSortKey] = useState<SortKey>("score");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
   const [chartItem, setChartItem] = useState<RecommendationItem | null>(null);
+  const [sizeItem, setSizeItem] = useState<RecommendationItem | null>(null);
   const [trackingTicker, setTrackingTicker] = useState<string | null>(null);
 
   const wlSet = useMemo(() => new Set(watchlistTickers.map((t) => t.toUpperCase())), [watchlistTickers]);
@@ -872,6 +876,17 @@ export function UnifiedSignalTable({
                             <CandlestickChart className="h-3.5 w-3.5" />
                             Chart
                           </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="icon-sm"
+                            className="h-7 w-7"
+                            title="Calculate position size from ATR stop & capital risk %"
+                            aria-label={`Calculate position size for ${rec.ticker}`}
+                            onClick={() => setSizeItem(rec)}
+                          >
+                            <Calculator className="h-3.5 w-3.5" />
+                          </Button>
                           <Link
                             href={`/predictor?symbol=${encodeURIComponent(rec.ticker)}`}
                             title="Open 5D / 10D / 20D Cash Swing Move Predictor"
@@ -1277,6 +1292,16 @@ export function UnifiedSignalTable({
                                   {rec.data_source ? ` · Source: ${rec.data_source}` : ""}
                                 </span>
                                 <div className="flex items-center gap-1.5">
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    className="h-7 text-xs gap-1"
+                                    onClick={() => setSizeItem(rec)}
+                                  >
+                                    <Calculator className="h-3 w-3" />
+                                    Size Trade
+                                  </Button>
                                   {(rec.direction.includes("BUY") || rec.direction === "NEUTRAL") && (
                                     <Button
                                       type="button"
@@ -1342,6 +1367,15 @@ export function UnifiedSignalTable({
               }
             : undefined
         }
+      />
+
+      <PositionSizeCalculator
+        open={Boolean(sizeItem)}
+        onClose={() => setSizeItem(null)}
+        ticker={sizeItem?.ticker}
+        defaultEntry={sizeItem?.trade_plan?.entry_limit ?? sizeItem?.price}
+        defaultSL={sizeItem?.trade_plan?.stop_loss}
+        defaultTarget={sizeItem?.trade_plan?.target_1}
       />
     </>
   );

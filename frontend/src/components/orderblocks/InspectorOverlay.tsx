@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { CandlestickChart, Layers, Target, X } from "lucide-react";
+import { Calculator, CandlestickChart, Layers, Target, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { MiniOBCandleChart } from "./HeroTradeTicket";
 import {
@@ -20,6 +20,7 @@ interface InspectorOverlayProps {
   onClose: () => void;
   onOpenFullChart: (item: OrderBlockItem) => void;
   onOpenPaperTrade: (item: OrderBlockItem) => void;
+  onSizeTrade?: (item: OrderBlockItem) => void;
   onFilterSector?: (sector: string) => void;
 }
 
@@ -31,6 +32,7 @@ export function InspectorOverlay({
   onClose,
   onOpenFullChart,
   onOpenPaperTrade,
+  onSizeTrade,
   onFilterSector,
 }: InspectorOverlayProps) {
   const [viewTab, setViewTab] = useState<"chart" | "ladder">("chart");
@@ -356,7 +358,18 @@ export function InspectorOverlay({
           )}
 
         {/* Action Buttons */}
-        <div className="mt-3 flex items-center justify-end gap-2">
+        <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
+          {onSizeTrade && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-8 text-xs gap-1.5"
+              onClick={() => onSizeTrade(item)}
+            >
+              <Calculator className="h-3.5 w-3.5" /> Size Trade
+            </Button>
+          )}
           <Button
             type="button"
             variant="outline"

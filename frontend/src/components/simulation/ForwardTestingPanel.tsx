@@ -31,6 +31,8 @@ interface ForwardTestConfig {
   slippage_pct: number;
   max_open_trades: number;
   capital_per_trade: number;
+  include_statutory_costs?: boolean;
+  min_adv_cr?: number;
   mirror_to_paper_trades: boolean;
   strict_paper_only: boolean;
 }
@@ -48,9 +50,24 @@ interface ForwardScorecardEntry {
   avg_gross_return: number;
   net_pnl_inr: number;
   unrealized_pnl_inr: number;
+  normalized_return_pct?: number;
+  alpha_vs_nifty_pct?: number | null;
   profit_factor: number;
   max_drawdown_pct: number;
+  qualified_for_live?: boolean;
+  qualification_progress_pct?: number;
+  qualification_reason?: string;
 }
+
+const FORWARD_STRATEGY_KEYS = [
+  "breakout",
+  "volume",
+  "gap",
+  "sr_bounce",
+  "donchian",
+  "bollinger_reversion",
+  "golden_cross",
+] as const;
 
 interface ForwardTradeRow {
   id: number;
@@ -82,6 +99,13 @@ interface ForwardTestStatusResponse {
     opened_count?: number;
     closed_count?: number;
   };
+  benchmark?: {
+    symbol: string;
+    benchmark_return_pct: number | null;
+    start_date: string | null;
+    end_date: string | null;
+    sleeve_capital_inr?: number;
+  };
   overall: {
     total_trades: number;
     open_trades: number;
@@ -89,6 +113,9 @@ interface ForwardTestStatusResponse {
     win_rate: number;
     realized_pnl_inr: number;
     unrealized_pnl_inr: number;
+    normalized_return_pct?: number;
+    alpha_vs_nifty_pct?: number | null;
+    qualified_strategies_count?: number;
     max_drawdown_pct: number;
   };
   scorecard: Record<string, ForwardScorecardEntry>;
@@ -286,6 +313,8 @@ export function ForwardTestingPanel({
               <strong>+{ftDraft.target_pct}%</strong> · Max{" "}
               <strong>{ftDraft.max_open_trades}</strong> open trades (₹
               {ftDraft.capital_per_trade.toLocaleString("en-IN")} each)
+              {ftDraft.include_statutory_costs ? " · NSE Taxes + Impact ON" : ` · ${ftDraft.slippage_pct}% flat slippage`}
+              {(ftDraft.min_adv_cr || 0) > 0 ? ` · Min ADV ₹${ftDraft.min_adv_cr} Cr` : ""}
             </span>
           </div>
         )}
@@ -363,10 +392,34 @@ export function ForwardTestingPanel({
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <div className="flex flex-wrap items-center gap-3 text-xs pt-1 border-t border-border/50">
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(ftDraft.include_statutory_costs)}
+                    onChange={(e) => setFtDraft({ ...ftDraft, include_statutory_costs: e.target.checked })}
+                  />
+                  <span>Include NSE Statutory Costs (STT, Stamp, DP &amp; ADV impact)</span>
+                </label>
+                <div className="inline-flex items-center gap-1.5">
+                  <label className="text-[11px] text-muted-foreground">Min ADV (₹ Cr):</label>
+                  <Input
+                    type="number"
+                    step="0.5"
+                    min={0}
+                    max={500}
+                    value={ftDraft.min_adv_cr ?? 0}
+                    onChange={(e) => setFtDraft({ ...ftDraft, min_adv_cr: Math.max(0, Number(e.target.value) || 0) })}
+                    className="h-7 w-20 text-xs"
+                    title="Skip thin stocks below this 20-day Average Daily Turnover (INR Crore)"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-[11px] text-muted-foreground mr-1">Enabled Strategies:</span>
-                {(["breakout", "volume", "gap", "sr_bounce"] as const).map((k) => {
+                {FORWARD_STRATEGY_KEYS.map((k) => {
                   const active = ftDraft.strategies.includes(k);
                   return (
                     <Button
@@ -377,7 +430,7 @@ export function ForwardTestingPanel({
                       className="h-6 px-2 text-[11px]"
                       onClick={() => toggleStrategyInDraft(k)}
                     >
-                      {STRATEGY_NAMES[k]}
+                      {STRATEGY_NAMES[k] || k}
                     </Button>
                   );
                 })}
@@ -397,7 +450,7 @@ export function ForwardTestingPanel({
 
         {forwardData && (
           <>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs">
               <div className="rounded-md border border-border p-3">
                 <p className="text-muted-foreground">Open / Closed</p>
                 <p className="text-lg font-bold tabular-nums mt-0.5">
@@ -417,16 +470,33 @@ export function ForwardTestingPanel({
                 </p>
               </div>
               <div className="rounded-md border border-border p-3">
-                <p className="text-muted-foreground">Unrealized P&amp;L</p>
-                <p className={`text-lg font-bold tabular-nums mt-0.5 ${forwardData.overall.unrealized_pnl_inr >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
-                  {forwardData.overall.unrealized_pnl_inr >= 0 ? "+" : ""}₹{forwardData.overall.unrealized_pnl_inr.toLocaleString("en-IN")}
+                <p className="text-muted-foreground">Paper Race vs {forwardData.benchmark?.symbol || "NIFTY 50"}</p>
+                <p className="text-sm font-bold tabular-nums mt-1">
+                  {forwardData.overall.normalized_return_pct != null ? (
+                    <span className={forwardData.overall.normalized_return_pct >= 0 ? "text-emerald-500" : "text-rose-500"}>
+                      {forwardData.overall.normalized_return_pct >= 0 ? "+" : ""}{forwardData.overall.normalized_return_pct}%
+                    </span>
+                  ) : "—"}
+                  <span className="text-muted-foreground font-normal text-xs ml-1.5">
+                    vs {forwardData.benchmark?.benchmark_return_pct != null
+                      ? `${forwardData.benchmark.benchmark_return_pct >= 0 ? "+" : ""}${forwardData.benchmark.benchmark_return_pct}%`
+                      : "N/A"}
+                  </span>
+                </p>
+              </div>
+              <div className="rounded-md border border-border p-3">
+                <p className="text-muted-foreground">Live Gate (≥30 Trades)</p>
+                <p className="text-lg font-bold tabular-nums mt-0.5">
+                  {forwardData.overall.qualified_strategies_count ?? 0} / {FORWARD_STRATEGY_KEYS.length}
                 </p>
               </div>
             </div>
 
             <div>
-              <div className="flex items-center justify-between mb-1.5">
-                <p className="text-xs font-semibold">Strategy Scorecard (After 0.15% Slippage)</p>
+              <div className="flex items-center justify-between mb-1.5 flex-wrap gap-2">
+                <p className="text-xs font-semibold">
+                  Strategy Scorecard &amp; Live Qualification Gate (Sleeve ₹{(forwardData.benchmark?.sleeve_capital_inr || 100000).toLocaleString("en-IN")})
+                </p>
                 {forwardData.runtime?.last_run_at_ist && (
                   <span className="text-[11px] text-muted-foreground">
                     Last run: {forwardData.runtime.last_run_at_ist}
@@ -438,23 +508,26 @@ export function ForwardTestingPanel({
                   <TableHeader>
                     <TableRow className="bg-muted/30">
                       <TableHead className="text-xs">Strategy</TableHead>
-                      <TableHead className="text-xs text-right">60d Historical Win%</TableHead>
-                      <TableHead className="text-xs text-right">Live Forward Win%</TableHead>
-                      <TableHead className="text-xs text-right">Avg Net Return</TableHead>
+                      <TableHead className="text-xs text-right">60d Win%</TableHead>
+                      <TableHead className="text-xs text-right">Fwd Win%</TableHead>
+                      <TableHead className="text-xs text-right">Avg Net</TableHead>
+                      <TableHead className="text-xs text-right">α vs NIFTY</TableHead>
                       <TableHead className="text-xs text-right">Open / Closed</TableHead>
                       <TableHead className="text-xs text-right">Net P&amp;L</TableHead>
+                      <TableHead className="text-xs text-right">Live Gate</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {(["breakout", "volume", "gap", "sr_bounce"] as const).map((k) => {
+                    {FORWARD_STRATEGY_KEYS.map((k) => {
                       const fwd = forwardData.scorecard[k];
                       const btKey = `day_${ftDraft?.hold_days || 3}`;
                       const btStats =
                         backtestResults?.strategies?.[k]?.hold_periods?.[btKey] ||
                         backtestResults?.strategies?.[k]?.hold_periods?.day_3;
+                      const alpha = fwd?.alpha_vs_nifty_pct;
                       return (
                         <TableRow key={k}>
-                          <TableCell className="font-medium text-xs sm:text-sm">{STRATEGY_NAMES[k]}</TableCell>
+                          <TableCell className="font-medium text-xs sm:text-sm">{STRATEGY_NAMES[k] || k}</TableCell>
                           <TableCell className="text-right text-xs tabular-nums text-muted-foreground">
                             {btStats ? `${btStats.win_rate}% (${btStats.avg_return >= 0 ? "+" : ""}${btStats.avg_return}%)` : "—"}
                           </TableCell>
@@ -464,11 +537,27 @@ export function ForwardTestingPanel({
                           <TableCell className={`text-right text-xs tabular-nums ${fwd?.closed_trades ? (fwd.avg_net_return >= 0 ? "text-emerald-500" : "text-rose-500") : "text-muted-foreground"}`}>
                             {fwd?.closed_trades ? `${fwd.avg_net_return >= 0 ? "+" : ""}${fwd.avg_net_return}%` : "—"}
                           </TableCell>
+                          <TableCell className={`text-right text-xs tabular-nums ${alpha != null ? (alpha >= 0 ? "text-emerald-500" : "text-rose-500") : "text-muted-foreground"}`}>
+                            {alpha != null ? `${alpha >= 0 ? "+" : ""}${alpha}%` : "—"}
+                          </TableCell>
                           <TableCell className="text-right text-xs tabular-nums">
                             {fwd ? `${fwd.open_trades} / ${fwd.closed_trades}` : "0 / 0"}
                           </TableCell>
                           <TableCell className={`text-right text-xs tabular-nums font-medium ${(fwd?.net_pnl_inr || 0) >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
                             ₹{(fwd?.net_pnl_inr || 0).toLocaleString("en-IN")}
+                          </TableCell>
+                          <TableCell className="text-right text-xs">
+                            <Badge
+                              variant="outline"
+                              title={fwd?.qualification_reason || "Needs 30 closed trades"}
+                              className={
+                                fwd?.qualified_for_live
+                                  ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px]"
+                                  : "text-[10px] text-muted-foreground"
+                              }
+                            >
+                              {fwd?.qualified_for_live ? "LIVE ELIGIBLE" : `${fwd?.closed_trades || 0}/30`}
+                            </Badge>
                           </TableCell>
                         </TableRow>
                       );

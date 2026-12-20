@@ -1,9 +1,8 @@
 "use client";
 
-import { UniversePicker } from "@/components/UniversePicker";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import type { RecommendationInterval, UniverseBreakdown } from "@/lib/store";
+import { useUniverseStore, type RecommendationInterval, type UniverseBreakdown } from "@/lib/store";
 import { Loader2, Radio, RefreshCw } from "lucide-react";
 
 interface GlobalUniverseBarProps {
@@ -23,7 +22,6 @@ interface GlobalUniverseBarProps {
 
 export function GlobalUniverseBar({
   universe,
-  onUniverseChange,
   interval,
   onIntervalChange,
   liveMode,
@@ -35,23 +33,26 @@ export function GlobalUniverseBar({
   breakdown,
   disabled = false,
 }: GlobalUniverseBarProps) {
+  const universeItems = useUniverseStore((s) => s.items);
+  const activeOption = universeItems.find((u) => u.slug === universe);
+  const scopeLabel = activeOption?.label || universe.toUpperCase();
+
   return (
     <div className="rounded-xl border border-border bg-card/90 px-3.5 py-2.5 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
-      {/* Left: Global Universe + CSV upload/edit */}
+      {/* Left: Read-only Active Scope indicator (controlled globally from top bar) */}
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-          Active List:
+          Scope:
         </span>
-        <UniversePicker
-          variant="buttons"
-          value={universe}
-          onChange={onUniverseChange}
-          disabled={disabled || loading}
-          showUploadButton
-        />
-        {breakdown && breakdown.custom_csv_symbols > 0 && universe === "nifty100_plus_csv" && (
+        <Badge variant="outline" className="text-xs font-medium bg-background">
+          {scopeLabel}
+          {activeOption ? ` (${activeOption.count})` : ""}
+        </Badge>
+        {breakdown && (universe === "nifty100_plus_csv" || universe === "unified") && (
           <span className="text-[11px] text-muted-foreground">
-            ({breakdown.nifty100_symbols} Nifty 100 + {breakdown.custom_csv_symbols} CSV stocks merged)
+            {breakdown.total_symbols} unique
+            {breakdown.nifty50_symbols ? ` · ${breakdown.nifty50_symbols} N50` : ""}
+            {breakdown.custom_csv_symbols > 0 ? ` · ${breakdown.custom_csv_symbols} CSV` : ""}
           </span>
         )}
       </div>

@@ -1,8 +1,14 @@
 """Strategy endpoints — Support/Resistance, Pivot Points, and strategy-based signals."""
 
 from fastapi import APIRouter, Query
-import numpy as np
-from backend.market_cache import get_history
+import os
+import pandas as pd
+from backend.market_cache import get_history, get_history_meta, is_nse_open
+from backend.sr_engine import (
+    calculate_pivot_points,
+    canonical_daily_pivots,
+    compute_support_resistance_zones,
+)
 from tradingagents.utils.ticker import normalize_ticker
 from backend.cyclical import (
     analyze_monthly_seasonality,
@@ -11,139 +17,166 @@ from backend.cyclical import (
     backtest_seasonal_strategy,
     scan_seasonal_opportunities,
 )
+from backend.quant_strategies import (
+    analyze_nse_pairs,
+    get_quant_lab_overview,
+)
+from backend.sector_radar import (
+    get_sector_drilldown,
+    get_sector_radar_overview,
+)
 
 router = APIRouter(prefix="/api/strategies", tags=["strategies"])
 
 
 def _calculate_pivot_points(high: float, low: float, close: float) -> dict:
     """Calculate classic pivot points: PP, S1-S3, R1-R3."""
-    pp = (high + low + close) / 3
-    r1 = 2 * pp - low
-    s1 = 2 * pp - high
-    r2 = pp + (high - low)
-    s2 = pp - (high - low)
-    r3 = high + 2 * (pp - low)
-    s3 = low - 2 * (high - pp)
-    return {
-        "pivot": round(pp, 2),
-        "r1": round(r1, 2),
-        "r2": round(r2, 2),
-        "r3": round(r3, 2),
-        "s1": round(s1, 2),
-        "s2": round(s2, 2),
-        "s3": round(s3, 2),
-    }
+    return calculate_pivot_points(high, low, close)
 
 
 def _find_support_resistance(highs: list, lows: list, closes: list, n_levels: int = 3) -> dict:
-    """Find key support/resistance levels from price history using local extremes."""
-    prices = np.array(closes)
-    all_highs = np.array(highs)
-    all_lows = np.array(lows)
-    current_price = prices[-1]
-
-    # Find local peaks (resistance) and troughs (support)
-    window = max(3, len(prices) // 10)
-
-    resistance_levels = []
-    support_levels = []
-
-    for i in range(window, len(all_highs) - window):
-        # Local high — potential resistance
-        if all_highs[i] == max(all_highs[i - window:i + window + 1]):
-            resistance_levels.append(float(all_highs[i]))
-        # Local low — potential support
-        if all_lows[i] == min(all_lows[i - window:i + window + 1]):
-            support_levels.append(float(all_lows[i]))
-
-    # Also add period high/low
-    resistance_levels.append(float(all_highs.max()))
-    support_levels.append(float(all_lows.min()))
-
-    # Cluster nearby levels (within 1% of each other)
-    def cluster_levels(levels, threshold_pct=1.0):
-        if not levels:
-            return []
-        levels = sorted(levels)
-        clusters = [[levels[0]]]
-        for lvl in levels[1:]:
-            if (lvl - clusters[-1][-1]) / clusters[-1][-1] * 100 < threshold_pct:
-                clusters[-1].append(lvl)
-            else:
-                clusters.append([lvl])
-        # Return mean of each cluster, sorted by how many times it was touched
-        return sorted(
-            [(round(np.mean(c), 2), len(c)) for c in clusters],
-            key=lambda x: -x[1],
-        )
-
-    res_clustered = cluster_levels(resistance_levels)
-    sup_clustered = cluster_levels(support_levels)
-
-    # Filter: resistance above current price, support below
-    resistances = [{"level": lvl, "strength": count}
-                   for lvl, count in res_clustered if lvl > current_price][:n_levels]
-    supports = [{"level": lvl, "strength": count}
-                for lvl, count in sup_clustered if lvl < current_price][:n_levels]
-
-    # Sort resistance ascending, support descending
-    resistances.sort(key=lambda x: x["level"])
-    supports.sort(key=lambda x: -x["level"])
-
-    return {
-        "current_price": round(current_price, 2),
-        "resistances": resistances,
-        "supports": supports,
-    }
+    """Backward-compatible wrapper around the institutional S/R zone engine."""
+    df = pd.DataFrame({"High": highs, "Low": lows, "Close": closes, "Volume": [0.0] * len(closes)})
+    return compute_support_resistance_zones(df, n_levels=n_levels)
 
 
 def _canonical_daily_pivots(symbol: str, daily_hist=None) -> tuple[dict | None, dict | None, float | None]:
-    """Return (pivots, based_on, current_close) using the previous completed daily session."""
-    hist = daily_hist if daily_hist is not None and not daily_hist.empty else get_history(symbol, period="5d")
-    if hist is None or hist.empty:
-        return None, None, None
-    current_close = round(float(hist.iloc[-1]["Close"]), 2)
-    idx = -2 if len(hist) >= 2 else -1
-    prev = hist.iloc[idx]
-    pivots = _calculate_pivot_points(float(prev["High"]), float(prev["Low"]), float(prev["Close"]))
-    dt = hist.index[idx]
-    date_str = dt.strftime("%Y-%m-%d") if hasattr(dt, "strftime") else str(dt)[:10]
-    based_on = {
-        "date": date_str,
-        "high": round(float(prev["High"]), 2),
-        "low": round(float(prev["Low"]), 2),
-        "close": round(float(prev["Close"]), 2),
-    }
-    return pivots, based_on, current_close
+    """Return (pivots, based_on, current_close) using the latest completed daily session."""
+    return canonical_daily_pivots(symbol, daily_hist=daily_hist, fetcher=lambda s, p: get_history(s, period=p))
+
+
+@router.get("/support-resistance/scan")
+def scan_support_resistance_universe(
+    universe: str = Query("nifty100_plus_csv", description="Universe slug to scan"),
+    period: str = Query("3mo", description="1mo, 3mo, 6mo, 1y"),
+    budget: float = Query(50000.0, ge=0.0, description="Capital in INR for shares-to-purchase sizing"),
+    max_price: float | None = Query(None, gt=0.0, description="Optional max share price filter in INR"),
+    sort_by: str = Query("buy_score", description="buy_score, dist_support, upside_r1, rr_ratio, support_strength, shares_affordable, price, change_pct, ticker, sector"),
+    order: str = Query("desc", description="asc or desc"),
+    verdict: str = Query("ALL", description="ALL, BUY_NOW, NEAR_SUPPORT, or WAIT_PULLBACK"),
+    sector: str = Query("ALL", description="Sector filter or ALL"),
+    force_refresh: bool = Query(False),
+):
+    """Scan a universe for Support & Resistance purchase opportunities (buy-focused, never short/sell)."""
+    from backend.sr_scanner import scan_universe_support_resistance
+
+    return scan_universe_support_resistance(
+        universe=universe,
+        period=period,
+        budget=budget,
+        max_price=max_price,
+        sort_by=sort_by,
+        order=order,
+        verdict_filter=verdict,
+        sector=sector,
+        force_refresh=force_refresh,
+    )
 
 
 @router.get("/support-resistance/{ticker}")
 def get_support_resistance(
     ticker: str,
     period: str = Query("3mo", description="1mo, 3mo, 6mo, 1y"),
-    n_levels: int = Query(3, description="Number of S/R levels to return"),
+    n_levels: int = Query(3, ge=1, le=5, description="Number of S/R levels to return"),
+    force_refresh: bool = Query(False, description="Bypass cache and pull live OHLCV"),
 ):
-    """Calculate support and resistance levels for a ticker."""
+    """Calculate institutional Support/Resistance zones, Floor Pivots, Volume Profile, and OB confluence."""
     symbol = normalize_ticker(ticker)
-    hist = get_history(symbol, period=period)
+    real_mc = getattr(get_history, "__module__", "") == "backend.market_cache"
+    cache_key = f"sr:v2:{symbol}:{period}:{n_levels}"
 
-    if hist.empty or len(hist) < 10:
+    if real_mc and not force_refresh and not os.environ.get("PYTEST_CURRENT_TEST"):
+        from backend.fast_store import fast_get
+
+        cached = fast_get(cache_key)
+        if isinstance(cached, dict) and cached.get("ticker") == symbol:
+            return cached
+
+    meta: dict = {}
+    if real_mc:
+        # Fetch 1y once and slice shorter windows in memory so 1M/3M/6M/1Y switching is instant
+        if period in ("1mo", "3mo", "6mo"):
+            hist_1y, meta = get_history_meta(symbol, period="1y", interval="1d", force_refresh=force_refresh)
+            if hist_1y is not None and not hist_1y.empty:
+                bars_map = {"1mo": 22, "3mo": 65, "6mo": 130}
+                hist = hist_1y.iloc[-bars_map[period] :]
+            else:
+                hist, meta = get_history_meta(symbol, period=period, interval="1d", force_refresh=force_refresh)
+        else:
+            hist, meta = get_history_meta(symbol, period=period, interval="1d", force_refresh=force_refresh)
+    else:
+        hist = get_history(symbol, period=period)
+
+    if hist is None or hist.empty or len(hist) < 10:
         return {"error": f"Insufficient data for {symbol}"}
 
-    highs = hist["High"].tolist()
-    lows = hist["Low"].tolist()
-    closes = hist["Close"].tolist()
-
-    sr = _find_support_resistance(highs, lows, closes, n_levels)
-    pivots, based_on, _ = _canonical_daily_pivots(symbol, daily_hist=hist if period in ("1mo", "3mo", "6mo", "1y", "2y", "5y") else None)
+    pivots, based_on, _ = _canonical_daily_pivots(
+        symbol, daily_hist=hist if period in ("1mo", "3mo", "6mo", "1y", "2y", "5y") else None
+    )
     if pivots is None:
-        pivots = _calculate_pivot_points(highs[-1], lows[-1], closes[-1])
+        pivots = _calculate_pivot_points(float(hist["High"].iloc[-1]), float(hist["Low"].iloc[-1]), float(hist["Close"].iloc[-1]))
 
-    # Also calculate from last N-day high/low
-    period_high = round(max(highs), 2)
-    period_low = round(min(lows), 2)
+    vp_metrics: dict = {}
+    ob_zones: list[dict] = []
+    try:
+        from backend.orderblocks import (
+            compute_volume_profile_ladder,
+            compute_volume_profile_metrics,
+            locate_actionable_order_block,
+        )
 
-    return {
+        opens = hist["Open"].astype(float).tolist() if "Open" in hist.columns else hist["Close"].astype(float).tolist()
+        highs_l = hist["High"].astype(float).tolist()
+        lows_l = hist["Low"].astype(float).tolist()
+        closes_l = hist["Close"].astype(float).tolist()
+        vols_l = hist["Volume"].fillna(0).astype(float).tolist() if "Volume" in hist.columns else [0.0] * len(closes_l)
+
+        vp_metrics = compute_volume_profile_metrics(
+            opens=opens, highs=highs_l, lows=lows_l, closes=closes_l, volumes=vols_l, lookback_bars=min(30, len(closes_l))
+        )
+        ladder = compute_volume_profile_ladder(
+            opens=opens, highs=highs_l, lows=lows_l, closes=closes_l, volumes=vols_l, lookback_bars=min(30, len(closes_l))
+        )
+        if isinstance(ladder, dict):
+            vp_metrics["vah"] = ladder.get("vah")
+            vp_metrics["val"] = ladder.get("val")
+        ob_info = locate_actionable_order_block(
+            opens=opens, highs=highs_l, lows=lows_l, closes=closes_l, volumes=vols_l, timestamps=hist.index, is_intraday=False
+        )
+        ob_zones = ob_info.get("zones") or []
+    except Exception:
+        pass
+
+    sr = compute_support_resistance_zones(
+        hist,
+        n_levels=n_levels,
+        pivots=pivots,
+        order_blocks=ob_zones,
+        vp_metrics=vp_metrics,
+    )
+
+    period_high = round(float(hist["High"].max()), 2)
+    period_low = round(float(hist["Low"].min()), 2)
+    cmp_val = float(sr["current_price"])
+    s1 = sr["supports"][0]["level"] if sr["supports"] else None
+    r1 = sr["resistances"][0]["level"] if sr["resistances"] else None
+    dist_s1 = round((cmp_val - s1) / cmp_val * 100.0, 2) if (s1 and cmp_val > 0) else None
+    dist_r1 = round((r1 - cmp_val) / cmp_val * 100.0, 2) if (r1 and cmp_val > 0) else None
+
+    atr14 = float(sr.get("atr_14") or (cmp_val * 0.015))
+    trade_setup = None
+    if s1 and r1 and cmp_val > 0:
+        sl_bounce = round(max(0.05, float(sr["supports"][0].get("zone_low") or s1) - 0.5 * atr14), 2)
+        risk = max(cmp_val - sl_bounce, atr14 * 0.5)
+        rr_to_r1 = round((r1 - cmp_val) / risk, 2) if risk > 0 else 0.0
+        trade_setup = {
+            "bias": "NEAR_SUPPORT" if (dist_s1 is not None and dist_r1 is not None and dist_s1 <= dist_r1) else "NEAR_RESISTANCE",
+            "bounce_sl": sl_bounce,
+            "target_r1": r1,
+            "rr_to_r1": rr_to_r1,
+        }
+
+    payload = {
         "ticker": symbol,
         "period": period,
         "data_points": len(hist),
@@ -153,26 +186,46 @@ def get_support_resistance(
         "support_resistance": sr,
         "pivot_points": pivots,
         "pivot_based_on": based_on,
+        "volume_profile": {
+            "poc": vp_metrics.get("poc"),
+            "vah": vp_metrics.get("vah"),
+            "val": vp_metrics.get("val"),
+            "vwap": vp_metrics.get("vwap"),
+        },
+        "order_blocks": ob_zones[:4],
+        "trade_setup": trade_setup,
+        "data_source": meta.get("source") if meta else None,
+        "latest_bar": meta.get("latest_bar") if meta else None,
         "analysis": {
-            "nearest_support": sr["supports"][0]["level"] if sr["supports"] else None,
-            "nearest_resistance": sr["resistances"][0]["level"] if sr["resistances"] else None,
-            "distance_to_support_pct": round(
-                (sr["current_price"] - sr["supports"][0]["level"]) / sr["current_price"] * 100, 2
-            ) if sr["supports"] else None,
-            "distance_to_resistance_pct": round(
-                (sr["resistances"][0]["level"] - sr["current_price"]) / sr["current_price"] * 100, 2
-            ) if sr["resistances"] else None,
+            "nearest_support": s1,
+            "nearest_resistance": r1,
+            "distance_to_support_pct": dist_s1,
+            "distance_to_resistance_pct": dist_r1,
         },
     }
+    if real_mc and not os.environ.get("PYTEST_CURRENT_TEST"):
+        try:
+            from backend.fast_store import fast_set
+
+            fast_set(cache_key, payload, ttl_seconds=(60 if is_nse_open() else 300))
+        except Exception:
+            pass
+    return payload
 
 
-@router.get("/pivot-points/{ticker}")
-def get_pivot_points(ticker: str):
-    """Calculate daily pivot points (based on previous completed session)."""
+@router.get("/pivot-points/{ticker}", deprecated=True)
+def get_pivot_points(ticker: str, force_refresh: bool = Query(False)):
+    """Calculate daily pivot points (based on latest completed session)."""
     symbol = normalize_ticker(ticker)
-    hist = get_history(symbol, period="5d")
+    real_mc = getattr(get_history, "__module__", "") == "backend.market_cache"
+    if real_mc:
+        hist = get_history(symbol, period="1y", force_refresh=force_refresh)
+        if hist is None or hist.empty:
+            hist = get_history(symbol, period="5d", force_refresh=force_refresh)
+    else:
+        hist = get_history(symbol, period="5d")
 
-    if hist.empty or len(hist) < 2:
+    if hist is None or hist.empty or len(hist) < 2:
         return {"error": f"Insufficient data for {symbol}"}
 
     pivots, based_on, current_close = _canonical_daily_pivots(symbol, daily_hist=hist)
@@ -237,3 +290,39 @@ def run_seasonal_backtest(
     buy = [int(m.strip()) for m in buy_months.split(",")]
     sell = [int(m.strip()) for m in sell_months.split(",")]
     return backtest_seasonal_strategy(ticker, buy, sell, years)
+
+
+# --- Quantitative Factor, Pairs Trading, Vol-Targeting & Calendar Endpoints ---
+
+@router.get("/quant/overview")
+def get_quant_overview(
+    universe: str = Query("unified", description="Universe slug"),
+    target_vol_pct: float = Query(15.0, ge=8.0, le=30.0, description="Target annualized portfolio volatility %"),
+    force_refresh: bool = Query(False),
+):
+    """5Y cost-net Quant Factor backtests, Vol Targeting + 210-DMA filter, Turn-of-Month & Overnight/Intraday."""
+    return get_quant_lab_overview(universe=universe, target_vol_pct=target_vol_pct, force_refresh=force_refresh)
+
+
+@router.get("/quant/pairs")
+def get_quant_pairs(
+    universe: str = Query("unified", description="Universe slug"),
+    sector: str | None = Query(None, description="Optional sector filter"),
+    sym_a: str | None = Query(None, description="Optional custom pair leg Y"),
+    sym_b: str | None = Query(None, description="Optional custom pair leg X"),
+    force_refresh: bool = Query(False),
+):
+    """Same-sector NSE rolling hedge-ratio Pairs Trading & Z-score scanner (+ optional custom pair)."""
+    return analyze_nse_pairs(universe=universe, sector=sector, sym_a=sym_a, sym_b=sym_b, force_refresh=force_refresh)
+
+
+@router.get("/sector-radar")
+def sector_radar_overview(force_refresh: bool = Query(False)):
+    """15-sector RRG rotation (RS-Ratio vs RS-Momentum), breadth & horizon outlook + UP/DOWN stock picks."""
+    return get_sector_radar_overview(force_refresh=force_refresh)
+
+
+@router.get("/sector-radar/{sector_slug}")
+def sector_radar_drilldown(sector_slug: str, force_refresh: bool = Query(False)):
+    """Full constituent stock drilldown inside one NSE sector ranked by UP and DOWN move potential."""
+    return get_sector_drilldown(sector_slug, force_refresh=force_refresh)

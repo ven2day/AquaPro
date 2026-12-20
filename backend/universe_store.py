@@ -18,8 +18,10 @@ from backend.sector_catalog import (
 )
 
 COMBINED_NIFTY100_CSV_SLUG = "nifty100_plus_csv"
+UNIFIED_MASTER_SLUG = "unified"
 
 BUILTIN_LABELS: dict[str, str] = {
+    UNIFIED_MASTER_SLUG: "Unified (All Equities)",
     COMBINED_NIFTY100_CSV_SLUG: "NIFTY 100 + My CSV",
     "nifty100": "NIFTY 100",
     "nifty50": "NIFTY 50",
@@ -30,6 +32,7 @@ _RESERVED_BUILTIN_SLUGS = {
     "nifty50",
     "nifty100",
     "bse250",
+    UNIFIED_MASTER_SLUG,
     COMBINED_NIFTY100_CSV_SLUG,
     ALL_CSV_SECTORS_SLUG,
     *NSE_CSV_SECTORS.keys(),
@@ -323,7 +326,7 @@ def delete_custom_universe(slug: str) -> dict[str, Any]:
 
 
 def get_symbol_provenance(base_universes: dict[str, list[str]] | None = None) -> dict[str, Any]:
-    """Return membership lookup sets for NIFTY 100 and saved custom CSV universes."""
+    """Return deduplicated membership lookup sets across NIFTY 50, NIFTY 100, 619 NSE CSV, and My CSV."""
     if base_universes is None:
         from backend.scanner import UNIVERSES as _BUILTIN_MAP
 
@@ -331,8 +334,17 @@ def get_symbol_provenance(base_universes: dict[str, list[str]] | None = None) ->
     else:
         base_map = base_universes
 
-    nifty100_list = [str(s).strip().upper() for s in (base_map.get("nifty100") or base_map.get("nifty50") or []) if str(s).strip()]
+    from backend.sector_catalog import build_ticker_to_sector_map
+
+    nifty50_list = [str(s).strip().upper() for s in (base_map.get("nifty50") or []) if str(s).strip()]
+    nifty50_set = set(nifty50_list)
+    nifty100_list = [str(s).strip().upper() for s in (base_map.get("nifty100") or nifty50_list) if str(s).strip()]
     nifty100_set = set(nifty100_list)
+
+    sector_map = get_sector_universes_map()
+    sector619_list = [str(s).strip().upper() for s in (sector_map.get(ALL_CSV_SECTORS_SLUG) or []) if str(s).strip()]
+    sector619_set = set(sector619_list)
+    ticker_to_sector = build_ticker_to_sector_map()
 
     custom_items = list_custom_universes()
     custom_symbol_to_lists: dict[str, list[str]] = {}
@@ -342,7 +354,7 @@ def get_symbol_provenance(base_universes: dict[str, list[str]] | None = None) ->
     for item in custom_items:
         lbl = str(item.get("label") or item.get("slug") or "My CSV")
         for raw_sym in item.get("symbols") or []:
-            sym = str(raw_sym).strip().upper()
+            sym = _clean_symbol_token(str(raw_sym)) or str(raw_sym).strip().upper()
             if not sym:
                 continue
             custom_symbol_to_lists.setdefault(sym, [])
@@ -352,13 +364,23 @@ def get_symbol_provenance(base_universes: dict[str, list[str]] | None = None) ->
                 seen_custom.add(sym)
                 custom_symbols_ordered.append(sym)
 
+    unified_symbols = list(
+        dict.fromkeys([*nifty50_list, *nifty100_list, *custom_symbols_ordered, *sector619_list])
+    )
+
     return {
+        "nifty50_list": nifty50_list,
+        "nifty50_set": nifty50_set,
         "nifty100_list": nifty100_list,
         "nifty100_set": nifty100_set,
+        "sector619_list": sector619_list,
+        "sector619_set": sector619_set,
+        "ticker_to_sector": ticker_to_sector,
         "custom_items": custom_items,
         "custom_symbol_to_lists": custom_symbol_to_lists,
         "custom_symbols_ordered": custom_symbols_ordered,
         "custom_lists_count": len(custom_items),
+        "unified_symbols": unified_symbols,
     }
 
 
@@ -373,13 +395,14 @@ def get_all_universes(base_universes: dict[str, list[str]] | None = None) -> dic
     prov = get_symbol_provenance(base_universes=raw_base)
     combined_symbols = list(dict.fromkeys([*prov["nifty100_list"], *prov["custom_symbols_ordered"]]))
 
-    # Order cleanly: NIFTY 100 + My CSV first, then NIFTY 100, NIFTY 50, custom CSVs, sector CSVs, and legacy keys
+    # Order cleanly: NIFTY 100 + My CSV, Unified Master, NIFTY 100, NIFTY 50, custom CSVs, sector CSVs
     merged: dict[str, list[str]] = {
         COMBINED_NIFTY100_CSV_SLUG: combined_symbols,
+        UNIFIED_MASTER_SLUG: list(prov["unified_symbols"]),
     }
     for builtin_key in ("nifty100", "nifty50"):
         if builtin_key in raw_base:
-            merged[builtin_key] = list(raw_base[builtin_key])
+            merged[builtin_key] = list(dict.fromkeys(raw_base[builtin_key]))
 
     for item in prov["custom_items"]:
         if item["symbols"]:
@@ -449,13 +472,16 @@ def list_universe_metadata(base_universes: dict[str, list[str]] | None = None) -
             "sample": stocks[:5],
             "is_custom": bool(c),
             "is_combined": slug == COMBINED_NIFTY100_CSV_SLUG,
+            "is_master": slug == UNIFIED_MASTER_SLUG,
             "is_sector": is_sector,
             "sector_name": sec_meta["name"] if sec_meta else ("All 15 CSV Sectors" if slug == ALL_CSV_SECTORS_SLUG else None),
             "short_name": sec_meta["short_name"] if sec_meta else ("All 619 CSV" if slug == ALL_CSV_SECTORS_SLUG else None),
             "updated_at": c.get("updated_at") if c else None,
         }
-        if slug == COMBINED_NIFTY100_CSV_SLUG:
+        if slug in (COMBINED_NIFTY100_CSV_SLUG, UNIFIED_MASTER_SLUG):
+            entry["nifty50_count"] = len(prov["nifty50_list"])
             entry["nifty100_count"] = len(prov["nifty100_list"])
+            entry["sectors_619_count"] = len(prov["sector619_list"])
             entry["csv_total_symbols"] = len(prov["custom_symbols_ordered"])
             entry["csv_unique_added"] = max(0, len(stocks) - len(prov["nifty100_list"]))
             entry["custom_lists_count"] = prov["custom_lists_count"]
@@ -476,4 +502,55 @@ def list_universe_metadata(base_universes: dict[str, list[str]] | None = None) -
         "builtin_items": builtin_items,
         "custom_items": custom_items_meta,
         "sector_items": sector_items_meta,
+    }
+
+
+def get_unified_master_directory(base_universes: dict[str, list[str]] | None = None) -> dict[str, Any]:
+    """Return one deduplicated master list of all NSE symbols with membership filters."""
+    prov = get_symbol_provenance(base_universes=base_universes)
+    unified = prov["unified_symbols"]
+    n50 = prov["nifty50_set"]
+    n100 = prov["nifty100_set"]
+    s619 = prov["sector619_set"]
+    sec_map = prov["ticker_to_sector"]
+    csv_map = prov["custom_symbol_to_lists"]
+
+    rows: list[dict[str, Any]] = []
+    for sym in unified:
+        csv_lists = csv_map.get(sym, [])
+        rows.append(
+            {
+                "symbol": sym,
+                "sector": sec_map.get(sym) or ("NIFTY 100" if sym in n100 else "Custom CSV"),
+                "in_nifty50": sym in n50,
+                "in_nifty100": sym in n100,
+                "in_619_csv": sym in s619,
+                "in_custom_csv": len(csv_lists) > 0,
+                "csv_lists": csv_lists,
+            }
+        )
+
+    raw_sum = (
+        len(prov["nifty50_list"])
+        + len(prov["nifty100_list"])
+        + len(prov["sector619_list"])
+        + len(prov["custom_symbols_ordered"])
+    )
+    return {
+        "slug": UNIFIED_MASTER_SLUG,
+        "total_unique": len(rows),
+        "raw_combined_before_dedup": raw_sum,
+        "duplicates_removed": max(0, raw_sum - len(rows)),
+        "counts": {
+            "all": len(rows),
+            "nifty50": len(prov["nifty50_list"]),
+            "nifty100": len(prov["nifty100_list"]),
+            "sectors_619": len(prov["sector619_list"]),
+            "my_csv": len(prov["custom_symbols_ordered"]),
+        },
+        "custom_lists": [
+            {"slug": c["slug"], "label": c["label"], "count": c["count"]}
+            for c in prov["custom_items"]
+        ],
+        "symbols": rows,
     }

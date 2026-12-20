@@ -373,5 +373,77 @@ class ErrorMessageTests(IsolatedStateTestCase, unittest.TestCase):
         self.assertNotIn("boom", _friendly_llm_error(RuntimeError("boom")))
 
 
+class LoginRateLimitTests(IsolatedStateTestCase, unittest.TestCase):
+    def test_failed_logins_lock_out_and_clear_on_reset(self):
+        from backend.auth import LOGIN_MAX_FAILURES, login_client_key, reset_login_rate_limits
+        from tests._support import AUTH_LOGIN_PATH, AUTH_SECRET, AUTH_USERNAME
+
+        reset_login_rate_limits()
+        self.addCleanup(reset_login_rate_limits)
+
+        with fresh_test_client() as client:
+            for _ in range(LOGIN_MAX_FAILURES - 1):
+                r = client.post(
+                    AUTH_LOGIN_PATH,
+                    json={"username": AUTH_USERNAME, "password": "wrong-password"},
+                )
+                self.assertEqual(r.status_code, 401)
+
+            blocked = client.post(
+                AUTH_LOGIN_PATH,
+                json={"username": AUTH_USERNAME, "password": "wrong-password"},
+            )
+            self.assertEqual(blocked.status_code, 429)
+            self.assertIn("Retry-After", blocked.headers)
+
+            # Even valid password stays locked out until lockout expires/cleared
+            locked_good = client.post(
+                AUTH_LOGIN_PATH,
+                json={"username": AUTH_USERNAME, "password": AUTH_SECRET},
+            )
+            self.assertEqual(locked_good.status_code, 429)
+
+        self.assertEqual(login_client_key("127.0.0.1", "203.0.113.5, 198.51.100.7"), "198.51.100.7")
+        self.assertEqual(login_client_key("198.51.100.9", "203.0.113.5"), "198.51.100.9")
+
+
+class SecretEncryptionTests(IsolatedStateTestCase, unittest.TestCase):
+    def test_secrets_are_encrypted_at_rest_and_legacy_rows_migrate(self):
+        from backend.db import ensure_db, get_all_settings, get_db, get_setting, set_setting
+
+        ensure_db()
+        set_setting("api_key_google", "AIza-super-secret-value")
+        set_setting("dhan_access_token", "eyJ-dhan-token-value")
+        set_setting("llm_provider", "google")
+
+        with get_db() as conn:
+            raw_google = conn.execute("SELECT value FROM settings WHERE key = 'api_key_google'").fetchone()["value"]
+            raw_dhan = conn.execute("SELECT value FROM settings WHERE key = 'dhan_access_token'").fetchone()["value"]
+            raw_plain = conn.execute("SELECT value FROM settings WHERE key = 'llm_provider'").fetchone()["value"]
+            # Simulate a pre-existing unencrypted legacy row
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+                ("telegram_bot_token", "123456:legacy-plain-bot-token"),
+            )
+
+        self.assertTrue(raw_google.startswith("enc:v1:"))
+        self.assertNotIn("AIza-super-secret-value", raw_google)
+        self.assertTrue(raw_dhan.startswith("enc:v1:"))
+        self.assertEqual(raw_plain, "google")
+
+        # Verify decryption works before & after migration
+        self.assertEqual(get_setting("api_key_google"), "AIza-super-secret-value")
+        self.assertEqual(get_setting("telegram_bot_token"), "123456:legacy-plain-bot-token")
+
+        from backend.db import _SCHEMA_READY_PATHS, get_db_path
+        _SCHEMA_READY_PATHS.discard(os.path.abspath(get_db_path()))
+        ensure_db()
+
+        with get_db() as conn:
+            migrated_tg = conn.execute("SELECT value FROM settings WHERE key = 'telegram_bot_token'").fetchone()["value"]
+        self.assertTrue(migrated_tg.startswith("enc:v1:"))
+        self.assertEqual(get_all_settings()["telegram_bot_token"], "123456:legacy-plain-bot-token")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -38,6 +38,111 @@ _REVOKED_CACHE_TTL_SECONDS = 5.0
 _REVOKED_CACHE: tuple[float, frozenset[str]] | None = None
 _REVOKED_CACHE_LOCK = threading.Lock()
 
+LOGIN_MAX_FAILURES = 8
+LOGIN_WINDOW_SECONDS = 300.0
+LOGIN_LOCKOUT_SECONDS = 300.0
+_MAX_TRACKED_IPS = 10_000
+
+
+class LoginRateLimiter:
+    """Thread-safe sliding-window failed-login limiter with temporary IP lockout."""
+
+    def __init__(
+        self,
+        max_failures: int = LOGIN_MAX_FAILURES,
+        window_seconds: float = LOGIN_WINDOW_SECONDS,
+        lockout_seconds: float = LOGIN_LOCKOUT_SECONDS,
+    ) -> None:
+        self.max_failures = max_failures
+        self.window_seconds = window_seconds
+        self.lockout_seconds = lockout_seconds
+        self._lock = threading.Lock()
+        self._failures: dict[str, list[float]] = {}
+        self._locked_until: dict[str, float] = {}
+
+    def _prune_locked(self, now: float) -> None:
+        for ip in [k for k, exp in self._locked_until.items() if exp <= now]:
+            self._locked_until.pop(ip, None)
+        cutoff = now - self.window_seconds
+        for ip in list(self._failures.keys()):
+            recent = [t for t in self._failures[ip] if t >= cutoff]
+            if recent:
+                self._failures[ip] = recent
+            else:
+                self._failures.pop(ip, None)
+
+    def check_blocked(self, key: str) -> int:
+        """Return remaining lockout seconds if blocked, else 0."""
+        now = time.monotonic()
+        with self._lock:
+            until = self._locked_until.get(key)
+            if until is not None:
+                if until > now:
+                    return max(1, int(until - now + 0.999))
+                self._locked_until.pop(key, None)
+            return 0
+
+    def record_failure(self, key: str) -> int:
+        """Record a failed attempt; return lockout seconds if now locked, else 0."""
+        now = time.monotonic()
+        with self._lock:
+            if len(self._failures) >= _MAX_TRACKED_IPS:
+                self._prune_locked(now)
+            if len(self._failures) >= _MAX_TRACKED_IPS:
+                oldest = next(iter(self._failures))
+                self._failures.pop(oldest, None)
+            cutoff = now - self.window_seconds
+            hits = [t for t in self._failures.get(key, []) if t >= cutoff]
+            hits.append(now)
+            self._failures[key] = hits
+            if len(hits) >= self.max_failures:
+                self._locked_until[key] = now + self.lockout_seconds
+                self._failures.pop(key, None)
+                return max(1, int(self.lockout_seconds))
+            return 0
+
+    def record_success(self, key: str) -> None:
+        with self._lock:
+            self._failures.pop(key, None)
+            self._locked_until.pop(key, None)
+
+    def reset(self) -> None:
+        with self._lock:
+            self._failures.clear()
+            self._locked_until.clear()
+
+
+_LOGIN_LIMITER = LoginRateLimiter()
+
+
+def login_client_key(peer_host: str | None, x_forwarded_for: str | None) -> str:
+    """Extract client IP safely; only trust X-Forwarded-For from local reverse proxy."""
+    peer = (peer_host or "").strip() or "unknown"
+    if x_forwarded_for and peer in {"127.0.0.1", "::1", "localhost"}:
+        hops = [h.strip() for h in x_forwarded_for.split(",") if h.strip()]
+        for hop in reversed(hops):
+            if hop not in {"127.0.0.1", "::1", "localhost"}:
+                return hop[:64]
+        if hops:
+            return hops[-1][:64]
+    return peer[:64]
+
+
+def check_login_blocked(client_key: str) -> int:
+    return _LOGIN_LIMITER.check_blocked(client_key)
+
+
+def record_login_failure(client_key: str) -> int:
+    return _LOGIN_LIMITER.record_failure(client_key)
+
+
+def record_login_success(client_key: str) -> None:
+    _LOGIN_LIMITER.record_success(client_key)
+
+
+def reset_login_rate_limits() -> None:
+    _LOGIN_LIMITER.reset()
+
 
 def _env_mode() -> str:
     return (os.getenv("TRADINGAGENTS_AUTH_MODE") or os.getenv("TRADINGAGENTS_ENV")

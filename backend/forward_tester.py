@@ -25,25 +25,50 @@ from backend.db import (
     update_paper_trade_status,
 )
 from backend.market_cache import get_history, prefetch_histories
+from backend.quant_risk import estimate_nse_roundtrip_cost
 from backend.scanner import UNIVERSES
 from tradingagents.utils.market_calendar import IST
 from tradingagents.utils.ticker import normalize_ticker
 
-VALID_STRATEGIES: tuple[str, ...] = ("gap", "volume", "breakout", "sr_bounce")
+VALID_STRATEGIES: tuple[str, ...] = (
+    "gap",
+    "volume",
+    "breakout",
+    "sr_bounce",
+    "donchian",
+    "bollinger_reversion",
+    "golden_cross",
+)
 STRATEGY_LABELS: dict[str, str] = {
     "gap": "Gap Up/Down",
     "volume": "Volume Spike",
     "breakout": "Breakout (20-day)",
     "sr_bounce": "Support Bounce",
+    "donchian": "Donchian Breakout (20d)",
+    "bollinger_reversion": "Bollinger Reversion",
+    "golden_cross": "Golden Cross (20/50)",
 }
 _STRATEGY_SIGNAL_MAP: dict[tuple[str, str], str] = {
-    ("gap", "LONG"): "Gap Up (Unfilled)",
+    ("gap", "LONG"): "Gap Up (Held)",
     ("gap", "SHORT"): "Gap Down (Unfilled)",
     ("volume", "LONG"): "Volume Spike (Bullish)",
     ("volume", "SHORT"): "Volume Spike (Bearish)",
     ("breakout", "LONG"): "Breakout (Volume Confirmed)",
+    ("breakout", "SHORT"): "Breakdown Below Support",
     ("sr_bounce", "LONG"): "Near Major Support",
+    ("donchian", "LONG"): "Donchian Breakout (20d)",
+    ("donchian", "SHORT"): "Donchian Breakdown (20d)",
+    ("bollinger_reversion", "LONG"): "Bollinger Reversion (Oversold)",
+    ("bollinger_reversion", "SHORT"): "Bollinger Reversion (Overbought)",
+    ("golden_cross", "LONG"): "Golden Cross (20/50 SMA)",
+    ("golden_cross", "SHORT"): "Death Cross (20/50 SMA)",
 }
+
+# Qualification gate thresholds before moving a cash-equity strategy from Paper to Live capital
+QUALIFICATION_MIN_CLOSED_TRADES = 30
+QUALIFICATION_MAX_DRAWDOWN_PCT = 15.0
+QUALIFICATION_MIN_PROFIT_FACTOR = 1.15
+QUALIFICATION_MIN_WIN_RATE_PCT = 45.0
 
 _CONFIG_KEY = "forward_tester_config"
 _RUNTIME_KEY = "forward_tester_runtime"
@@ -61,6 +86,8 @@ def _default_config() -> dict[str, Any]:
         "slippage_pct": 0.15,
         "max_open_trades": 5,
         "capital_per_trade": 20000.0,
+        "include_statutory_costs": False,
+        "min_adv_cr": 0.0,
         "mirror_to_paper_trades": True,
         "strict_paper_only": True,
     }
@@ -91,6 +118,8 @@ def get_forward_test_config() -> dict[str, Any]:
     cfg["slippage_pct"] = max(0.0, min(2.0, float(cfg.get("slippage_pct") if cfg.get("slippage_pct") is not None else 0.15)))
     cfg["max_open_trades"] = max(1, min(25, int(cfg.get("max_open_trades") or 5)))
     cfg["capital_per_trade"] = max(1000.0, min(500000.0, float(cfg.get("capital_per_trade") or 20000.0)))
+    cfg["include_statutory_costs"] = bool(cfg.get("include_statutory_costs", False))
+    cfg["min_adv_cr"] = max(0.0, min(500.0, float(cfg.get("min_adv_cr") or 0.0)))
     cfg["strict_paper_only"] = True  # Paper-only invariant
     return cfg
 
@@ -107,11 +136,14 @@ def save_forward_test_config(updates: dict[str, Any]) -> dict[str, Any]:
         "slippage_pct",
         "max_open_trades",
         "capital_per_trade",
+        "include_statutory_costs",
+        "min_adv_cr",
         "mirror_to_paper_trades",
     ):
         if key in updates and updates[key] is not None:
             cfg[key] = updates[key]
     cfg["enabled"] = bool(cfg["enabled"])
+    cfg["include_statutory_costs"] = bool(cfg.get("include_statutory_costs", False))
     cfg["mirror_to_paper_trades"] = bool(cfg["mirror_to_paper_trades"])
     cfg["universe"] = str(cfg["universe"] or "nifty50").strip().lower()
     cfg["strict_paper_only"] = True
@@ -159,66 +191,77 @@ def detect_signals_from_frame(
     if curr_close <= 0 or prev_close <= 0 or curr_open <= 0:
         return []
 
+    from backend.signal_primitives import (
+        classify_gap,
+        close_breakout_status,
+        evaluate_bollinger_reversion,
+        evaluate_donchian_breakout,
+        evaluate_golden_cross,
+        partial_day_volume_ratio,
+        prior_sr_bounds,
+    )
+
     signals: list[dict[str, Any]] = []
+    vol_ratio, avg_vol, _ = partial_day_volume_ratio(vols, float(vols[-1]))
 
     if "gap" in strategies:
-        gap_pct = (curr_open - prev_close) / prev_close * 100.0
-        if abs(gap_pct) >= 2.0:
+        gap_info = classify_gap(curr_open, curr_close, prev_close, min_gap_pct=2.0)
+        if gap_info:
+            is_bull_gap = gap_info["direction"] == "BULLISH"
             signals.append(
                 {
                     "strategy": "gap",
                     "ticker": ticker,
-                    "direction": "LONG" if gap_pct > 0 else "SHORT",
+                    "direction": "LONG" if is_bull_gap else "SHORT",
                     "signal_date": sig_date,
                     "entry_price": round(curr_close, 2),
-                    "strength": round(abs(gap_pct), 2),
-                    "setup_details": {"gap_pct": round(gap_pct, 2)},
+                    "strength": round(abs(float(gap_info["gap_pct"])), 2),
+                    "setup_details": {
+                        "gap_pct": round(float(gap_info["gap_pct"]), 2),
+                        "signal_type": gap_info["type"],
+                    },
                 }
             )
 
-    if "volume" in strategies:
-        avg_vol = float(vols[-21:-1].mean())
-        if avg_vol > 0:
-            vol_ratio = float(vols[-1]) / avg_vol
-            if vol_ratio >= 2.0:
-                chg_pct = (curr_close - prev_close) / prev_close * 100.0
-                signals.append(
-                    {
-                        "strategy": "volume",
-                        "ticker": ticker,
-                        "direction": "LONG" if chg_pct >= 0 else "SHORT",
-                        "signal_date": sig_date,
-                        "entry_price": round(curr_close, 2),
-                        "strength": round(vol_ratio, 2),
-                        "setup_details": {
-                            "volume_ratio": round(vol_ratio, 2),
-                            "price_change_pct": round(chg_pct, 2),
-                        },
-                    }
-                )
+    if "volume" in strategies and avg_vol > 0 and vol_ratio >= 2.0:
+        chg_pct = (curr_close - prev_close) / prev_close * 100.0
+        if (chg_pct > 0.5 and curr_close >= curr_open) or (chg_pct < -0.5 and curr_close <= curr_open):
+            signals.append(
+                {
+                    "strategy": "volume",
+                    "ticker": ticker,
+                    "direction": "LONG" if chg_pct > 0 else "SHORT",
+                    "signal_date": sig_date,
+                    "entry_price": round(curr_close, 2),
+                    "strength": round(vol_ratio, 2),
+                    "setup_details": {
+                        "volume_ratio": round(vol_ratio, 2),
+                        "price_change_pct": round(chg_pct, 2),
+                    },
+                }
+            )
 
     if "breakout" in strategies:
-        n_high = float(highs[-21:-1].max())
-        avg_vol = float(vols[-21:-1].mean())
-        if n_high > 0 and float(highs[-1]) > n_high and avg_vol > 0 and (float(vols[-1]) / avg_vol) >= 1.5:
-            brk_pct = (curr_close - n_high) / n_high * 100.0
+        brk = close_breakout_status(curr_close, highs, lows, vol_ratio, lookback=20)
+        if brk and brk["type"] in ("Breakout (Volume Confirmed)", "Breakdown Below Support"):
+            is_long = brk["direction"] == "BULLISH"
             signals.append(
                 {
                     "strategy": "breakout",
                     "ticker": ticker,
-                    "direction": "LONG",
+                    "direction": "LONG" if is_long else "SHORT",
                     "signal_date": sig_date,
                     "entry_price": round(curr_close, 2),
-                    "strength": round((float(vols[-1]) / avg_vol) + max(0.0, brk_pct), 2),
+                    "strength": round(vol_ratio + abs(float(brk["pct"])), 2),
                     "setup_details": {
-                        "breakout_level": round(n_high, 2),
-                        "breakout_pct": round(brk_pct, 2),
+                        "breakout_pct": round(float(brk["pct"]), 2),
+                        "signal_type": brk["type"],
                     },
                 }
             )
 
     if "sr_bounce" in strategies:
-        recent_low = float(lows[-21:-1].min())
+        _, recent_low = prior_sr_bounds(highs, lows, lookback=20)
         if recent_low > 0 and abs(float(lows[-1]) - recent_low) / recent_low < 0.01 and curr_close > curr_open:
             candle_pct = (curr_close - curr_open) / curr_open * 100.0
             signals.append(
@@ -230,6 +273,25 @@ def detect_signals_from_frame(
                     "entry_price": round(curr_close, 2),
                     "strength": round(candle_pct + 1.0, 2),
                     "setup_details": {"support_level": round(recent_low, 2)},
+                }
+            )
+
+    primitive_evals = (
+        ("donchian", evaluate_donchian_breakout(closes, highs, lows, vol_ratio=vol_ratio)),
+        ("bollinger_reversion", evaluate_bollinger_reversion(opens, closes)),
+        ("golden_cross", evaluate_golden_cross(closes, vol_ratio=vol_ratio)),
+    )
+    for key, sig in primitive_evals:
+        if key in strategies and sig:
+            signals.append(
+                {
+                    "strategy": key,
+                    "ticker": ticker,
+                    "direction": sig["direction"],
+                    "signal_date": sig_date,
+                    "entry_price": round(curr_close, 2),
+                    "strength": float(sig["strength"]),
+                    "setup_details": sig,
                 }
             )
 
@@ -352,8 +414,11 @@ def _sync_mirrored_paper_trade(paper_trade_id: Optional[int], eval_res: dict[str
     days = int(eval_res.get("trading_days_held") or 0)
     if price:
         field = "price_1d" if days <= 1 else ("price_3d" if days <= 3 else ("price_5d" if days <= 5 else "price_10d"))
+        payload = {field: float(price)}
+        if eval_res.get("status") == "closed" and field != "price_5d":
+            payload["price_5d"] = float(price)
         try:
-            update_paper_trade_prices(paper_trade_id, {field: float(price)})
+            update_paper_trade_prices(paper_trade_id, payload)
         except Exception:
             pass
     if eval_res.get("status") == "closed":
@@ -468,6 +533,7 @@ def run_forward_test_cycle(
 
         opened_now: list[dict[str, Any]] = []
         skipped_cap = 0
+        skipped_illiquid = 0
         for cand in candidates:
             strat = cand["strategy"]
             tkr = str(cand["ticker"]).upper()
@@ -493,13 +559,37 @@ def run_forward_test_cycle(
             cap_alloc = float(cfg["capital_per_trade"])
             qty = max(1, int(cap_alloc / entry_p))
             actual_cap = round(qty * entry_p, 2)
-            slippage = float(cfg["slippage_pct"])
+            hist_df = uni_frames.get(normalize_ticker(tkr))
+            cost_info = estimate_nse_roundtrip_cost(
+                actual_cap,
+                mode="delivery",
+                hist=hist_df,
+                custom_slippage_pct=float(cfg["slippage_pct"]),
+            )
+            min_adv = float(cfg.get("min_adv_cr") or 0.0)
+            if min_adv > 0 and cost_info.get("adv_20d_cr") is not None and float(cost_info["adv_20d_cr"]) < min_adv:
+                skipped_illiquid += 1
+                continue
+
+            slippage = (
+                round(float(cost_info["total_cost_pct"]), 4)
+                if cfg.get("include_statutory_costs")
+                else float(cfg["slippage_pct"])
+            )
             init_net_pct = round(-slippage, 2)
             init_net_inr = round(actual_cap * init_net_pct / 100.0, 2)
+            enriched_setup = {
+                **(cand.get("setup_details") or {}),
+                "nse_statutory_cost_pct": cost_info["statutory_cost_pct"],
+                "effective_cost_pct": slippage,
+                "adv_20d_cr": cost_info.get("adv_20d_cr"),
+                "liquidity_flag": cost_info.get("liquidity_flag"),
+            }
 
             paper_id: Optional[int] = None
             if cfg["mirror_to_paper_trades"]:
-                sig_name = _STRATEGY_SIGNAL_MAP.get((strat, cand["direction"]), STRATEGY_LABELS.get(strat, strat))
+                setup_sig = (cand.get("setup_details") or {}).get("signal_type")
+                sig_name = str(setup_sig or _STRATEGY_SIGNAL_MAP.get((strat, cand["direction"]), STRATEGY_LABELS.get(strat, strat)))
                 try:
                     paper_id = add_paper_trade(
                         {
@@ -544,7 +634,7 @@ def run_forward_test_cycle(
                         init_net_pct,
                         init_net_inr,
                         current_regime,
-                        json.dumps(cand.get("setup_details") or {}),
+                        json.dumps(enriched_setup),
                         paper_id,
                     ),
                 )
@@ -577,6 +667,8 @@ def run_forward_test_cycle(
             "closed_count": closed_now,
             "updated_open_count": updated_open,
             "skipped_max_cap": skipped_cap,
+            "skipped_illiquid": skipped_illiquid,
+            "cost_model": "nse_statutory_plus_impact" if cfg.get("include_statutory_costs") else "flat_slippage",
             "ai_cost_inr": 0,
         }
         set_setting(_RUNTIME_KEY, json.dumps(runtime_info))
@@ -659,8 +751,76 @@ def _compute_max_drawdown_pct(closed_rows: list[dict[str, Any]]) -> float:
     return round(max_dd, 2)
 
 
+def _evaluate_strategy_qualification(
+    *,
+    closed_trades: int,
+    win_rate: float,
+    profit_factor: float,
+    max_drawdown_pct: float,
+) -> dict[str, Any]:
+    """Check whether a strategy meets paper-to-live promotion guardrails."""
+    checks = {
+        "min_trades_30": closed_trades >= QUALIFICATION_MIN_CLOSED_TRADES,
+        "max_dd_ok": closed_trades > 0 and max_drawdown_pct <= QUALIFICATION_MAX_DRAWDOWN_PCT,
+        "profit_factor_ok": closed_trades > 0 and profit_factor >= QUALIFICATION_MIN_PROFIT_FACTOR,
+        "win_rate_ok": closed_trades > 0 and win_rate >= QUALIFICATION_MIN_WIN_RATE_PCT,
+    }
+    qualified = all(checks.values())
+    progress_pct = min(100, round(closed_trades / QUALIFICATION_MIN_CLOSED_TRADES * 100))
+    if qualified:
+        reason = f"Live eligible ({closed_trades} trades, PF {profit_factor:.2f}, DD {max_drawdown_pct:.1f}%)"
+    elif closed_trades < QUALIFICATION_MIN_CLOSED_TRADES:
+        reason = f"Needs {QUALIFICATION_MIN_CLOSED_TRADES - closed_trades} more closed trades ({closed_trades}/{QUALIFICATION_MIN_CLOSED_TRADES})"
+    else:
+        failed = []
+        if not checks["max_dd_ok"]:
+            failed.append(f"DD {max_drawdown_pct:.1f}% > {QUALIFICATION_MAX_DRAWDOWN_PCT:.0f}%")
+        if not checks["profit_factor_ok"]:
+            failed.append(f"PF {profit_factor:.2f} < {QUALIFICATION_MIN_PROFIT_FACTOR:.2f}")
+        if not checks["win_rate_ok"]:
+            failed.append(f"Win {win_rate:.1f}% < {QUALIFICATION_MIN_WIN_RATE_PCT:.0f}%")
+        reason = "Hold in paper (" + ", ".join(failed) + ")"
+    return {
+        "qualified_for_live": qualified,
+        "qualification_progress_pct": progress_pct,
+        "qualification_checks": checks,
+        "qualification_reason": reason,
+    }
+
+
+def _compute_nifty_benchmark_return(all_rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Compute NIFTY 50 Buy & Hold return over the forward-test active date span from cache."""
+    from backend.market_cache import get_cached_history_only
+
+    dates = sorted(str(r.get("signal_date") or "")[:10] for r in all_rows if r.get("signal_date"))
+    if not dates:
+        return {"symbol": "NIFTY 50", "benchmark_return_pct": None, "start_date": None, "end_date": None}
+
+    start_date = dates[0]
+    for sym, label in (("^NSEI", "NIFTY 50"), ("NIFTYBEES.NS", "NIFTYBEES")):
+        df = get_cached_history_only(sym, period="1y", interval="1d")
+        if df is None or df.empty or "Close" not in df.columns:
+            continue
+        idx_dates = [idx.strftime("%Y-%m-%d") if hasattr(idx, "strftime") else str(idx)[:10] for idx in df.index]
+        closes = df["Close"].to_numpy(dtype=float)
+        start_idx = next((i for i, d in enumerate(idx_dates) if d >= start_date), None)
+        if start_idx is None or start_idx >= len(closes):
+            continue
+        c0 = float(closes[start_idx])
+        c1 = float(closes[-1])
+        if c0 > 0 and c1 > 0:
+            ret = round((c1 - c0) / c0 * 100.0, 2)
+            return {
+                "symbol": label,
+                "benchmark_return_pct": ret,
+                "start_date": idx_dates[start_idx],
+                "end_date": idx_dates[-1],
+            }
+    return {"symbol": "NIFTY 50", "benchmark_return_pct": None, "start_date": start_date, "end_date": None}
+
+
 def get_forward_test_status(limit: int = 100) -> dict[str, Any]:
-    """Return full forward-testing config, per-strategy scorecard, and trade ledger."""
+    """Return full forward-testing config, per-strategy scorecard, benchmark race, and trade ledger."""
     ensure_db()
     cfg = get_forward_test_config()
     runtime: dict[str, Any] = {}
@@ -684,6 +844,11 @@ def get_forward_test_status(limit: int = 100) -> dict[str, Any]:
             except Exception:
                 pass
 
+    sleeve_capital_inr = float(cfg.get("capital_per_trade") or 20000.0) * float(cfg.get("max_open_trades") or 5)
+    benchmark = _compute_nifty_benchmark_return(all_rows)
+    benchmark["sleeve_capital_inr"] = round(sleeve_capital_inr, 2)
+    bench_ret = benchmark.get("benchmark_return_pct")
+
     by_strategy: dict[str, dict[str, Any]] = {}
     for strat in VALID_STRATEGIES:
         s_rows = [r for r in all_rows if r["strategy"] == strat]
@@ -702,6 +867,15 @@ def get_forward_test_status(limit: int = 100) -> dict[str, Any]:
         win_sum = sum(float(r.get("net_pnl_inr") or 0) for r in wins)
         loss_sum = abs(sum(float(r.get("net_pnl_inr") or 0) for r in losses))
         profit_factor = round(win_sum / loss_sum, 2) if loss_sum > 0 else (round(win_sum, 2) if win_sum > 0 else 0.0)
+        max_dd_pct = _compute_max_drawdown_pct(closed_rows)
+        normalized_ret_pct = round(((total_net_inr + unrealized_inr) / sleeve_capital_inr) * 100.0, 2) if sleeve_capital_inr > 0 else 0.0
+        alpha_vs_nifty = round(normalized_ret_pct - float(bench_ret), 2) if bench_ret is not None else None
+        qual = _evaluate_strategy_qualification(
+            closed_trades=closed_n,
+            win_rate=win_rate,
+            profit_factor=profit_factor,
+            max_drawdown_pct=max_dd_pct,
+        )
 
         exits = {
             reason: sum(1 for r in closed_rows if r.get("exit_reason") == reason)
@@ -720,27 +894,37 @@ def get_forward_test_status(limit: int = 100) -> dict[str, Any]:
             "avg_gross_return": avg_gross,
             "net_pnl_inr": total_net_inr,
             "unrealized_pnl_inr": unrealized_inr,
+            "normalized_return_pct": normalized_ret_pct,
+            "alpha_vs_nifty_pct": alpha_vs_nifty,
             "profit_factor": profit_factor,
-            "max_drawdown_pct": _compute_max_drawdown_pct(closed_rows),
+            "max_drawdown_pct": max_dd_pct,
             "exits": exits,
+            **qual,
         }
 
     open_total = sum(1 for r in all_rows if r["status"] == "open")
     closed_all = [r for r in all_rows if r["status"] == "closed"]
     overall_wins = sum(1 for r in closed_all if float(r.get("net_pnl_pct") or 0) > 0)
+    realized_total_inr = round(sum(float(r.get("net_pnl_inr") or 0) for r in closed_all), 2)
+    unrealized_total_inr = round(sum(float(r.get("net_pnl_inr") or 0) for r in all_rows if r["status"] == "open"), 2)
+    overall_norm_ret = round(((realized_total_inr + unrealized_total_inr) / sleeve_capital_inr) * 100.0, 2) if sleeve_capital_inr > 0 else 0.0
     overall = {
         "total_trades": len(all_rows),
         "open_trades": open_total,
         "closed_trades": len(closed_all),
         "win_rate": round(overall_wins / len(closed_all) * 100.0, 1) if closed_all else 0.0,
-        "realized_pnl_inr": round(sum(float(r.get("net_pnl_inr") or 0) for r in closed_all), 2),
-        "unrealized_pnl_inr": round(sum(float(r.get("net_pnl_inr") or 0) for r in all_rows if r["status"] == "open"), 2),
+        "realized_pnl_inr": realized_total_inr,
+        "unrealized_pnl_inr": unrealized_total_inr,
+        "normalized_return_pct": overall_norm_ret,
+        "alpha_vs_nifty_pct": round(overall_norm_ret - float(bench_ret), 2) if bench_ret is not None else None,
+        "qualified_strategies_count": sum(1 for v in by_strategy.values() if v.get("qualified_for_live")),
         "max_drawdown_pct": _compute_max_drawdown_pct(closed_all),
     }
 
     return {
         "config": cfg,
         "runtime": runtime,
+        "benchmark": benchmark,
         "overall": overall,
         "scorecard": by_strategy,
         "trades": all_rows[:limit],

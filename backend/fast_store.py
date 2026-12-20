@@ -18,7 +18,7 @@ import orjson
 
 _L1_LOCK = threading.Lock()
 _L1_STORE: OrderedDict[tuple[str, str], tuple[float, Any]] = OrderedDict()
-_MAX_L1 = 512
+_MAX_L1 = 4096
 
 
 def _l1_set_locked(cache_key: tuple[str, str], exp: float, val: Any, now_wall: float) -> None:
@@ -39,6 +39,7 @@ _REDIS_CHECKED_AT = 0.0
 _REDIS_CLIENT: Any = None
 _REDIS_LOCK = threading.Lock()
 _REDIS_RETRY_SECONDS = 30.0
+_REDIS_UNCONFIGURED_RETRY_SECONDS = 300.0
 
 
 def fast_db_scope() -> str:
@@ -63,15 +64,16 @@ def get_redis_client() -> Any:
     now = time.monotonic()
     if _REDIS_CLIENT is not None:
         return _REDIS_CLIENT
-    if _REDIS_CHECKED_AT > 0 and (now - _REDIS_CHECKED_AT) < _REDIS_RETRY_SECONDS:
+    url = (os.getenv("AQUAPRO_REDIS_URL") or os.getenv("REDIS_URL") or "").strip()
+    retry_window = _REDIS_RETRY_SECONDS if url else _REDIS_UNCONFIGURED_RETRY_SECONDS
+    if _REDIS_CHECKED_AT > 0 and (now - _REDIS_CHECKED_AT) < retry_window:
         return None
     with _REDIS_LOCK:
         if _REDIS_CLIENT is not None:
             return _REDIS_CLIENT
-        if _REDIS_CHECKED_AT > 0 and (now - _REDIS_CHECKED_AT) < _REDIS_RETRY_SECONDS:
+        if _REDIS_CHECKED_AT > 0 and (now - _REDIS_CHECKED_AT) < retry_window:
             return None
         _REDIS_CHECKED_AT = now
-        url = (os.getenv("AQUAPRO_REDIS_URL") or os.getenv("REDIS_URL") or "").strip()
         try:
             import redis  # type: ignore
 
@@ -181,6 +183,53 @@ def fast_set(key: str, value: Any, ttl_seconds: int = 300) -> None:
                        expires_at = excluded.expires_at,
                        updated_at = datetime('now')""",
                 (key, payload_str, exp),
+            )
+    except Exception:
+        pass
+
+
+def fast_set_many(items: dict[str, Any], ttl_seconds: int = 300) -> None:
+    """Batch-write JSON-safe payloads to L1 RAM, optional Redis, and a single SQLite transaction."""
+    if not items:
+        return
+    ttl = max(5, int(ttl_seconds))
+    now_wall = time.time()
+    exp = now_wall + ttl
+    scope = _db_scope()
+
+    encoded: list[tuple[str, bytes, str, Any]] = []
+    for k, val in items.items():
+        payload_bytes = orjson.dumps(val, option=orjson.OPT_SERIALIZE_NUMPY, default=str)
+        clean_val = orjson.loads(payload_bytes)
+        encoded.append((k, payload_bytes, payload_bytes.decode("utf-8"), clean_val))
+
+    with _L1_LOCK:
+        for k, _, _, clean_val in encoded:
+            _l1_set_locked((scope, k), exp, clean_val, now_wall)
+
+    r = _get_redis()
+    if r is not None:
+        try:
+            pipe = r.pipeline(transaction=False)
+            for k, payload_bytes, _, _ in encoded:
+                pipe.setex(f"aquapro:{scope}:{k}", ttl, payload_bytes)
+            pipe.execute()
+        except Exception:
+            pass
+
+    try:
+        from backend.db import ensure_db, get_db
+
+        ensure_db()
+        with get_db() as conn:
+            conn.executemany(
+                """INSERT INTO fast_kv_cache (cache_key, value_json, expires_at, updated_at)
+                   VALUES (?, ?, ?, datetime('now'))
+                   ON CONFLICT(cache_key) DO UPDATE SET
+                       value_json = excluded.value_json,
+                       expires_at = excluded.expires_at,
+                       updated_at = datetime('now')""",
+                [(k, payload_str, exp) for k, _, payload_str, _ in encoded],
             )
     except Exception:
         pass

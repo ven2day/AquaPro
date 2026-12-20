@@ -30,7 +30,7 @@ from sklearn.metrics import brier_score_loss, roc_auc_score
 from sklearn.preprocessing import StandardScaler
 
 from backend.db import ensure_db, get_db, get_models_dir
-from backend.fast_store import fast_get, fast_set
+from backend.fast_store import fast_get, fast_invalidate, fast_set
 from tradingagents.utils.ticker import normalize_ticker
 
 MODEL_FILENAME = "swing_lgbm_v2.joblib"
@@ -359,6 +359,8 @@ def _build_training_dataset(rows_by_sym: dict[str, list]) -> dict[str, Any]:
     Y_20d = np.full((S, T), np.nan, dtype=np.float32)
     Y_tb12 = np.full((S, T), np.nan, dtype=np.float32)
     Y_ret10 = np.full((S, T), np.nan, dtype=np.float32)
+    Y_up20 = np.full((S, T), np.nan, dtype=np.float32)
+    Y_dn20 = np.full((S, T), np.nan, dtype=np.float32)
 
     for si, sym in enumerate(sym_list):
         o, h, l, c, v, dates = stocks[sym]
@@ -381,6 +383,14 @@ def _build_training_dataset(rows_by_sym: dict[str, list]) -> dict[str, Any]:
             Y_10d[si, tis[:-10]] = (c[10:] > c[:-10]).astype(np.float32)
         if n > 20:
             Y_20d[si, tis[:-20]] = (c[20:] > c[:-20]).astype(np.float32)
+            # 20D forward max upside & max drawdown excursions for Quantile LightGBM targets
+            w20_hi = np.lib.stride_tricks.sliding_window_view(h[1:], 20)
+            w20_lo = np.lib.stride_tricks.sliding_window_view(l[1:], 20)
+            c_base = np.maximum(c[:-20], 1e-9)
+            up_exc = np.clip(np.max(w20_hi, axis=1) / c_base - 1.0, 0.0, 0.85)
+            dn_exc = np.clip(1.0 - np.min(w20_lo, axis=1) / c_base, 0.0, 0.85)
+            Y_up20[si, tis[:-20]] = up_exc.astype(np.float32)
+            Y_dn20[si, tis[:-20]] = dn_exc.astype(np.float32)
 
         # Triple-Barrier (+2.0 ATR target before -1.2 ATR stop within 12 bars)
         if n > 212:
@@ -449,16 +459,15 @@ def _build_training_dataset(rows_by_sym: dict[str, list]) -> dict[str, Any]:
     X_all[:, :, 26] = mkt_vol_20[None, :]
     X_all[:, :, 27] = mkt_breadth_50[None, :]
 
-    # Store compact trailing market context by date for fast live inference
+    # Store compact market context across full span so historical walk-forward queries stay strictly causal
     ctx_by_date: dict[str, tuple[float, float, float, float, float]] = {}
-    for ti, dt in enumerate(master_dates[-260:]):
-        idx_t = T - len(master_dates[-260:]) + ti
+    for ti, dt in enumerate(master_dates):
         ctx_by_date[dt] = (
-            float(mkt_ret_5[idx_t]),
-            float(mkt_ret_20[idx_t]),
-            float(mkt_ret_60[idx_t]),
-            float(mkt_vol_20[idx_t]),
-            float(mkt_breadth_50[idx_t]),
+            float(mkt_ret_5[ti]),
+            float(mkt_ret_20[ti]),
+            float(mkt_ret_60[ti]),
+            float(mkt_vol_20[ti]),
+            float(mkt_breadth_50[ti]),
         )
 
     return {
@@ -468,6 +477,8 @@ def _build_training_dataset(rows_by_sym: dict[str, list]) -> dict[str, Any]:
         "Y_20d": Y_20d,
         "Y_tb12": Y_tb12,
         "Y_ret10": Y_ret10,
+        "Y_up20": Y_up20,
+        "Y_dn20": Y_dn20,
         "master_dates": master_dates,
         "ctx_by_date": ctx_by_date,
         "stock_count": S,
@@ -509,10 +520,39 @@ def _fit_hybrid_target(X_tr: np.ndarray, y_tr: np.ndarray) -> dict[str, Any]:
 
     scaler = StandardScaler()
     X_s = np.clip(scaler.fit_transform(X_tr), -4.0, 4.0)
-    lr = LogisticRegression(alpha=20.0, max_iter=300)
+    lr = LogisticRegression(C=0.05, max_iter=300)
     lr.fit(X_s, y_int)
 
     return {"stk": m_stk, "reg": m_reg, "lr": lr, "scaler": scaler}
+
+
+def _fit_quantile_bundle(X_tr: np.ndarray, y_exc: np.ndarray) -> dict[str, lgb.LGBMRegressor]:
+    """Fit P25 / P50 / P80 LightGBM quantile regressors for forward 20D price excursion."""
+    n_rows = len(y_exc)
+    mc = min(180, max(10, n_rows // 20))
+    out: dict[str, lgb.LGBMRegressor] = {}
+    for q_label, alpha in (("p25", 0.25), ("p50", 0.50), ("p80", 0.80)):
+        reg = lgb.LGBMRegressor(
+            objective="quantile",
+            alpha=alpha,
+            n_estimators=140,
+            learning_rate=0.035,
+            num_leaves=14,
+            max_depth=4,
+            max_bin=63,
+            min_child_samples=mc,
+            subsample=0.8,
+            subsample_freq=1,
+            colsample_bytree=0.75,
+            reg_alpha=3.0,
+            reg_lambda=8.0,
+            random_state=42,
+            n_jobs=4,
+            verbose=-1,
+        )
+        reg.fit(X_tr, y_exc)
+        out[q_label] = reg
+    return out
 
 
 def _predict_hybrid_proba(model_obj: Any, X: np.ndarray) -> np.ndarray:
@@ -567,13 +607,24 @@ def train_swing_lgbm_v2(
     models: dict[str, Any] = {}
     calibrators: dict[str, IsotonicRegression] = {}
     oos_report: dict[str, Any] = {}
+    wf_fold_artifacts: list[dict[str, Any]] = [
+        {
+            "max_train_date": ds["master_dates"][tr1 - 1],
+            "valid_from_date": ds["master_dates"][va0],
+            "valid_to_date": ds["master_dates"][min(len(ds["master_dates"]) - 1, va1 - 1)],
+            "models": {},
+            "calibrators": {},
+            "quantiles": {},
+        }
+        for tr0, tr1, va0, va1 in folds
+    ]
 
     for key, Y_mat in targets.items():
         oof_p: list[np.ndarray] = []
         oof_y: list[np.ndarray] = []
         oof_r10: list[np.ndarray] = []
 
-        for tr0, tr1, va0, va1 in folds:
+        for fi, (tr0, tr1, va0, va1) in enumerate(folds):
             X_tr = X_all[:, tr0:tr1, :].reshape(-1, F)
             y_tr = Y_mat[:, tr0:tr1].reshape(-1)
             m_tr = np.isfinite(y_tr) & np.all(np.isfinite(X_tr), axis=1)
@@ -590,6 +641,13 @@ def train_swing_lgbm_v2(
             oof_p.append(p_va)
             oof_y.append(y_va[m_va])
             oof_r10.append(r_va[m_va])
+            if key in ("d10", "d20", "tb12"):
+                fold_iso = IsotonicRegression(y_min=0.14, y_max=0.86, out_of_bounds="clip")
+                # Calibrate strictly on in-fold OOF or prior fold without looking ahead
+                fold_tr_p = _predict_hybrid_proba(clf, X_tr[m_tr])
+                fold_iso.fit(fold_tr_p, y_tr[m_tr])
+                wf_fold_artifacts[fi]["models"][key] = clf
+                wf_fold_artifacts[fi]["calibrators"][key] = fold_iso
 
         if not oof_p:
             # Short synthetic span fallback: evaluate single purged 65/35 tail split
@@ -659,6 +717,43 @@ def train_swing_lgbm_v2(
         models[key] = _fit_hybrid_target(X_full[m_full], y_full[m_full])
         calibrators[key] = iso
 
+    # Quantile LightGBM regressors for 20D max upside & max drawdown excursions
+    quantiles: dict[str, dict[str, lgb.LGBMRegressor]] = {}
+    q_oos_metrics: dict[str, Any] = {}
+    for q_key, Y_q in (("up20", ds["Y_up20"]), ("dn20", ds["Y_dn20"])):
+        oof_q50: list[np.ndarray] = []
+        oof_q80: list[np.ndarray] = []
+        oof_qy: list[np.ndarray] = []
+        for fi, (tr0, tr1, va0, va1) in enumerate(folds):
+            X_tr = X_all[:, tr0:tr1, :].reshape(-1, F)
+            y_tr = Y_q[:, tr0:tr1].reshape(-1)
+            m_tr = np.isfinite(y_tr) & np.all(np.isfinite(X_tr), axis=1)
+            X_va = X_all[:, va0:va1, :].reshape(-1, F)
+            y_va = Y_q[:, va0:va1].reshape(-1)
+            m_va = np.isfinite(y_va) & np.all(np.isfinite(X_va), axis=1)
+            if np.sum(m_tr) < 100 or np.sum(m_va) < 25:
+                continue
+            q_bundle = _fit_quantile_bundle(X_tr[m_tr], y_tr[m_tr])
+            oof_q50.append(q_bundle["p50"].predict(X_va[m_va]))
+            oof_q80.append(q_bundle["p80"].predict(X_va[m_va]))
+            oof_qy.append(y_va[m_va])
+            wf_fold_artifacts[fi]["quantiles"][q_key] = q_bundle
+
+        X_full = X_all.reshape(-1, F)
+        y_qfull = Y_q.reshape(-1)
+        m_qfull = np.isfinite(y_qfull) & np.all(np.isfinite(X_full), axis=1)
+        quantiles[q_key] = _fit_quantile_bundle(X_full[m_qfull], y_qfull[m_qfull])
+        if oof_q50:
+            p50_all = np.concatenate(oof_q50)
+            p80_all = np.concatenate(oof_q80)
+            y_all = np.concatenate(oof_qy)
+            q_oos_metrics[q_key] = {
+                "oos_samples": int(len(y_all)),
+                "p50_mae_pct": round(float(np.mean(np.abs(y_all - p50_all))) * 100.0, 2),
+                "p80_containment_pct": round(float(np.mean(y_all <= p80_all)) * 100.0, 1),
+            }
+    oos_report["quantiles_20d"] = q_oos_metrics
+
     # Extract blended feature importances from d10 Stock+RS (60%) & Regime (40%) models
     d10_stk_imp = models["d10"]["stk"].booster_.feature_importance(importance_type="gain").astype(np.float64)
     d10_reg_imp = models["d10"]["reg"].booster_.feature_importance(importance_type="gain").astype(np.float64)
@@ -693,6 +788,8 @@ def train_swing_lgbm_v2(
     bundle = {
         "models": models,
         "calibrators": calibrators,
+        "quantiles": quantiles,
+        "wf_folds": [f for f in wf_fold_artifacts if f["models"] and f["quantiles"]],
         "meta": meta,
         "ctx_by_date": ds["ctx_by_date"],
         "latest_date": ds["master_dates"][-1],
@@ -711,6 +808,10 @@ def train_swing_lgbm_v2(
             _LOADED_BUNDLE["path"] = m_path
             _LOADED_BUNDLE["mtime"] = os.path.getmtime(m_path)
             _LOADED_BUNDLE["bundle"] = bundle
+        try:
+            fast_invalidate("swing:")
+        except Exception:
+            pass
 
     return meta
 
@@ -798,14 +899,31 @@ def predict_batch_ml_v2(
 
     X_mat = np.vstack(feat_rows).astype(np.float32)
 
-    # Fill cross-sectional ranks & market context when batch has >= 10 stocks; otherwise use bundle context
+    live_ctx = fallback_ctx
+    try:
+        from backend.market_cache import get_history
+        nsei = get_history("^NSEI", period="1y")
+        if nsei is not None and len(nsei) >= 65:
+            nc = nsei["Close"].to_numpy(dtype=np.float64)
+            nc = nc[np.isfinite(nc) & (nc > 0)]
+            if len(nc) >= 65:
+                mr5 = float(nc[-1] / nc[-6] - 1.0)
+                mr20 = float(nc[-1] / nc[-21] - 1.0)
+                mr60 = float(nc[-1] / nc[-61] - 1.0)
+                n_rets = np.diff(nc[-21:]) / nc[-21:-1]
+                mvol = float(np.std(n_rets))
+                live_ctx = (mr5, mr20, mr60, mvol, float(fallback_ctx[4]))
+    except Exception:
+        live_ctx = fallback_ctx
+
+    # Fill cross-sectional ranks & market context when batch has >= 10 stocks; otherwise use live/bundle context
     if len(syms) >= 10:
         r20_arr = np.asarray(r20_vals, dtype=np.float64)
         ranks = np.argsort(np.argsort(r20_arr)) / max(1, len(r20_arr) - 1)
         mkt_ret20 = float(np.median(r20_arr))
         mkt_ret5 = float(np.median(X_mat[:, 1]))
         mkt_ret60 = float(np.median(X_mat[:, 4]))
-        mkt_vol20 = float(ctx_by_date.get(dates_latest[-1], fallback_ctx)[3]) if dates_latest else float(fallback_ctx[3])
+        mkt_vol20 = float(ctx_by_date.get(dates_latest[-1], live_ctx)[3]) if dates_latest else float(live_ctx[3])
         mkt_br50 = float(np.mean(above50_vals))
         X_mat[:, 20] = X_mat[:, 3] - mkt_ret20
         X_mat[:, 21] = X_mat[:, 4] - mkt_ret60
@@ -817,7 +935,7 @@ def predict_batch_ml_v2(
         X_mat[:, 27] = mkt_br50
     else:
         for i, dt_last in enumerate(dates_latest):
-            mr5, mr20, mr60, mvol, mbr = ctx_by_date.get(dt_last, fallback_ctx)
+            mr5, mr20, mr60, mvol, mbr = ctx_by_date.get(dt_last, live_ctx)
             X_mat[i, 20] = X_mat[i, 3] - mr20
             X_mat[i, 21] = X_mat[i, 4] - mr60
             X_mat[i, 22] = 0.5
@@ -842,16 +960,27 @@ def predict_batch_ml_v2(
         px = prices[i]
         atr = max(atrs[i], px * 0.008)
         tb_p = float(p_tb[i])
-        tgt_px = round(px + 2.0 * atr, 2)
-        stp_px = round(max(0.05, px - 1.2 * atr), 2)
-        exp_r = round(tb_p * (2.0 / 1.2) - (1.0 - tb_p), 2)
+        p10_prob = float(p_d10[i])
+        is_bear_pred = p10_prob <= 0.44
+        if is_bear_pred:
+            # Bearish Triple-Barrier: profit target below entry, stop-loss above entry
+            tgt_px = round(max(0.05, px - 2.0 * atr), 2)
+            stp_px = round(px + 1.2 * atr, 2)
+            bear_tb_p = max(0.20, min(0.75, 1.0 - tb_p))
+            exp_r = round(bear_tb_p * (2.0 / 1.2) - (1.0 - bear_tb_p), 2)
+            tb_prob_pct = round(bear_tb_p * 100.0, 1)
+        else:
+            tgt_px = round(px + 2.0 * atr, 2)
+            stp_px = round(max(0.05, px - 1.2 * atr), 2)
+            exp_r = round(tb_p * (2.0 / 1.2) - (1.0 - tb_p), 2)
+            tb_prob_pct = round(tb_p * 100.0, 1)
 
         out[sym] = {
             "model_version": "lgbm_v2",
             "prob_up_5d": round(float(p_d5[i]) * 100.0, 1),
-            "prob_up_10d": round(float(p_d10[i]) * 100.0, 1),
+            "prob_up_10d": round(p10_prob * 100.0, 1),
             "prob_up_20d": round(float(p_d20[i]) * 100.0, 1),
-            "prob_triple_barrier": round(tb_p * 100.0, 1),
+            "prob_triple_barrier": tb_prob_pct,
             "atr_14": round(atr, 2),
             "target_price": tgt_px,
             "stop_price": stp_px,
@@ -870,6 +999,98 @@ def predict_batch_ml_v2(
             },
         }
     return out
+
+
+def predict_causal_swing_point(
+    highs: np.ndarray,
+    lows: np.ndarray,
+    closes: np.ndarray,
+    volumes: np.ndarray,
+    dates: list[str],
+    *,
+    as_of_date: Optional[str] = None,
+) -> Optional[dict[str, Any]]:
+    """Predict calibrated directional probabilities + P25/P50/P80 20D excursion quantiles for one stock.
+
+    When `as_of_date` is supplied (walk-forward historical verification), strictly selects the
+    chronological out-of-sample fold whose training window ended at least `PURGE_GAP_BARS` BEFORE
+    `as_of_date`. If `as_of_date` precedes Fold 1, returns None so historical tests never leak.
+    """
+    bundle = load_swing_ml_bundle()
+    if not bundle or len(closes) < 65:
+        return None
+
+    target_models = None
+    target_cals = None
+    target_quants = None
+
+    if as_of_date:
+        for fold in reversed(bundle.get("wf_folds") or []):
+            if as_of_date >= fold["valid_from_date"]:
+                target_models = fold["models"]
+                target_cals = fold["calibrators"]
+                target_quants = fold["quantiles"]
+                break
+        if target_models is None or target_quants is None:
+            return None
+    else:
+        target_models = bundle.get("models")
+        target_cals = bundle.get("calibrators")
+        target_quants = bundle.get("quantiles")
+        if not target_models or not target_quants:
+            return None
+
+    X_s, atr14, _ = compute_stock_features_vectorized(highs, lows, closes, volumes)
+    last = X_s[-1].copy()
+    if not np.all(np.isfinite(last[:20])):
+        return None
+
+    ctx_by_date = bundle.get("ctx_by_date") or {}
+    fallback_ctx = bundle.get("latest_ctx") or (0.0, 0.0, 0.0, 0.012, 0.5)
+    dt_last = as_of_date or (dates[-1] if dates else "")
+    mr5, mr20, mr60, mvol, mbr = ctx_by_date.get(dt_last, fallback_ctx)
+    last[20] = last[3] - mr20
+    last[21] = last[4] - mr60
+    last[22] = 0.5
+    last[23] = mr5
+    last[24] = mr20
+    last[25] = mr60
+    last[26] = mvol
+    last[27] = mbr
+
+    X_row = last.reshape(1, -1).astype(np.float32)
+    px = float(closes[-1])
+    atr = max(float(atr14[-1]), px * 0.008)
+
+    p10 = float(target_cals["d10"].predict(_predict_hybrid_proba(target_models["d10"], X_row))[0])
+    p20 = float(target_cals["d20"].predict(_predict_hybrid_proba(target_models["d20"], X_row))[0])
+    ptb = float(target_cals["tb12"].predict(_predict_hybrid_proba(target_models["tb12"], X_row))[0])
+
+    up_q = target_quants.get("up20") or {}
+    dn_q = target_quants.get("dn20") or {}
+    up25 = max(0.01, float(up_q["p25"].predict(X_row)[0])) if "p25" in up_q else 0.03
+    up50 = max(up25, float(up_q["p50"].predict(X_row)[0])) if "p50" in up_q else 0.06
+    up80 = max(up50, float(up_q["p80"].predict(X_row)[0])) if "p80" in up_q else 0.11
+
+    dn25 = max(0.01, float(dn_q["p25"].predict(X_row)[0])) if "p25" in dn_q else 0.02
+    dn50 = max(dn25, float(dn_q["p50"].predict(X_row)[0])) if "p50" in dn_q else 0.05
+    dn80 = max(dn50, float(dn_q["p80"].predict(X_row)[0])) if "p80" in dn_q else 0.09
+
+    return {
+        "oos_fold_verified": bool(as_of_date),
+        "prob_up_10d": round(p10 * 100.0, 1),
+        "prob_up_20d": round(p20 * 100.0, 1),
+        "prob_tb_bull": round(ptb * 100.0, 1),
+        "atr_14": round(atr, 2),
+        "q_top_low": round(px * (1.0 + up25), 2),
+        "q_top_mid": round(px * (1.0 + up50), 2),
+        "q_top_high": round(px * (1.0 + up80), 2),
+        "q_bot_high": round(px * max(0.05, 1.0 - dn25), 2),
+        "q_bot_mid": round(px * max(0.05, 1.0 - dn50), 2),
+        "q_bot_low": round(px * max(0.05, 1.0 - dn80), 2),
+        "mkt_breadth_50": round(mbr * 100.0, 1),
+        "mkt_ret_20d": round(mr20 * 100.0, 2),
+    }
 
 
 def classify_conviction_tier(
@@ -1084,10 +1305,13 @@ def refresh_swing_prediction_outcomes() -> dict[str, int]:
     return {"checked": len(pending), "updated": updated}
 
 
-def get_swing_scorecard() -> dict[str, Any]:
+def get_swing_scorecard(force_refresh: bool = False) -> dict[str, Any]:
     """Return LightGBM v2 purged OOS proof + Live Prediction Ledger accuracy metrics."""
     ensure_db()
-    refresh_swing_prediction_outcomes()
+    if force_refresh or os.environ.get("PYTEST_CURRENT_TEST") or not fast_get("swing:outcomes_refreshed"):
+        refresh_swing_prediction_outcomes()
+        if not os.environ.get("PYTEST_CURRENT_TEST"):
+            fast_set("swing:outcomes_refreshed", {"ok": True}, ttl_seconds=600)
     meta = get_swing_ml_meta()
 
     with get_db() as conn:
@@ -1158,7 +1382,11 @@ def get_swing_scorecard() -> dict[str, Any]:
     }
 
 
-def get_top_conviction_setups(universe: str = "nifty100_plus_csv", limit: int = 12) -> dict[str, Any]:
+def get_top_conviction_setups(
+    universe: str = "nifty100_plus_csv",
+    limit: int = 12,
+    force_refresh: bool = False,
+) -> dict[str, Any]:
     """Scan cached universe and return top ranked HIGH CONVICTION UP and DOWN setups."""
     from backend.recommender import UNIVERSES
     from backend.swing_predictor import enrich_universe_with_swing_predictions
@@ -1166,7 +1394,7 @@ def get_top_conviction_setups(universe: str = "nifty100_plus_csv", limit: int = 
 
     universe = canonicalize_universe_slug(universe, base_universes=UNIVERSES, default_key="nifty100")
     cache_key = f"swing:top_setups:{universe}:{limit}"
-    if not os.environ.get("PYTEST_CURRENT_TEST"):
+    if not force_refresh and not os.environ.get("PYTEST_CURRENT_TEST"):
         cached = fast_get(cache_key)
         if isinstance(cached, dict) and cached.get("universe") == universe:
             return cached
@@ -1175,11 +1403,11 @@ def get_top_conviction_setups(universe: str = "nifty100_plus_csv", limit: int = 
     if not os.environ.get("PYTEST_CURRENT_TEST") and tickers:
         try:
             from backend.market_cache import prefetch_histories
-            prefetch_histories(tickers, period="1y", max_workers=8, force_refresh=False)
+            prefetch_histories(tickers, period="1y", max_workers=8, force_refresh=force_refresh)
         except Exception:
             pass
     by_ticker = {t: {"ticker": t} for t in tickers}
-    summary = enrich_universe_with_swing_predictions(by_ticker)
+    summary = enrich_universe_with_swing_predictions(by_ticker, force_refresh=force_refresh)
 
     bullish: list[dict[str, Any]] = []
     bearish: list[dict[str, Any]] = []

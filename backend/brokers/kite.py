@@ -1,19 +1,18 @@
-"""Zerodha Kite Connect v3 Read-Only Client — Auth Session & Portfolio Holdings.
-
-Strictly read-only: implements OAuth session token exchange, profile verification,
-and GET /portfolio/holdings (+ GET /portfolio/positions). Never implements order
-placement, modification, cancellation, or fund transfer endpoints.
-"""
+"""Zerodha Kite Connect v3 Client — Auth Session, Holdings, Orders & GTT Triggers."""
 
 from __future__ import annotations
 
 import hashlib
+import json
+import os
+import re
 from datetime import datetime, timezone
 from typing import Any, Optional
 from urllib.parse import parse_qs, urlsplit
 
 import requests
 
+from backend.brokers.dhan_instruments import round_to_tick
 from backend.brokers.kite_config import (
     KiteConfig,
     clear_kite_session,
@@ -142,6 +141,26 @@ class KiteClient:
         if not (self.cfg.api_key and self.cfg.access_token):
             raise KiteAuthError("Zerodha Kite session is not active. Complete Kite login in Portfolio.")
 
+    def _parse_response(self, resp: requests.Response, endpoint: str) -> Any:
+        try:
+            payload = resp.json()
+        except Exception:
+            payload = {"message": resp.text}
+
+        if 200 <= resp.status_code < 300 and isinstance(payload, dict) and payload.get("status") != "error":
+            return payload.get("data")
+
+        msg = (payload.get("message") if isinstance(payload, dict) else None) or str(payload)
+        err_type = str((payload.get("error_type") if isinstance(payload, dict) else "") or "")
+        if resp.status_code in (401, 403) or err_type == "TokenException":
+            mark_kite_token_invalid(
+                self.cfg.access_token,
+                f"Kite session expired ({resp.status_code}): {msg}",
+                api_key=self.cfg.api_key,
+            )
+            raise KiteAuthError(f"Kite session expired or invalid: {msg}")
+        raise KiteApiError(f"Kite API error {resp.status_code} ({endpoint}): {msg}")
+
     def _request_get(self, endpoint: str, timeout: Optional[float] = None) -> Any:
         self._require_auth()
         url = f"{self.cfg.api_base_url}{endpoint}"
@@ -151,19 +170,36 @@ class KiteClient:
                 headers=self._headers(),
                 timeout=timeout if timeout is not None else self.cfg.timeout_seconds,
             )
-            payload = resp.json()
         except Exception as exc:
             raise KiteApiError(f"Kite request failed ({endpoint}): {exc}") from exc
+        return self._parse_response(resp, endpoint)
 
-        if 200 <= resp.status_code < 300 and isinstance(payload, dict) and payload.get("status") != "error":
-            return payload.get("data")
+    def _request_post(self, endpoint: str, form_data: dict[str, Any], timeout: Optional[float] = None) -> Any:
+        self._require_auth()
+        url = f"{self.cfg.api_base_url}{endpoint}"
+        try:
+            resp = self.session.post(
+                url,
+                headers=self._headers(),
+                data=form_data,
+                timeout=timeout if timeout is not None else self.cfg.timeout_seconds,
+            )
+        except Exception as exc:
+            raise KiteApiError(f"Kite request failed ({endpoint}): {exc}") from exc
+        return self._parse_response(resp, endpoint)
 
-        msg = (payload.get("message") if isinstance(payload, dict) else None) or str(payload)
-        err_type = str((payload.get("error_type") if isinstance(payload, dict) else "") or "")
-        if resp.status_code in (401, 403) or err_type == "TokenException":
-            mark_kite_token_invalid(self.cfg.access_token, f"Kite session expired ({resp.status_code}): {msg}", api_key=self.cfg.api_key)
-            raise KiteAuthError(f"Kite session expired or invalid: {msg}")
-        raise KiteApiError(f"Kite API error {resp.status_code} ({endpoint}): {msg}")
+    def _request_delete(self, endpoint: str, timeout: Optional[float] = None) -> Any:
+        self._require_auth()
+        url = f"{self.cfg.api_base_url}{endpoint}"
+        try:
+            resp = self.session.delete(
+                url,
+                headers=self._headers(),
+                timeout=timeout if timeout is not None else self.cfg.timeout_seconds,
+            )
+        except Exception as exc:
+            raise KiteApiError(f"Kite request failed ({endpoint}): {exc}") from exc
+        return self._parse_response(resp, endpoint)
 
     def get_profile(self, timeout: Optional[float] = None) -> dict[str, Any]:
         data = self._request_get("/user/profile", timeout=timeout)
@@ -176,6 +212,127 @@ class KiteClient:
     def get_positions(self) -> dict[str, Any]:
         data = self._request_get("/portfolio/positions")
         return data if isinstance(data, dict) else {}
+
+    def get_orders(self) -> list[dict[str, Any]]:
+        data = self._request_get("/orders")
+        return data if isinstance(data, list) else []
+
+    def place_order(
+        self,
+        *,
+        tradingsymbol: str,
+        exchange: str = "NSE",
+        transaction_type: str = "SELL",
+        quantity: int,
+        price: float = 0.0,
+        order_type: str = "LIMIT",
+        product: str = "CNC",
+        validity: str = "DAY",
+        variety: str = "regular",
+        trigger_price: float = 0.0,
+        disclosed_quantity: int = 0,
+        tag: Optional[str] = None,
+    ) -> dict[str, Any]:
+        qty = int(quantity)
+        if qty <= 0:
+            raise KiteApiError("Order quantity must be greater than zero.")
+        sym = tradingsymbol.strip().upper()
+        exch = "BSE" if "BSE" in (exchange or "").upper() else "NSE"
+        otype = order_type.strip().upper()
+        clean_price = round_to_tick(float(price), 0.05) if otype in {"LIMIT", "SL"} else 0.0
+        if otype == "LIMIT" and clean_price <= 0:
+            raise KiteApiError("Limit price must be greater than zero for LIMIT orders.")
+
+        form: dict[str, Any] = {
+            "tradingsymbol": sym,
+            "exchange": exch,
+            "transaction_type": transaction_type.strip().upper(),
+            "order_type": otype,
+            "quantity": qty,
+            "product": product.strip().upper(),
+            "validity": validity.strip().upper(),
+            "disclosed_quantity": max(0, int(disclosed_quantity)),
+        }
+        if clean_price > 0:
+            form["price"] = clean_price
+        if trigger_price and trigger_price > 0:
+            form["trigger_price"] = round_to_tick(float(trigger_price), 0.05)
+        if tag:
+            clean_tag = re.sub(r"[^A-Za-z0-9_]", "", str(tag))[:20]
+            if clean_tag:
+                form["tag"] = clean_tag
+
+        var = (variety or "regular").strip().lower()
+        data = self._request_post(f"/orders/{var}", form)
+        return data if isinstance(data, dict) else {"order_id": str(data or "")}
+
+    def cancel_order(self, order_id: str, variety: str = "regular") -> dict[str, Any]:
+        oid = str(order_id or "").strip()
+        if not oid:
+            raise KiteApiError("order_id is required to cancel.")
+        var = (variety or "regular").strip().lower()
+        data = self._request_delete(f"/orders/{var}/{oid}")
+        return data if isinstance(data, dict) else {"order_id": oid}
+
+    def get_gtt_triggers(self) -> list[dict[str, Any]]:
+        data = self._request_get("/gtt/triggers")
+        return data if isinstance(data, list) else []
+
+    def place_gtt_single_sell(
+        self,
+        *,
+        tradingsymbol: str,
+        exchange: str = "NSE",
+        quantity: int,
+        limit_price: float,
+        last_price: float,
+        trigger_price: Optional[float] = None,
+        product: str = "CNC",
+    ) -> dict[str, Any]:
+        qty = int(quantity)
+        if qty <= 0:
+            raise KiteApiError("GTT quantity must be greater than zero.")
+        sym = tradingsymbol.strip().upper()
+        exch = "BSE" if "BSE" in (exchange or "").upper() else "NSE"
+        clean_limit = round_to_tick(float(limit_price), 0.05)
+        clean_trig = round_to_tick(float(trigger_price if trigger_price else limit_price), 0.05)
+        ltp = round(float(last_price or clean_limit), 2)
+        if clean_limit <= 0 or clean_trig <= 0:
+            raise KiteApiError("GTT trigger/limit price must be greater than zero.")
+
+        condition = {
+            "exchange": exch,
+            "tradingsymbol": sym,
+            "trigger_values": [clean_trig],
+            "last_price": ltp,
+        }
+        orders = [
+            {
+                "exchange": exch,
+                "tradingsymbol": sym,
+                "transaction_type": "SELL",
+                "quantity": qty,
+                "order_type": "LIMIT",
+                "product": product.strip().upper(),
+                "price": clean_limit,
+            }
+        ]
+        data = self._request_post(
+            "/gtt/triggers",
+            {
+                "type": "single",
+                "condition": json.dumps(condition),
+                "orders": json.dumps(orders),
+            },
+        )
+        return data if isinstance(data, dict) else {"trigger_id": data}
+
+    def cancel_gtt(self, trigger_id: str | int) -> dict[str, Any]:
+        tid = str(trigger_id or "").strip()
+        if not tid:
+            raise KiteApiError("trigger_id is required to cancel GTT.")
+        data = self._request_delete(f"/gtt/triggers/{tid}")
+        return data if isinstance(data, dict) else {"trigger_id": tid}
 
 
 def get_kite_client() -> KiteClient:

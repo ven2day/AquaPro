@@ -70,7 +70,13 @@ export interface InteractiveStockChartProps {
   height?: number;
   defaultInterval?: string;
   defaultPeriod?: string;
-  supportResistance?: { support?: number; resistance?: number };
+  supportResistance?: {
+    support?: number;
+    resistance?: number;
+    supports?: { level: number; label?: string }[];
+    resistances?: { level: number; label?: string }[];
+    pivot?: number;
+  };
   tradePlanLines?: TradePlanLines;
 }
 
@@ -247,7 +253,15 @@ export function InteractiveStockChart({
 
   const pollMs = tf === "1m" || tf === "5m" || tf === "15m" ? 15_000 : 60_000;
   useVisibleInterval(() => {
-    void loadBars(true, true);
+    // Only poll live force-refresh bars when market is open in IST (09:00-15:40 Mon-Fri)
+    const now = new Date();
+    const istMin = ((now.getUTCHours() * 60 + now.getUTCMinutes() + 330) % 1440);
+    const istDate = new Date(now.getTime() + 330 * 60 * 1000);
+    const day = istDate.getUTCDay();
+    const inNseSession = day >= 1 && day <= 5 && istMin >= 9 * 60 && istMin <= 15 * 60 + 40;
+    if (inNseSession || chartMeta?.barStatus === "FORMING") {
+      void loadBars(true, true);
+    }
   }, cleanSymbol ? pollMs : null);
 
   // Build Lightweight Charts v5 instance with overlays + separate sub-panes.
@@ -512,6 +526,42 @@ export function InteractiveStockChart({
         }
       }
     }
+    if (priceSeries && supportResistance) {
+      const srSpecs: { price?: number; color: string; title: string; lineStyle?: number }[] = [];
+      if (supportResistance.resistances && supportResistance.resistances.length > 0) {
+        supportResistance.resistances.forEach((r, idx) => {
+          srSpecs.push({ price: r.level, color: "#ef4444", title: r.label || `R${idx + 1}`, lineStyle: 2 });
+        });
+      } else if (supportResistance.resistance) {
+        srSpecs.push({ price: supportResistance.resistance, color: "#ef4444", title: "Resist", lineStyle: 2 });
+      }
+      if (supportResistance.supports && supportResistance.supports.length > 0) {
+        supportResistance.supports.forEach((s, idx) => {
+          srSpecs.push({ price: s.level, color: "#10b981", title: s.label || `S${idx + 1}`, lineStyle: 2 });
+        });
+      } else if (supportResistance.support) {
+        srSpecs.push({ price: supportResistance.support, color: "#10b981", title: "Support", lineStyle: 2 });
+      }
+      if (supportResistance.pivot && Number.isFinite(supportResistance.pivot)) {
+        srSpecs.push({ price: supportResistance.pivot, color: "#f59e0b", title: "PP", lineStyle: 3 });
+      }
+      for (const spec of srSpecs) {
+        if (!spec.price || !Number.isFinite(spec.price) || spec.price <= 0) continue;
+        try {
+          const line = priceSeries.createPriceLine({
+            price: spec.price,
+            color: spec.color,
+            lineWidth: 1,
+            lineStyle: spec.lineStyle ?? 2,
+            axisLabelVisible: true,
+            title: spec.title,
+          } as never);
+          createdLinesRef.current.push({ series: priceSeries, line });
+        } catch {
+          /* ignore */
+        }
+      }
+    }
     if (priceSeries && showObZones && obZones.length > 0) {
       for (const ob of obZones.slice(0, 2)) {
         const obColor = ob.bull ? "#10b981" : "#f43f5e";
@@ -569,7 +619,7 @@ export function InteractiveStockChart({
         /* ignore */
       }
     }
-  }, [hLines, tradePlanLines, drawNonce, showObZones, obZones, primaryOb]);
+  }, [hLines, tradePlanLines, supportResistance, drawNonce, showObZones, obZones, primaryOb]);
 
   // Track native fullscreen changes cleanly.
   useEffect(() => {

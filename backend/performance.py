@@ -356,6 +356,105 @@ def _summarize_trades(trades: list[dict], hold_days: list[int], strategy_name: s
     }
 
 
+def _measure_primitive_strategy(
+    *,
+    universe: str,
+    lookback_days: int,
+    hold_days: list[int],
+    strategy_name: str,
+    start_bar: int,
+    buffer_days: int,
+    detector: Callable[[object, object, object, object, float], dict | None],
+) -> dict:
+    """Shared historical backtest loop delegating per-bar signal detection to canonical primitives."""
+    from backend.signal_primitives import partial_day_volume_ratio
+
+    max_hold = max(hold_days)
+
+    def _analyze_stock(ticker: str, hist) -> list[dict]:
+        opens = hist["Open"].to_numpy(dtype=float)
+        highs = hist["High"].to_numpy(dtype=float)
+        lows = hist["Low"].to_numpy(dtype=float)
+        closes = hist["Close"].to_numpy(dtype=float)
+        volumes = hist["Volume"].fillna(0).to_numpy(dtype=float)
+        dates = hist.index.strftime("%Y-%m-%d")
+        trades = []
+        for i in range(start_bar, len(closes) - max_hold):
+            vol_ratio, _, _ = partial_day_volume_ratio(volumes[: i + 1], float(volumes[i]))
+            sig = detector(opens[: i + 1], highs[: i + 1], lows[: i + 1], closes[: i + 1], vol_ratio)
+            if not sig:
+                continue
+            returns = _build_returns(closes, i, float(closes[i]), hold_days, sig["direction"].lower())
+            if returns:
+                trades.append({
+                    "ticker": ticker,
+                    "date": dates[i],
+                    "direction": sig["direction"],
+                    "entry_price": round(float(closes[i]), 2),
+                    "returns": returns,
+                })
+        return trades
+
+    return _run_strategy(universe, lookback_days + buffer_days, strategy_name, hold_days, _analyze_stock)
+
+
+def measure_donchian_strategy(
+    universe: str = "nifty50",
+    lookback_days: int = 90,
+    hold_days: list[int] = [1, 3, 5],
+) -> dict:
+    """Measure 20-day Donchian channel breakout strategy (with 50d SMA trend filter)."""
+    from backend.signal_primitives import evaluate_donchian_breakout
+
+    return _measure_primitive_strategy(
+        universe=universe,
+        lookback_days=lookback_days,
+        hold_days=hold_days,
+        strategy_name="Donchian Breakout (20d)",
+        start_bar=52,
+        buffer_days=70,
+        detector=lambda _o, h, l, c, vr: evaluate_donchian_breakout(c, h, l, vol_ratio=vr),
+    )
+
+
+def measure_bollinger_reversion_strategy(
+    universe: str = "nifty50",
+    lookback_days: int = 90,
+    hold_days: list[int] = [1, 3, 5],
+) -> dict:
+    """Measure 20-day Bollinger Band mean-reversion strategy with RSI(14) confirmation."""
+    from backend.signal_primitives import evaluate_bollinger_reversion
+
+    return _measure_primitive_strategy(
+        universe=universe,
+        lookback_days=lookback_days,
+        hold_days=hold_days,
+        strategy_name="Bollinger Reversion",
+        start_bar=25,
+        buffer_days=40,
+        detector=lambda o, _h, _l, c, _vr: evaluate_bollinger_reversion(o, c),
+    )
+
+
+def measure_golden_cross_strategy(
+    universe: str = "nifty50",
+    lookback_days: int = 90,
+    hold_days: list[int] = [1, 3, 5],
+) -> dict:
+    """Measure 20/50 SMA Golden/Death Cross cash-equity strategy."""
+    from backend.signal_primitives import evaluate_golden_cross
+
+    return _measure_primitive_strategy(
+        universe=universe,
+        lookback_days=lookback_days,
+        hold_days=hold_days,
+        strategy_name="Golden Cross (20/50)",
+        start_bar=52,
+        buffer_days=70,
+        detector=lambda _o, _h, _l, c, vr: evaluate_golden_cross(c, vol_ratio=vr),
+    )
+
+
 def measure_all_strategies(
     universe: str = "nifty50",
     lookback_days: int = 60,
@@ -368,6 +467,9 @@ def measure_all_strategies(
     results["volume"] = measure_volume_strategy(universe, lookback_days, hold_days=hold_days)
     results["breakout"] = measure_breakout_strategy(universe, lookback_days, hold_days=hold_days)
     results["sr_bounce"] = measure_sr_bounce_strategy(universe, lookback_days, hold_days=hold_days)
+    results["donchian"] = measure_donchian_strategy(universe, lookback_days, hold_days=hold_days)
+    results["bollinger_reversion"] = measure_bollinger_reversion_strategy(universe, lookback_days, hold_days=hold_days)
+    results["golden_cross"] = measure_golden_cross_strategy(universe, lookback_days, hold_days=hold_days)
 
     return {
         "universe": universe,

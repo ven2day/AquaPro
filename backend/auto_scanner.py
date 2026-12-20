@@ -380,10 +380,20 @@ def process_queued_paper_orders(force_fill: bool = False) -> dict[str, Any]:
 
         last_row = hist.iloc[-1]
         bar_date = str(hist.index[-1])[:10]
-        created_date = str(order.get("created_at") or "")[:10]
+        created_raw = str(order.get("created_at") or "").strip()
+        created_date = created_raw[:10]
+        if created_raw:
+            try:
+                from tradingagents.utils.market_calendar import IST
+                dt_c = datetime.fromisoformat(created_raw.replace("Z", "+00:00"))
+                if dt_c.tzinfo is None:
+                    dt_c = dt_c.replace(tzinfo=timezone.utc)
+                created_date = dt_c.astimezone(IST).date().isoformat()
+            except Exception:
+                pass
 
-        # Wait until a newer session bar exists unless user triggers manual/live check.
-        if not force_fill and created_date and bar_date < created_date:
+        # Strictly require a newer trading session bar (never fill on the same bar that staged the order).
+        if not force_fill and created_date and bar_date <= created_date:
             pending += 1
             continue
 

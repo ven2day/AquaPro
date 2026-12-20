@@ -295,20 +295,16 @@ class TechnicalEngine:
             "trending": v > 25,
         }
 
-    # --- RSI ---
+    # --- RSI (Wilder's smoothed) ---
     def _rsi(self, cl: list[float], p: int = 14) -> dict[str, Any]:
+        from backend.signal_primitives import wilder_rsi
+
         if len(cl) < p + 1:
             return {"value": 50.0, "signal": "NEUTRAL", "oversold": False, "overbought": False, "near_oversold": False, "turning_up": False}
-        d = [cl[i] - cl[i - 1] for i in range(1, len(cl))]
-        g = [max(x, 0.0) for x in d[-p:]]
-        l = [abs(min(x, 0.0)) for x in d[-p:]]
-        ag, al = sum(g) / p, sum(l) / p
-        v = 100.0 - (100.0 / (1.0 + ag / al)) if al else 100.0
-        pg = [max(x, 0.0) for x in d[-(p + 1):-1]]
-        pl = [abs(min(x, 0.0)) for x in d[-(p + 1):-1]]
-        pag = sum(pg) / p if len(pg) == p else ag
-        pal = sum(pl) / p if len(pl) == p else al
-        pv = 100.0 - (100.0 / (1.0 + pag / pal)) if pal else 100.0
+        v_opt = wilder_rsi(cl, period=p)
+        v = float(v_opt) if v_opt is not None else 50.0
+        pv_opt = wilder_rsi(cl[:-1], period=p) if len(cl) > p + 1 else v
+        pv = float(pv_opt) if pv_opt is not None else v
         return {
             "value": round(v, 1),
             "signal": "BUY" if v < 30 else "SELL" if v > 70 else "NEUTRAL",
@@ -686,12 +682,21 @@ class TechnicalEngine:
         if price <= 0:
             return {"entry": 0.0, "sl_1atr": 0.0, "sl_2atr": 0.0, "target_1": 0.0, "target_2": 0.0, "rr_ratio": 0.0}
         a = max(atr_val, price * 0.01)
-        sl_1 = round(price - a, 2)
-        sl_2 = round(price - 2 * a, 2)
-        t1 = round(price + 2 * a, 2)
-        t2 = round(price + 3 * a, 2)
-        risk = price - sl_2
-        rr = round((t1 - price) / risk, 2) if risk > 0 else 2.0
+        is_sell = str(rec or "").upper() in ("SELL", "STRONG_SELL")
+        if is_sell:
+            sl_1 = round(price + a, 2)
+            sl_2 = round(price + 2 * a, 2)
+            t1 = round(max(0.05, price - 3 * a), 2)
+            t2 = round(max(0.05, price - 4 * a), 2)
+            risk = sl_2 - price
+            rr = round((price - t1) / risk, 2) if risk > 0 else 1.5
+        else:
+            sl_1 = round(price - a, 2)
+            sl_2 = round(max(0.05, price - 2 * a), 2)
+            t1 = round(price + 3 * a, 2)
+            t2 = round(price + 4 * a, 2)
+            risk = price - sl_2
+            rr = round((t1 - price) / risk, 2) if risk > 0 else 1.5
         return {
             "entry": round(price, 2),
             "sl_1atr": sl_1,
@@ -764,8 +769,15 @@ def analyze_symbol_technicals(
         try:
             from backend.brokers.dhan import dhan_ready, get_dhan_client
             if dhan_ready():
-                result["dhan_indicators"] = get_dhan_client().get_technical_indicators(symbol, timeframe="D")
-                result["data_source"] = "dhan_v2"
+                from backend.fast_store import fast_get, fast_set
+                dhan_cache_key = f"dhan:tech:{symbol.upper()}:D"
+                dhan_ind = None if force_refresh else fast_get(dhan_cache_key)
+                if dhan_ind is None:
+                    dhan_ind = get_dhan_client().get_technical_indicators(symbol, timeframe="D")
+                    if dhan_ind:
+                        fast_set(dhan_cache_key, dhan_ind, ttl_seconds=180)
+                if dhan_ind:
+                    result["dhan_indicators"] = dhan_ind
         except Exception:
             pass
     result.setdefault("data_source", "yfinance")

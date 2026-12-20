@@ -101,6 +101,8 @@ def classify_regime_for_date(target_date: Optional[date] = None) -> dict:
 
     closes = hist["Close"].values
     nifty_close = float(closes[-1])
+    prev_close = float(closes[-2]) if len(closes) >= 2 else nifty_close
+    nifty_change = ((nifty_close / prev_close) - 1.0) * 100.0 if prev_close > 0 else 0.0
     sma_50 = float(np.mean(closes[-50:]))
     sma_200 = float(np.mean(closes[-200:]))
 
@@ -142,6 +144,8 @@ def classify_regime_for_date(target_date: Optional[date] = None) -> dict:
         "date": target.isoformat(),
         "regime": regime,
         "nifty_close": round(nifty_close, 2),
+        "nifty_change": round(nifty_change, 2),
+        "no_trade_zone": bool(regime == "HIGH_VOL" or abs(nifty_change) >= 2.0),
         "sma_50": round(sma_50, 2),
         "sma_200": round(sma_200, 2),
         "annualized_vol_pct": round(current_vol, 2),
@@ -151,8 +155,10 @@ def classify_regime_for_date(target_date: Optional[date] = None) -> dict:
 
 
 def get_current_regime() -> dict:
-    """Convenience wrapper for today's regime."""
-    return classify_regime_for_date(date.today())
+    """Convenience wrapper for today's regime (uses 15-min cached lookup)."""
+    from tradingagents.utils.market_calendar import IST
+
+    return get_cached_regime(datetime.now(IST).date())
 
 
 # --- Caching layer (avoid hammering yfinance for the same date) ---

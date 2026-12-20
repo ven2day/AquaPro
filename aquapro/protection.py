@@ -139,6 +139,8 @@ def evaluate_protection(
     profit_target_pct: float = 12.0,
     partial_sell_pct: float = 6.0,
     min_ai_confidence: int = 65,
+    enforce_hard_stop: bool = False,
+    hard_stop_loss_pct: float = 15.0,
 ) -> dict[str, Any]:
     """8-Layer Capital-Protection Decision Engine."""
     pp = float(position.get("pnl_pct", 0.0))
@@ -190,7 +192,14 @@ def evaluate_protection(
             "L2_NO_TRADE_ZONE",
         )
 
-    # L3: Deep-Loss Bear Market Protection
+    # L3: Hard Stop-Loss (when enabled) or Deep-Loss Bear Market Protection
+    if enforce_hard_stop and cat != "NO_POSITION" and pp <= -abs(hard_stop_loss_pct):
+        return out(
+            "SELL",
+            90,
+            f"L3 Hard Stop — {symbol} drawdown ({pp:.1f}%) breached -{abs(hard_stop_loss_pct):.1f}% max stop-loss cap.",
+            "L3_HARD_STOP",
+        )
     if cat in ("DEEP_LOSS", "VERY_DEEP"):
         if regime == "BEAR":
             return out(

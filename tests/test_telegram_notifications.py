@@ -152,6 +152,53 @@ class TelegramNotificationTests(IsolatedStateTestCase, unittest.TestCase):
         self.assertEqual(result["result"]["message_id"], 10)
         self.assertEqual(urlopen.call_count, 2)
 
+    def test_telegram_bot_auth_guard_commands_and_kill_switch(self):
+        from backend.auto_sell import get_auto_sell_config, save_auto_sell_config
+        from backend.db import get_setting
+        from backend.notifications.telegram import save_telegram_settings
+        from backend.notifications.telegram_bot import dispatch_telegram_command, poll_telegram_once
+
+        save_telegram_settings("123456789:AATESTTOKEN", "987654321", enabled=True, commands_enabled=True)
+        save_auto_sell_config({"enabled": True})
+        self.assertTrue(get_auto_sell_config()["enabled"])
+
+        # Unauthorized chat cannot trigger /kill or read portfolio
+        self.assertIsNone(dispatch_telegram_command("/kill", "111111111"))
+        self.assertTrue(get_auto_sell_config()["enabled"])
+
+        # Authorized /kill pauses Auto-Sell immediately; /resume re-enables
+        kill_msg = dispatch_telegram_command("/kill", "987654321")
+        self.assertIn("EMERGENCY KILL TRIGGERED", kill_msg or "")
+        self.assertFalse(get_auto_sell_config()["enabled"])
+
+        resume_msg = dispatch_telegram_command("/resume", "987654321")
+        self.assertIn("Auto-Sell Resumed", resume_msg or "")
+        self.assertTrue(get_auto_sell_config()["enabled"])
+
+        # Telemetry commands return structured HTML digests
+        self.assertIn("AquaPro System Status", dispatch_telegram_command("/status", "987654321") or "")
+        self.assertIn("Forward Strategy Leaderboard", dispatch_telegram_command("/leaderboard", "987654321") or "")
+        self.assertIn("Portfolio", dispatch_telegram_command("/positions", "987654321") or "")
+        self.assertIn("Forward Strategy Leaderboard", dispatch_telegram_command("/report", "987654321") or "")
+
+        # Polling getUpdates filters unauthorized messages and advances offset cleanly
+        updates_payload = [
+            {"update_id": 100, "message": {"chat": {"id": "111111111"}, "text": "/kill"}},
+            {"update_id": 101, "message": {"chat": {"id": "987654321"}, "text": "/status@aquapro_bot"}},
+        ]
+        with (
+            patch("backend.notifications.telegram_bot._fetch_updates", return_value=updates_payload),
+            patch("backend.notifications.telegram_bot.send_html_message") as send_mock,
+        ):
+            poll_res = poll_telegram_once()
+
+        self.assertEqual(poll_res["status"], "ok")
+        self.assertEqual(poll_res["processed"], 2)
+        self.assertEqual(poll_res["replies_sent"], 1)
+        self.assertTrue(get_auto_sell_config()["enabled"])
+        self.assertEqual(get_setting("telegram_last_update_id"), "101")
+        self.assertEqual(send_mock.call_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

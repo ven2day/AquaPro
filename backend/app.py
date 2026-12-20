@@ -21,6 +21,7 @@ from backend.db import ensure_db, get_db
 from backend.auth import AuthMiddleware, allowed_origins
 from backend.routers import market_data, analysis, watchlist, strategies, scanner, performance, recommender, settings as settings_router, news as news_router, simulation as simulation_router, insights as insights_router, fii_dii as fii_dii_router, calendar as calendar_router, concentration as concentration_router, daily_verdict as daily_verdict_router, signal_performance as signal_performance_router, verdict_calibration as verdict_calibration_router, regime as regime_router, confidence_calibration as confidence_calibration_router, shadow_trades as shadow_trades_router, memory as memory_router, auth as auth_router, equity_portfolio as equity_portfolio_router, positions as positions_router, telegram as telegram_router, aquapro as aquapro_router, dhan as dhan_router, kite as kite_router, auto_scanner as auto_scanner_router, orderblocks as orderblocks_router, universes as universes_router, predictor as predictor_router
 from backend.auto_scanner import start_auto_scanner_loop, stop_auto_scanner_loop
+from backend.auto_sell import start_auto_sell_loop, stop_auto_sell_loop
 from backend.market_cache import start_live_cache_refresher, stop_live_cache_refresher
 from backend.settings_manager import load_api_keys_into_env, apply_llm_config_to_default
 from tradingagents.utils.ticker import InvalidTickerError
@@ -36,21 +37,54 @@ async def lifespan(app: FastAPI):
     # Auto-authenticate DhanHQ v2 if totp_pin credentials are configured
     from backend.brokers.dhan_auth import ensure_dhan_token_on_startup
     ensure_dhan_token_on_startup()
+    from backend.notifications.telegram_bot import start_telegram_bot_loop, stop_telegram_bot_loop
+
     start_live_cache_refresher()
     start_auto_scanner_loop()
+    start_auto_sell_loop()
+    start_telegram_bot_loop()
     if not os.environ.get("PYTEST_CURRENT_TEST"):
         import threading
         from backend.cyclical import warm_cyclical_caches
         from backend.nse_delivery import ensure_delivery_cache_warm
+        from backend.sector_radar import warm_sector_radar_cache
 
         def _warm_all():
+            import time as _t
+
+            _t.sleep(2.0)
             warm_cyclical_caches()
             ensure_delivery_cache_warm(min_dates=10)
+            warm_sector_radar_cache()
+            try:
+                from backend.symbol_backtest import warm_universe_audit_cache
+                warm_universe_audit_cache()
+            except Exception:
+                pass
+            try:
+                from backend.routers.orderblocks import get_orderblock_terminal
+                for _ob_iv in ("1d", "15m"):
+                    get_orderblock_terminal(
+                        universe="unified",
+                        interval=_ob_iv,
+                        sort="SETUP_SCORE",
+                        side="ALL",
+                        sector="ALL",
+                        min_agree=0,
+                        min_quality=0,
+                        top_n=20,
+                        force_refresh=False,
+                        use_tredye=True,
+                    )
+            except Exception:
+                pass
 
         threading.Thread(target=_warm_all, name="warm-startup-caches", daemon=True).start()
     try:
         yield
     finally:
+        stop_telegram_bot_loop()
+        stop_auto_sell_loop()
         stop_auto_scanner_loop()
         stop_live_cache_refresher()
 

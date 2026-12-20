@@ -9,6 +9,8 @@ For each stock in the universe:
 
 import math
 import os
+import threading
+from typing import Any
 import yfinance as yf
 import numpy as np
 from datetime import datetime, timezone
@@ -16,8 +18,10 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from backend.scanner import NIFTY_50, NIFTY_100, BSE_250, UNIVERSES
 from backend.market_cache import (
     _ttl_seconds,
+    get_cached_history_only,
     get_history,
     is_bar_date_stale,
+    normalize_yf_symbol,
     peek_history_meta,
     prefetch_histories,
 )
@@ -26,6 +30,14 @@ from backend.orderblocks import (
     compute_volume_profile_metrics,
     evaluate_flow_confluence,
     locate_actionable_order_block,
+)
+from backend.signal_primitives import (
+    classify_gap,
+    close_breakout_status,
+    compute_atr14,
+    partial_day_volume_ratio,
+    prior_sr_bounds,
+    wilder_rsi,
 )
 from tradingagents.utils.market_calendar import IST
 
@@ -72,35 +84,32 @@ DEFAULT_WEIGHTS = {
 _ACTIVE_WEIGHTS: dict[str, float] = dict(DEFAULT_WEIGHTS)
 
 
-def _refresh_active_weights() -> None:
-    """Pull tuned overrides (if any) from settings into _ACTIVE_WEIGHTS.
+def _refresh_active_weights() -> tuple[dict[str, float], str | None]:
+    """Pull tuned overrides (if any) from settings and return `(weights, regime)`.
 
     Three-layer merge:
         1. DEFAULT_WEIGHTS (hardcoded baseline)
         2. recommender_tuned_weights (Tier 1.1: global signal tuning)
         3. recommender_regime_weights[current_regime] (Tier 4.1: conditional)
-
-    Layer 3 only applies if the user has persisted regime overrides AND the
-    classifier returns a known regime. Falls back gracefully if either is missing.
-
-    Imported lazily to avoid circular import (signal_performance imports
-    DEFAULT_WEIGHTS from this module).
     """
     global _ACTIVE_WEIGHTS, _ACTIVE_REGIME
     try:
         from backend.signal_performance import get_active_weights_for_regime
-        # Detect current regime (best-effort)
         current_regime = None
         try:
             from backend.market_regime import get_current_regime
             current_regime = (get_current_regime() or {}).get("regime")
         except Exception:
             pass
+        weights = get_active_weights_for_regime(current_regime)
         _ACTIVE_REGIME = current_regime
-        _ACTIVE_WEIGHTS = get_active_weights_for_regime(current_regime)
+        _ACTIVE_WEIGHTS = weights
+        return weights, current_regime
     except Exception:
-        _ACTIVE_WEIGHTS = dict(DEFAULT_WEIGHTS)
+        weights = dict(DEFAULT_WEIGHTS)
+        _ACTIVE_WEIGHTS = weights
         _ACTIVE_REGIME = None
+        return weights, None
 
 
 # Tracks the regime that produced the currently-loaded weights, surfaced in
@@ -131,25 +140,7 @@ def _sanitize_json_safe(obj):
 
 def _compute_rsi(closes, period=14):
     """Wilder's smoothed RSI calculation guarded against NaN/Inf values."""
-    arr = np.asarray(closes, dtype=float)
-    arr = arr[np.isfinite(arr)]
-    if len(arr) < period + 1:
-        return None
-    deltas = np.diff(arr)
-    gains = np.where(deltas > 0, deltas, 0.0)
-    losses = np.where(deltas < 0, -deltas, 0.0)
-    avg_g = float(np.mean(gains[:period]))
-    avg_l = float(np.mean(losses[:period]))
-    for i in range(period, len(deltas)):
-        avg_g = (avg_g * (period - 1) + float(gains[i])) / period
-        avg_l = (avg_l * (period - 1) + float(losses[i])) / period
-    if not math.isfinite(avg_g) or not math.isfinite(avg_l):
-        return None
-    if avg_l <= 1e-12:
-        return 100.0 if avg_g > 0 else 50.0
-    rs = avg_g / avg_l
-    val = 100.0 - 100.0 / (1.0 + rs)
-    return val if math.isfinite(val) else None
+    return wilder_rsi(closes, period=period)
 
 
 def _normalize_interval(interval: str | None) -> str:
@@ -230,11 +221,26 @@ def build_plain_summary(direction: str, signals: list[dict]) -> str:
     return " · ".join(parts)
 
 
+_RECOMMEND_LOCKS_GUARD = threading.Lock()
+_RECOMMEND_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _get_recommend_lock(key: str) -> threading.Lock:
+    with _RECOMMEND_LOCKS_GUARD:
+        lock = _RECOMMEND_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _RECOMMEND_LOCKS[key] = lock
+        return lock
+
+
 def _analyze_stock(
     ticker: str,
     force_refresh: bool = False,
     interval: str = "1d",
     include_forming: bool = True,
+    weights_override: dict[str, float] | None = None,
+    prefetched_hist: object = None,
 ) -> dict | None:
     """Analyze a single stock and return signals + score + data freshness."""
     try:
@@ -242,10 +248,14 @@ def _analyze_stock(
         is_intraday = iv in ("2h", "4h")
         hist_period = "6mo" if is_intraday else "1y"
         bar_unit = iv if is_intraday else "d"
-        weights = DEFAULT_WEIGHTS if is_intraday else _ACTIVE_WEIGHTS
+        weights = dict(weights_override) if weights_override is not None else (DEFAULT_WEIGHTS if is_intraday else _ACTIVE_WEIGHTS)
         symbol = ticker if ("." in ticker or ticker.startswith("^")) else f"{ticker}.NS"
         real_mc = getattr(get_history, "__module__", "") == "backend.market_cache"
-        if real_mc:
+        if prefetched_hist is not None:
+            from backend.market_cache import is_bar_forming
+            hist = prefetched_hist
+            meta = peek_history_meta(symbol, period=hist_period, interval=iv) if real_mc else None
+        elif real_mc:
             from backend.market_cache import get_history_meta, is_bar_forming
             hist, meta = get_history_meta(
                 symbol,
@@ -304,80 +314,60 @@ def _analyze_stock(
         ):
             return None
         current_volume = float(volumes[-1])
-        avg_volume = float(np.mean(volumes[-21:-1])) if len(volumes) >= 21 else float(np.mean(volumes[:-1]))
-        if not math.isfinite(avg_volume):
-            avg_volume = 0.0
-        # For forming 1d bars during NSE hours, scale partial-day volume by elapsed session fraction (capped at 4x)
-        effective_volume = current_volume
-        if not is_intraday and bar_is_forming and current_volume > 0:
-            now_ist_dt = datetime.now(timezone.utc).astimezone(IST)
-            mins_open = max(15, (now_ist_dt.hour * 60 + now_ist_dt.minute) - (9 * 60 + 15))
-            if 15 <= mins_open < 375:
-                effective_volume = current_volume * min(4.0, 375.0 / mins_open)
+        vol_ratio, avg_volume, effective_volume = partial_day_volume_ratio(
+            volumes,
+            current_volume,
+            is_intraday=is_intraday,
+            bar_is_forming=bar_is_forming,
+        )
 
         signals = []
-        score = 0
+        score = 0.0
         direction = "NEUTRAL"
 
         # === GAP ANALYSIS ===
-        gap_pct = (current_open - prev_close) / prev_close * 100
-        if abs(gap_pct) >= 2.0:
-            if gap_pct > 0:
-                if current_close <= prev_close:
-                    # Gap up that filled/faded below prior close = bearish fade
-                    score += weights["gap_up_open"]
-                    signals.append({"type": "Gap Up (Filled / Fade)", "direction": "FADE", "value": f"+{gap_pct:.2f}% faded", "weight": weights["gap_up_open"]})
-                else:
-                    # Gap up that held above prior close = bullish continuation
-                    score += weights["gap_up_filled"]
-                    signals.append({"type": "Gap Up (Held)", "direction": "BULLISH", "value": f"+{gap_pct:.2f}%", "weight": weights["gap_up_filled"]})
-            else:
-                if current_close >= prev_close:
-                    score += weights["gap_down_filled"]
-                    signals.append({"type": "Gap Down (Filled - Reversal)", "direction": "BULLISH", "value": f"{gap_pct:.2f}%", "weight": weights["gap_down_filled"]})
-                else:
-                    score += weights["gap_down_open"]
-                    signals.append({"type": "Gap Down (Unfilled)", "direction": "FADE", "value": f"{gap_pct:.2f}%", "weight": weights["gap_down_open"]})
+        gap_info = classify_gap(current_open, current_close, prev_close, min_gap_pct=2.0)
+        if gap_info:
+            w = float(weights[gap_info["weight_key"]])
+            score += w
+            signals.append({
+                "type": gap_info["type"],
+                "direction": gap_info["direction"],
+                "value": gap_info["value"],
+                "weight": w,
+            })
 
         # === VOLUME SPIKE ===
-        if avg_volume > 0 and effective_volume > 0:
-            vol_ratio = effective_volume / avg_volume
-            if vol_ratio >= 2.0:
-                price_change = (current_close - prev_close) / prev_close * 100
-                if price_change > 0.5 and current_close >= current_open:
-                    score += weights["volume_bullish"]
-                    signals.append({"type": "Volume Spike (Bullish)", "direction": "BULLISH", "value": f"{vol_ratio:.1f}x avg", "weight": weights["volume_bullish"]})
-                elif price_change < -0.5 and current_close <= current_open:
-                    score += weights["volume_bearish"]
-                    signals.append({"type": "Volume Spike (Bearish)", "direction": "BEARISH", "value": f"{vol_ratio:.1f}x avg", "weight": weights["volume_bearish"]})
+        if avg_volume > 0 and effective_volume > 0 and vol_ratio >= 2.0:
+            price_change = (current_close - prev_close) / prev_close * 100
+            if price_change > 0.5 and current_close >= current_open:
+                score += weights["volume_bullish"]
+                signals.append({"type": "Volume Spike (Bullish)", "direction": "BULLISH", "value": f"{vol_ratio:.1f}x avg", "weight": weights["volume_bullish"]})
+            elif price_change < -0.5 and current_close <= current_open:
+                score += weights["volume_bearish"]
+                signals.append({"type": "Volume Spike (Bearish)", "direction": "BEARISH", "value": f"{vol_ratio:.1f}x avg", "weight": weights["volume_bearish"]})
 
-        # === BREAKOUT (require close beyond N-bar level, not just upper/lower wick) ===
-        n_day_high = float(np.max(highs[-21:-1]))  # 20-bar high excluding current bar
-        n_day_low = float(np.min(lows[-21:-1]))
-        if current_close > n_day_high:
-            vol_ratio = effective_volume / avg_volume if (avg_volume > 0 and effective_volume > 0) else 1.0
-            breakout_pct = (current_close - n_day_high) / n_day_high * 100
-            if vol_ratio >= 1.5:
-                score += weights["breakout_vol_confirmed"]
-                signals.append({"type": "Breakout (Volume Confirmed)", "direction": "BULLISH", "value": f"+{breakout_pct:.2f}% above 20{bar_unit} high", "weight": weights["breakout_vol_confirmed"]})
-            else:
-                score += weights["breakout_weak"]
-                signals.append({"type": "Breakout (Weak Volume)", "direction": "BULLISH", "value": f"+{breakout_pct:.2f}% above 20{bar_unit} high", "weight": weights["breakout_weak"]})
-        elif current_close < n_day_low:
-            breakdown_pct = (current_close - n_day_low) / n_day_low * 100
-            score += weights["breakdown_support"]
-            signals.append({"type": "Breakdown Below Support", "direction": "BEARISH", "value": f"{breakdown_pct:.2f}% below 20{bar_unit} low", "weight": weights["breakdown_support"]})
+        # === BREAKOUT (close beyond strictly prior 20-bar high/low; zero-volume cannot confirm) ===
+        brk_info = close_breakout_status(current_close, highs, lows, vol_ratio, lookback=20, bar_unit=bar_unit)
+        if brk_info:
+            w = float(weights[brk_info["weight_key"]])
+            score += w
+            signals.append({
+                "type": brk_info["type"],
+                "direction": brk_info["direction"],
+                "value": brk_info["value"],
+                "weight": w,
+            })
 
-        # === SUPPORT/RESISTANCE PROXIMITY ===
-        recent_high = float(np.max(highs[-60:]))
-        recent_low = float(np.min(lows[-60:]))
+        # === SUPPORT/RESISTANCE PROXIMITY (strictly prior 60 bars so breakouts don't self-penalize) ===
+        recent_high, recent_low = prior_sr_bounds(highs, lows, lookback=60)
         distance_to_high = (recent_high - current_close) / current_close * 100
         distance_to_low = (current_close - recent_low) / current_close * 100
 
-        if distance_to_low < 2.0:  # Within 2% of 60-bar low
+        if 0.0 <= distance_to_low < 2.0:  # Within 2% above prior 60-bar low
             score += weights["near_support"]
             signals.append({"type": "Near Major Support", "direction": "BULLISH", "value": f"{distance_to_low:.1f}% above low", "weight": weights["near_support"]})
-        elif distance_to_high < 2.0:  # Within 2% of 60-bar high
+        elif 0.0 <= distance_to_high < 2.0:  # Within 2% below prior 60-bar high
             score += weights["near_resistance"]
             signals.append({"type": "Near Major Resistance", "direction": "BEARISH", "value": f"{distance_to_high:.1f}% below high", "weight": weights["near_resistance"]})
 
@@ -393,23 +383,36 @@ def _analyze_stock(
         else:
             rsi = None
 
-        # === CYCLICAL (MONTHLY — true monthly returns when >= 2 years available) ===
+        # === CYCLICAL (MONTHLY — require >=2 completed historical years of this month) ===
         if not is_intraday and hasattr(hist.index, "month"):
-            current_month = datetime.now(IST).month
-            monthly_closes = hist["Close"].groupby([hist.index.year, hist.index.month]).agg(["first", "last"])
-            monthly_rets = ((monthly_closes["last"] / monthly_closes["first"]) - 1.0) * 100.0
-            month_samples = [
-                float(ret) for (yr, mo), ret in monthly_rets.items()
-                if mo == current_month and math.isfinite(ret)
-            ]
-            if len(month_samples) >= 2:
-                avg_month_return = float(np.mean(month_samples))
-                if avg_month_return > 1.5:
-                    score += weights["cyclical_bullish"]
-                    signals.append({"type": "Cyclical (Bullish Month)", "direction": "BULLISH", "value": f"+{avg_month_return:.2f}% avg ({len(month_samples)}y)", "weight": weights["cyclical_bullish"]})
-                elif avg_month_return < -1.5:
-                    score += weights["cyclical_bearish"]
-                    signals.append({"type": "Cyclical (Bearish Month)", "direction": "BEARISH", "value": f"{avg_month_return:.2f}% avg ({len(month_samples)}y)", "weight": weights["cyclical_bearish"]})
+            now_ist_dt = datetime.now(IST)
+            current_month = now_ist_dt.month
+            current_year = now_ist_dt.year
+            cyc_hist = hist
+            if real_mc:
+                try:
+                    df_5y = get_cached_history_only(symbol, period="5y", interval="1d")
+                    if df_5y is not None and len(df_5y) >= 400:
+                        cyc_hist = df_5y
+                except Exception:
+                    pass
+            if hasattr(cyc_hist.index, "month"):
+                monthly_closes = cyc_hist["Close"].groupby([cyc_hist.index.year, cyc_hist.index.month]).agg(["first", "last"])
+                monthly_rets = ((monthly_closes["last"] / monthly_closes["first"]) - 1.0) * 100.0
+                month_samples = [
+                    float(ret) for (yr, mo), ret in monthly_rets.items()
+                    if mo == current_month
+                    and not (yr == current_year and now_ist_dt.day < 25)
+                    and math.isfinite(ret)
+                ]
+                if len(month_samples) >= 2:
+                    avg_month_return = float(np.mean(month_samples))
+                    if avg_month_return > 1.5:
+                        score += weights["cyclical_bullish"]
+                        signals.append({"type": "Cyclical (Bullish Month)", "direction": "BULLISH", "value": f"+{avg_month_return:.2f}% avg ({len(month_samples)}y)", "weight": weights["cyclical_bullish"]})
+                    elif avg_month_return < -1.5:
+                        score += weights["cyclical_bearish"]
+                        signals.append({"type": "Cyclical (Bearish Month)", "direction": "BEARISH", "value": f"{avg_month_return:.2f}% avg ({len(month_samples)}y)", "weight": weights["cyclical_bearish"]})
 
         # === TREND (Moving Averages) & HORIZON CLASSIFICATION ===
         sma20 = float(np.mean(closes[-20:])) if len(closes) >= 20 else current_close
@@ -418,15 +421,7 @@ def _analyze_stock(
         sma200 = float(np.mean(closes[-200:])) if len(closes) >= 200 else None
 
         # 14-day ATR for tomorrow entry/SL/target sizing
-        if len(closes) >= 15:
-            prev_c = closes[-15:-1]
-            tr = np.maximum(
-                highs[-14:] - lows[-14:],
-                np.maximum(np.abs(highs[-14:] - prev_c), np.abs(lows[-14:] - prev_c)),
-            )
-            atr14 = float(np.mean(tr))
-        else:
-            atr14 = max(current_close * 0.015, float(current_high - current_low))
+        atr14 = compute_atr14(highs, lows, closes, period=14)
 
         trend_baseline = sma200 if sma200 is not None else sma100
         if sma200 is not None:
@@ -447,7 +442,7 @@ def _analyze_stock(
 
         # Separate Short-Term (1-15d breakout/volume/swing) vs Long-Term (positional trend) scores
         st_types = {
-            "Gap Up (Filled)", "Gap Down (Filled - Reversal)",
+            "Gap Up (Held)", "Gap Up (Filled)", "Gap Down (Filled - Reversal)",
             "Volume Spike (Bullish)", "Breakout (Volume Confirmed)",
             "Breakout (Weak Volume)", "Near Major Support", "RSI Oversold",
         }
@@ -529,9 +524,15 @@ def _analyze_stock(
         else:
             direction = "NEUTRAL"
 
-        # Count aligned signals
-        bullish_signals = [s for s in signals if s["direction"] == "BULLISH"]
-        bearish_signals = [s for s in signals if s["direction"] == "BEARISH"]
+        # Count only weighted (non-evidence-only) aligned signals
+        bullish_signals = [
+            s for s in signals
+            if s.get("direction") == "BULLISH" and not s.get("evidence_only") and abs(float(s.get("weight") or 0.0)) > 1e-9
+        ]
+        bearish_signals = [
+            s for s in signals
+            if s.get("direction") in ("BEARISH", "FADE") and not s.get("evidence_only") and abs(float(s.get("weight") or 0.0)) > 1e-9
+        ]
 
         # Confidence: based on number of aligned signals AND score magnitude
         aligned_count = max(len(bullish_signals), len(bearish_signals))
@@ -638,8 +639,12 @@ def _analyze_stock(
 def _recompute_classification(result: dict, new_score: float) -> dict:
     """Centralized post-overlay classification for direction, confidence, and probability."""
     sigs = result.get("signals") or []
-    bull_count = sum(1 for s in sigs if s.get("direction") == "BULLISH")
-    bear_count = sum(1 for s in sigs if s.get("direction") in ("BEARISH", "FADE"))
+    weighted = [
+        s for s in sigs
+        if not s.get("evidence_only") and abs(float(s.get("weight") or 0.0)) > 1e-9
+    ]
+    bull_count = sum(1 for s in weighted if s.get("direction") == "BULLISH")
+    bear_count = sum(1 for s in weighted if s.get("direction") in ("BEARISH", "FADE"))
     result["bullish_signal_count"] = bull_count
     result["bearish_signal_count"] = bear_count
 
@@ -694,6 +699,25 @@ def _rebuild_trade_plan(result: dict) -> dict:
 
     entry_limit = round(price, 2)
     is_bull = float(result.get("score") or 0.0) >= 0
+
+    # Re-align primary order_block if overlays flipped the score direction
+    ob_zones = result.get("order_block_zones") or []
+    if ob_zones:
+        want_dir = "BULLISH" if is_bull else "BEARISH"
+        cur_ob = result.get("order_block")
+        if not isinstance(cur_ob, dict) or cur_ob.get("dir") != want_dir:
+            matching = [
+                z for z in ob_zones
+                if isinstance(z, dict)
+                and z.get("dir") == want_dir
+                and not z.get("invalidated")
+                and (
+                    (is_bull and float(z.get("mid") or price) <= price * 1.03)
+                    or (not is_bull and float(z.get("mid") or price) >= price * 0.97)
+                )
+            ]
+            result["order_block"] = matching[0] if matching else None
+            tp["ob_stop_loss"] = result["order_block"].get("ob_sl") if result["order_block"] else None
 
     if is_bull:
         entry_zone_low = round(max(recent_low, price - (0.35 if is_intraday else 0.5) * atr14), 2)
@@ -883,63 +907,118 @@ def recommend(
         and total_capital == 500000
         and apply_dhan_intel is not False
     )
-    if use_fast and not force_refresh:
-        cached_payload = fast_get(fast_key)
-        if (
+    def _is_cached_usable(cached_payload: Any) -> bool:
+        if not (
             isinstance(cached_payload, dict)
             and cached_payload.get("universe") == universe
             and cached_payload.get("interval", "1d") == iv
         ):
-            serve_cached = True
-            if live:
-                df_meta = cached_payload.get("data_freshness") or {}
-                ts_str = str(df_meta.get("newest_fetched_at") or df_meta.get("refreshed_at") or "")
+            return False
+        if not live:
+            return True
+        df_meta = cached_payload.get("data_freshness") or {}
+        ts_str = str(df_meta.get("newest_fetched_at") or df_meta.get("refreshed_at") or "")
+        age_sec = None
+        if ts_str:
+            try:
+                dt_ts = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
+                if dt_ts.tzinfo is None:
+                    dt_ts = dt_ts.replace(tzinfo=timezone.utc)
+                age_sec = (datetime.now(timezone.utc) - dt_ts).total_seconds()
+            except Exception:
                 age_sec = None
-                if ts_str:
-                    try:
-                        dt_ts = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
-                        if dt_ts.tzinfo is None:
-                            dt_ts = dt_ts.replace(tzinfo=timezone.utc)
-                        age_sec = (datetime.now(timezone.utc) - dt_ts).total_seconds()
-                    except Exception:
-                        age_sec = None
-                if market_open_now and (age_sec is None or age_sec >= 50.0):
-                    serve_cached = False
-                elif not market_open_now and (
-                    int(df_meta.get("stale_count") or 0) > 0
-                    or int(df_meta.get("failed_count") or 0) > 0
-                ):
-                    try:
-                        cov = get_data_freshness_report(universe=universe, period=hist_period, interval=iv).get("universe_coverage", {})
-                        if int(cov.get("expired_ttl_symbols") or 0) > 0 or int(cov.get("missing_symbols") or 0) > 0:
-                            serve_cached = False
-                    except Exception:
-                        pass
-            if serve_cached:
-                return cached_payload
-    if force_refresh:
-        fast_invalidate("recommend:")
-        fast_invalidate("daily_verdict")
+        if market_open_now and (age_sec is None or age_sec >= 50.0):
+            return False
+        if not market_open_now and (age_sec is None or age_sec >= 120.0) and int(df_meta.get("stale_count") or 0) > 0:
+            try:
+                cov = get_data_freshness_report(universe=universe, period=hist_period, interval=iv).get("universe_coverage", {})
+                if int(cov.get("expired_ttl_symbols") or 0) > 0:
+                    return False
+            except Exception:
+                pass
+        return True
 
-    # Refresh learned weight overrides from settings before scoring daily bars
+    if use_fast and not force_refresh:
+        cached_payload = fast_get(fast_key)
+        if _is_cached_usable(cached_payload):
+            return cached_payload
+
+    lock = _get_recommend_lock(fast_key)
+    with lock:
+        if use_fast and not force_refresh:
+            cached_payload = fast_get(fast_key)
+            if _is_cached_usable(cached_payload):
+                return cached_payload
+        if force_refresh:
+            fast_invalidate("recommend:")
+            fast_invalidate("daily_verdict")
+
+        return _recommend_uncached(
+            universe=universe,
+            min_signals=min_signals,
+            apply_market_bias=apply_market_bias,
+            apply_event_filter=apply_event_filter,
+            apply_concentration_check=apply_concentration_check,
+            total_capital=total_capital,
+            force_refresh=force_refresh,
+            iv=iv,
+            is_intraday=is_intraday,
+            hist_period=hist_period,
+            include_forming=include_forming,
+            apply_dhan_intel=apply_dhan_intel,
+            live=live,
+            market_open_now=market_open_now,
+            real_mc=real_mc,
+            fast_key=fast_key,
+            use_fast=use_fast,
+        )
+
+
+def _recommend_uncached(
+    *,
+    universe: str,
+    min_signals: int,
+    apply_market_bias: bool,
+    apply_event_filter: bool,
+    apply_concentration_check: bool,
+    total_capital: float,
+    force_refresh: bool,
+    iv: str,
+    is_intraday: bool,
+    hist_period: str,
+    include_forming: bool,
+    apply_dhan_intel: bool | None,
+    live: bool,
+    market_open_now: bool,
+    real_mc: bool,
+    fast_key: str,
+    use_fast: bool,
+) -> dict:
+    from backend.fast_store import fast_set
+    from backend.market_cache import _ttl_seconds, expected_latest_trading_day
+
+    # Refresh learned weight overrides locally per request to avoid concurrent global race
     if not is_intraday:
-        _refresh_active_weights()
+        active_weights, active_regime = _refresh_active_weights()
+    else:
+        active_weights, active_regime = dict(DEFAULT_WEIGHTS), None
 
     from backend.universe_store import get_symbol_provenance, resolve_universe_tickers
 
     prov = get_symbol_provenance(base_universes=UNIVERSES)
     stocks = resolve_universe_tickers(universe, base_universes=UNIVERSES, default_key="nifty100")
+    prefetched_map: dict = {}
     if real_mc:
         # Batch-load SQLite frames or download missing/forced in one shot
         live_ttl = 55 if (live and market_open_now and not force_refresh) else None
-        prefetch_histories(
+        prefetched_map = prefetch_histories(
             stocks,
             period=hist_period,
             interval=iv,
             ttl_seconds=live_ttl,
             max_workers=8,
             force_refresh=force_refresh,
-        )
+        ) or {}
 
     all_results = []
     analyzed_results = []
@@ -976,11 +1055,21 @@ def recommend(
 
     final_by_ticker: dict[str, dict] = {}
     with ThreadPoolExecutor(max_workers=10) as executor:
-        # When force_refresh warmed the cache via prefetch_histories, analyze cleanly
+        # Pass prefetched DataFrames directly when available so _analyze_stock never re-resamples or stalls on missing tickers
+        def _prefetched_for(tkr: str):
+            if not prefetched_map:
+                return None
+            return prefetched_map.get(normalize_yf_symbol(tkr))
+
         futures = {
-            executor.submit(_analyze_stock, ticker, False, iv, include_forming): ticker
+            executor.submit(_analyze_stock, ticker, False, iv, include_forming, active_weights, _prefetched_for(ticker)): ticker
             for ticker in stocks
+            if not (real_mc and prefetched_map and _prefetched_for(ticker) is None)
         }
+        if real_mc and prefetched_map:
+            for ticker in stocks:
+                if _prefetched_for(ticker) is None:
+                    failed_symbols.append(ticker)
         for f in as_completed(futures):
             sym_tkr = futures[f]
             result = f.result()
@@ -989,7 +1078,10 @@ def recommend(
                 continue
             t_upper = str(result.get("ticker") or sym_tkr).upper()
             csv_membership = prov["custom_symbol_to_lists"].get(t_upper, [])
+            result["in_nifty50"] = t_upper in (prov.get("nifty50_set") or set())
             result["in_nifty100"] = t_upper in prov["nifty100_set"]
+            result["in_619_csv"] = t_upper in (prov.get("sector619_set") or set())
+            result["sector"] = (prov.get("ticker_to_sector") or {}).get(t_upper)
             result["in_custom_csv"] = len(csv_membership) > 0
             result["csv_lists"] = csv_membership
             analyzed_results.append(result)
@@ -1002,10 +1094,9 @@ def recommend(
     if use_dhan_intel and final_by_ticker:
         try:
             from backend.dhan_intelligence import enrich_universe_with_dhan_intelligence
-            active_w = DEFAULT_WEIGHTS if is_intraday else _ACTIVE_WEIGHTS
             dhan_intelligence_summary = enrich_universe_with_dhan_intelligence(
                 final_by_ticker,
-                weights=active_w,
+                weights=active_weights,
                 interval=iv,
                 force_refresh=force_refresh,
             )
@@ -1063,7 +1154,8 @@ def recommend(
                     result = _apply_concentration_filter(result, conc_check)
                 except Exception:
                     pass
-            all_results.append(result)
+            if result.get("direction") != "NEUTRAL":
+                all_results.append(result)
 
         _rebuild_trade_plan(result)
         result["strategy_tags"] = extract_strategy_tags(result.get("signals") or [])
@@ -1086,6 +1178,7 @@ def recommend(
 
     universe_breakdown = {
         "total_symbols": len(stocks),
+        "nifty50_symbols": sum(1 for t in stocks if str(t).upper() in (prov.get("nifty50_set") or set())),
         "nifty100_symbols": sum(1 for t in stocks if str(t).upper() in prov["nifty100_set"]),
         "custom_csv_symbols": sum(1 for t in stocks if str(t).upper() in prov["custom_symbol_to_lists"]),
         "custom_lists_count": prov["custom_lists_count"],
@@ -1111,8 +1204,8 @@ def recommend(
     if not is_intraday:
         try:
             from backend.signal_performance import get_regime_weights
-            if _ACTIVE_REGIME:
-                regime_weight_count = len(get_regime_weights().get(_ACTIVE_REGIME, {}))
+            if active_regime:
+                regime_weight_count = len(get_regime_weights().get(active_regime, {}))
         except Exception:
             pass
 
@@ -1179,7 +1272,7 @@ def recommend(
         "market_bias": market_bias,
         "today_market_events": today_market_events,
         "concentration_summary": concentration_summary,
-        "active_regime": _ACTIVE_REGIME,
+        "active_regime": active_regime,
         "regime_weight_overrides_active": regime_weight_count,
         "dhan_intelligence": dhan_intelligence_summary,
         "swing_predictor": swing_predictor_summary,
@@ -1228,13 +1321,16 @@ def recommend_single(
     iv = _normalize_interval(interval)
     is_intraday = iv in ("2h", "4h")
     if not is_intraday:
-        _refresh_active_weights()
+        active_weights, _ = _refresh_active_weights()
+    else:
+        active_weights = dict(DEFAULT_WEIGHTS)
 
     result = _analyze_stock(
         ticker,
         force_refresh=force_refresh,
         interval=iv,
         include_forming=include_forming,
+        weights_override=active_weights,
     )
     if not result:
         return None
@@ -1247,10 +1343,9 @@ def recommend_single(
     if use_dhan_intel:
         try:
             from backend.dhan_intelligence import enrich_universe_with_dhan_intelligence
-            active_w = DEFAULT_WEIGHTS if is_intraday else _ACTIVE_WEIGHTS
             enrich_universe_with_dhan_intelligence(
                 by_ticker,
-                weights=active_w,
+                weights=active_weights,
                 interval=iv,
                 force_refresh=force_refresh,
             )

@@ -7,7 +7,6 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { TickerSearch } from "@/components/TickerSearch";
-import { UniversePicker } from "@/components/UniversePicker";
 import {
   cancelStagedPaperOrder,
   getAutoScanAlerts,
@@ -160,8 +159,8 @@ export function NextDayDeskPanel() {
       setStAlerts(alertsSt.alerts || []);
       setLtAlerts(alertsLt.alerts || []);
       setOrders(ord.orders || []);
-    } catch {
-      // ignore initial failure cleanly
+    } catch (err) {
+      console.warn("[NextDayDesk] Auto-scanner status fetch failed:", err);
     }
   }, [activeUniverse]);
 
@@ -336,16 +335,10 @@ export function NextDayDeskPanel() {
             </Button>
 
             <div className="flex items-center gap-1.5 text-muted-foreground">
-              <span>Universe</span>
-              <UniversePicker
-                variant="select"
-                value={activeUniverse}
-                onChange={(slug) => {
-                  workflow.setUniverse(slug);
-                  void updateConfig({ universe: slug });
-                }}
-                disabled={savingCfg}
-              />
+              <span>Universe:</span>
+              <Badge variant="outline" className="text-[11px] font-mono">
+                {activeUniverse}
+              </Badge>
             </div>
 
             <label className="flex items-center gap-1.5 text-muted-foreground">

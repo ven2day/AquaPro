@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { getRecommendations, getWatchlist } from "@/lib/api";
 import {
   useRecommendationWorkflowStore,
@@ -12,7 +13,6 @@ import {
 import type { WatchlistItem } from "@/lib/types";
 import { useVisibleInterval } from "@/hooks/useVisibleInterval";
 import { GlobalUniverseBar } from "@/components/GlobalUniverseBar";
-import { DataFreshnessBanner } from "@/components/dashboard/DataFreshnessBanner";
 import {
   CANONICAL_STRATEGIES,
   CANONICAL_STRATEGY_ORDER,
@@ -20,23 +20,32 @@ import {
   inferStrategyTags,
 } from "@/components/signals/UnifiedSignalView";
 import { HelpSection } from "@/components/HelpSection";
+import { SupportResistanceScreener } from "@/components/signals/SupportResistanceScreener";
+import { OrderBlocksTerminalView } from "@/components/orderblocks/OrderBlocksTerminalView";
+import { ThresholdScannerView } from "@/components/signals/ThresholdScannerView";
+import { DhanBrokerHubPanel } from "@/components/dhan/DhanBrokerHubPanel";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { errorMessage, formatISTTime } from "@/lib/utils";
 import { toast } from "sonner";
 import {
   FileSpreadsheet,
   Filter,
+  Flame,
+  Layers,
   Loader2,
   Radio,
   Search,
+  Target,
   TrendingDown,
   TrendingUp,
+  Zap,
 } from "lucide-react";
 
-type SourceFilter = "all" | "nifty100" | "csv_all";
+type SourceFilter = "all" | "nifty50" | "nifty100" | "csv_all";
 type DirectionFilter = "all" | "buys" | "strong_buys" | "sells";
 
 const liveSignalsHelp = [
@@ -57,7 +66,24 @@ const liveSignalsHelp = [
   },
 ];
 
-export default function LiveSignalsPage() {
+type ScannerHubTab = "signals" | "sr" | "orderblocks" | "scanner" | "movers";
+
+function normalizeScannerTab(raw: string | null): ScannerHubTab {
+  if (raw === "sr" || raw === "support-resistance") return "sr";
+  if (raw === "orderblocks" || raw === "ob") return "orderblocks";
+  if (raw === "scanner" || raw === "threshold") return "scanner";
+  if (raw === "movers" || raw === "cas" || raw === "cas_movers") return "movers";
+  return "signals";
+}
+
+function LiveSignalsPageInner() {
+  const searchParams = useSearchParams();
+  const urlTab = searchParams.get("tab");
+  const [hubTab, setHubTab] = useState<ScannerHubTab>(() => normalizeScannerTab(urlTab));
+  useEffect(() => {
+    if (urlTab) setHubTab(normalizeScannerTab(urlTab));
+  }, [urlTab]);
+
   const workflow = useRecommendationWorkflowStore();
   const universe = workflow.universe || "nifty100_plus_csv";
   const interval = workflow.interval || "1d";
@@ -67,7 +93,6 @@ export default function LiveSignalsPage() {
   const [payload, setPayload] = useState<RecommendationsPayload | null>(workflow.data);
   const [loading, setLoading] = useState<boolean>(!workflow.data);
   const [lastUpdated, setLastUpdated] = useState<string | null>(null);
-  const [freshnessSyncKey, setFreshnessSyncKey] = useState<number>(0);
   const [watchlistTickers, setWatchlistTickers] = useState<string[]>([]);
 
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
@@ -98,7 +123,6 @@ export default function LiveSignalsPage() {
             new Date().toISOString();
           const mktTag = res.data_freshness?.market_open ? "Live" : "EOD";
           setLastUpdated(`Data ${formatISTTime(dataTs)} (${mktTag})`);
-          setFreshnessSyncKey((k) => k + 1);
           useRecommendationWorkflowStore.getState().setRecommendations(res, {
             universe,
             minSignals,
@@ -127,6 +151,14 @@ export default function LiveSignalsPage() {
     void fetchSignals({ silent: true });
   }, [fetchSignals]);
 
+  useEffect(() => {
+    const onRefreshed = () => {
+      void fetchSignals({ silent: true });
+    };
+    window.addEventListener("aquapro:data-refreshed", onRefreshed);
+    return () => window.removeEventListener("aquapro:data-refreshed", onRefreshed);
+  }, [fetchSignals]);
+
   useVisibleInterval(
     () => {
       void fetchSignals({ silent: true });
@@ -142,11 +174,6 @@ export default function LiveSignalsPage() {
   const handleIntervalChange = (nextIv: RecommendationInterval) => {
     setLoading(true);
     workflow.setInterval(nextIv);
-  };
-
-  const handleManualRefresh = () => {
-    setLoading(true);
-    void fetchSignals({ forceRefresh: true });
   };
 
   const allRankedSignals = useMemo<RecommendationItem[]>(() => {
@@ -170,6 +197,9 @@ export default function LiveSignalsPage() {
   const baseList = useMemo<RecommendationItem[]>(() => {
     if (sourceFilter === "csv_all") {
       return csvAllStocks;
+    }
+    if (sourceFilter === "nifty50") {
+      return allRankedSignals.filter((r) => Boolean(r.in_nifty50));
     }
     if (sourceFilter === "nifty100") {
       return allRankedSignals.filter((r) => r.in_nifty100 !== false);
@@ -226,17 +256,38 @@ export default function LiveSignalsPage() {
           <div className="flex items-center gap-2 flex-wrap">
             <h1 className="text-xl sm:text-2xl font-bold tracking-tight flex items-center gap-2">
               <Radio className="h-5 w-5 text-emerald-500" />
-              Live Signals
+              Signals &amp; Scanners Hub
             </h1>
             <Badge variant="outline" className="text-[11px] border-emerald-500/40 text-emerald-600 dark:text-emerald-400">
-              ₹0 AI Cost · Paper &amp; Decision Mode
+              Live Signals · S/R Screener · Order Blocks · Gap/Vol · CAS
             </Badge>
           </div>
           <p className="text-xs sm:text-sm text-muted-foreground mt-0.5">
-            Unified live signal screener combining Breakout, Volume, Gap, Support/RSI, Trend &amp; Seasonality across NIFTY 100 and your added CSV list.
+            All real-time equity screeners unified in one place — Breakout, S/R buy zones, Institutional Order Blocks, Thresholds &amp; Dhan CAS.
           </p>
         </div>
       </div>
+
+      <Tabs value={hubTab} onValueChange={(v) => setHubTab(normalizeScannerTab(v))}>
+        <TabsList className="flex-wrap h-auto">
+          <TabsTrigger value="signals" className="gap-1.5 text-xs">
+            <Radio className="h-3.5 w-3.5" /> Live Signals
+          </TabsTrigger>
+          <TabsTrigger value="sr" className="gap-1.5 text-xs">
+            <Target className="h-3.5 w-3.5" /> Support &amp; Resistance
+          </TabsTrigger>
+          <TabsTrigger value="orderblocks" className="gap-1.5 text-xs">
+            <Layers className="h-3.5 w-3.5" /> Order Blocks &amp; Flow
+          </TabsTrigger>
+          <TabsTrigger value="scanner" className="gap-1.5 text-xs">
+            <Flame className="h-3.5 w-3.5" /> Threshold Scanner
+          </TabsTrigger>
+          <TabsTrigger value="movers" className="gap-1.5 text-xs">
+            <Zap className="h-3.5 w-3.5" /> Movers &amp; CAS Auction
+          </TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="signals" className="space-y-4 mt-4">
 
       {/* Unified Universe + Timeframe + Live Auto-Refresh Bar */}
       <GlobalUniverseBar
@@ -246,19 +297,10 @@ export default function LiveSignalsPage() {
         onIntervalChange={handleIntervalChange}
         liveMode={liveMode}
         onLiveModeChange={(val) => workflow.setLiveMode(val)}
-        onRefresh={handleManualRefresh}
         loading={loading}
         lastUpdatedLabel={lastUpdated}
         activeRegime={payload?.active_regime}
         breakdown={payload?.universe_breakdown}
-      />
-
-      <DataFreshnessBanner
-        compact
-        universeOverride={universe}
-        interval={interval}
-        refreshKey={freshnessSyncKey}
-        showUniversePicker={false}
       />
 
       {/* 4 Plain-English KPI Cards */}
@@ -358,11 +400,20 @@ export default function LiveSignalsPage() {
               <Button
                 type="button"
                 size="sm"
+                variant={sourceFilter === "nifty50" ? "default" : "outline"}
+                className="h-7 text-xs"
+                onClick={() => setSourceFilter("nifty50")}
+              >
+                NIFTY 50 ({allRankedSignals.filter((r) => Boolean(r.in_nifty50)).length})
+              </Button>
+              <Button
+                type="button"
+                size="sm"
                 variant={sourceFilter === "nifty100" ? "default" : "outline"}
                 className="h-7 text-xs"
                 onClick={() => setSourceFilter("nifty100")}
               >
-                NIFTY 100
+                NIFTY 100 ({allRankedSignals.filter((r) => r.in_nifty100 !== false).length})
               </Button>
               <Button
                 type="button"
@@ -372,7 +423,7 @@ export default function LiveSignalsPage() {
                 onClick={() => setSourceFilter("csv_all")}
               >
                 <FileSpreadsheet className="h-3 w-3" />
-                My CSV — All Stocks ({csvAllStocks.length})
+                My CSV ({csvAllStocks.length})
               </Button>
             </div>
 
@@ -484,6 +535,32 @@ export default function LiveSignalsPage() {
       )}
 
       <HelpSection title="Understanding Unified Live Signals" items={liveSignalsHelp} />
+        </TabsContent>
+
+        <TabsContent value="sr" className="mt-4">
+          <SupportResistanceScreener />
+        </TabsContent>
+
+        <TabsContent value="orderblocks" className="mt-4">
+          <OrderBlocksTerminalView />
+        </TabsContent>
+
+        <TabsContent value="scanner" className="mt-4">
+          <ThresholdScannerView />
+        </TabsContent>
+
+        <TabsContent value="movers" className="mt-4">
+          <DhanBrokerHubPanel defaultTab={urlTab === "cas" ? "cas" : "movers"} />
+        </TabsContent>
+      </Tabs>
     </div>
+  );
+}
+
+export default function LiveSignalsPage() {
+  return (
+    <Suspense fallback={<div className="p-6 text-sm text-muted-foreground">Loading Signals &amp; Scanners...</div>}>
+      <LiveSignalsPageInner />
+    </Suspense>
   );
 }

@@ -7,6 +7,19 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+from backend.auto_sell import (
+    AutoSellValidationError,
+    cancel_auto_sell_order,
+    check_holdings_edis,
+    create_auto_sell_rule,
+    delete_auto_sell_rule,
+    execute_auto_sell,
+    generate_edis_tpin_and_form,
+    get_auto_sell_overview,
+    save_auto_sell_config,
+    update_auto_sell_rule,
+)
+from backend.brokers.kite import KiteApiError, KiteAuthError
 from backend.brokers.dhan import DhanApiError, get_dhan_client
 from backend.brokers.dhan_auth import (
     DhanAuthError,
@@ -72,10 +85,55 @@ class CASStartRequest(BaseModel):
     universe: Optional[str] = None
 
 
+class AutoSellConfigRequest(BaseModel):
+    enabled: Optional[bool] = None
+    dry_run: Optional[bool] = None
+    execution_time_ist: Optional[str] = None
+    amo_time_ist: Optional[str] = None
+    telegram_alerts: Optional[bool] = None
+
+
+class AutoSellRuleCreateRequest(BaseModel):
+    broker: str = "DHAN"
+    symbol: str
+    exchange_segment: Optional[str] = "NSE_EQ"
+    qty_mode: str = "PERCENT"
+    qty_value: float = 100.0
+    limit_price: float
+    order_timing: str = "MARKET_OPEN_DAY"
+    priority: int = 100
+    enabled: bool = True
+    notes: Optional[str] = None
+
+
+class AutoSellRuleUpdateRequest(BaseModel):
+    broker: Optional[str] = None
+    symbol: Optional[str] = None
+    exchange_segment: Optional[str] = None
+    qty_mode: Optional[str] = None
+    qty_value: Optional[float] = None
+    limit_price: Optional[float] = None
+    order_timing: Optional[str] = None
+    priority: Optional[int] = None
+    enabled: Optional[bool] = None
+    notes: Optional[str] = None
+
+
+class AutoSellExecuteRequest(BaseModel):
+    dry_run: Optional[bool] = None
+    timing_filter: Optional[str] = None
+    broker_filter: Optional[str] = None
+    rule_ids: Optional[list[int]] = None
+
+
+class AutoSellEdisFormRequest(BaseModel):
+    symbol: str
+
+
 def _handle_dhan_error(exc: Exception) -> HTTPException:
-    if isinstance(exc, DhanAuthError):
+    if isinstance(exc, (DhanAuthError, KiteAuthError)):
         return HTTPException(status_code=401, detail=str(exc))
-    if isinstance(exc, DhanApiError):
+    if isinstance(exc, (DhanApiError, KiteApiError, AutoSellValidationError)):
         return HTTPException(status_code=400, detail=str(exc))
     return HTTPException(status_code=502, detail=str(exc))
 
@@ -215,3 +273,83 @@ def cas_start(req: CASStartRequest):
 @router.post("/cas/stop")
 def cas_stop():
     return get_cas_manager().stop()
+
+
+# --- Automated Daily Sell Orders ---
+
+@router.get("/auto-sell/overview")
+def auto_sell_overview(live: bool = True):
+    try:
+        return get_auto_sell_overview(live=live)
+    except Exception as exc:
+        raise _handle_dhan_error(exc)
+
+
+@router.post("/auto-sell/config")
+def auto_sell_config(req: AutoSellConfigRequest):
+    try:
+        return {"config": save_auto_sell_config(req.model_dump(exclude_none=True))}
+    except Exception as exc:
+        raise _handle_dhan_error(exc)
+
+
+@router.post("/auto-sell/rules")
+def auto_sell_create_rule(req: AutoSellRuleCreateRequest):
+    try:
+        return {"rule": create_auto_sell_rule(req.model_dump())}
+    except Exception as exc:
+        raise _handle_dhan_error(exc)
+
+
+@router.put("/auto-sell/rules/{rule_id}")
+def auto_sell_update_rule(rule_id: int, req: AutoSellRuleUpdateRequest):
+    try:
+        return {"rule": update_auto_sell_rule(rule_id, req.model_dump(exclude_unset=True))}
+    except Exception as exc:
+        raise _handle_dhan_error(exc)
+
+
+@router.delete("/auto-sell/rules/{rule_id}")
+def auto_sell_delete_rule(rule_id: int):
+    deleted = delete_auto_sell_rule(rule_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"Auto-sell rule #{rule_id} not found.")
+    return {"deleted": True, "id": rule_id}
+
+
+@router.post("/auto-sell/execute")
+def auto_sell_execute(req: AutoSellExecuteRequest):
+    try:
+        return execute_auto_sell(
+            dry_run=req.dry_run,
+            timing_filter=req.timing_filter,
+            broker_filter=req.broker_filter,
+            rule_ids=req.rule_ids,
+            trigger="manual",
+        )
+    except Exception as exc:
+        raise _handle_dhan_error(exc)
+
+
+@router.post("/auto-sell/orders/{order_id}/cancel")
+def auto_sell_cancel_order(order_id: str, broker: str = "DHAN", variety: str = "regular"):
+    try:
+        return cancel_auto_sell_order(order_id=order_id, broker=broker, variety=variety)
+    except Exception as exc:
+        raise _handle_dhan_error(exc)
+
+
+@router.get("/auto-sell/edis/check")
+def auto_sell_edis_check(symbol: Optional[str] = None):
+    try:
+        return check_holdings_edis(symbol=symbol)
+    except Exception as exc:
+        raise _handle_dhan_error(exc)
+
+
+@router.post("/auto-sell/edis/form")
+def auto_sell_edis_form(req: AutoSellEdisFormRequest):
+    try:
+        return generate_edis_tpin_and_form(req.symbol)
+    except Exception as exc:
+        raise _handle_dhan_error(exc)

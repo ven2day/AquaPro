@@ -13,6 +13,16 @@ from backend.db import get_setting, set_setting
 TELEGRAM_BOT_TOKEN = "telegram_bot_token"
 TELEGRAM_CHAT_ID = "telegram_chat_id"
 TELEGRAM_ENABLED = "telegram_enabled"
+TELEGRAM_COMMANDS_ENABLED = "telegram_commands_enabled"
+
+SUPPORTED_TELEGRAM_COMMANDS: list[dict[str, str]] = [
+    {"command": "/status", "description": "Market, Dhan/Kite auth, Auto-Sell & Forward Tester status"},
+    {"command": "/positions", "description": "Cash-equity portfolio value, P&L & top movers"},
+    {"command": "/leaderboard", "description": "Forward strategy race vs NIFTY 50 & live qualification"},
+    {"command": "/report", "description": "On-demand portfolio & strategy summary digest"},
+    {"command": "/kill", "description": "Emergency pause Daily Auto-Sell scheduler"},
+    {"command": "/resume", "description": "Re-enable Daily Auto-Sell scheduler"},
+]
 
 
 class TelegramConfigError(RuntimeError):
@@ -32,24 +42,43 @@ def mask_secret(value: str | None) -> str | None:
 def get_telegram_status() -> dict:
     token, chat_id = get_setting(TELEGRAM_BOT_TOKEN), get_setting(TELEGRAM_CHAT_ID)
     enabled = get_setting(TELEGRAM_ENABLED)
+    cmd_enabled = get_setting(TELEGRAM_COMMANDS_ENABLED)
+    configured = bool(token and chat_id)
+    is_enabled = enabled != "false" and configured
     return {
-        "configured": bool(token and chat_id), "enabled": enabled != "false" and bool(token and chat_id),
-        "masked_bot_token": mask_secret(token), "masked_chat_id": mask_secret(chat_id),
+        "configured": configured,
+        "enabled": is_enabled,
+        "commands_enabled": (cmd_enabled != "false") and is_enabled,
+        "supported_commands": SUPPORTED_TELEGRAM_COMMANDS,
+        "masked_bot_token": mask_secret(token),
+        "masked_chat_id": mask_secret(chat_id),
     }
 
 
-def save_telegram_settings(bot_token: str, chat_id: str, enabled: bool = True) -> dict:
+def save_telegram_settings(
+    bot_token: str,
+    chat_id: str,
+    enabled: bool = True,
+    commands_enabled: bool = True,
+) -> dict:
     bot_token, chat_id = (bot_token or "").strip(), (chat_id or "").strip()
     if not bot_token or not chat_id:
         raise TelegramConfigError("Telegram bot token and chat ID are required")
     set_setting(TELEGRAM_BOT_TOKEN, bot_token)
     set_setting(TELEGRAM_CHAT_ID, chat_id)
     set_setting(TELEGRAM_ENABLED, "true" if enabled else "false")
+    set_setting(TELEGRAM_COMMANDS_ENABLED, "true" if commands_enabled else "false")
     return get_telegram_status()
 
 
 def clear_telegram_settings() -> dict:
-    for key in (TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, TELEGRAM_ENABLED):
+    for key in (
+        TELEGRAM_BOT_TOKEN,
+        TELEGRAM_CHAT_ID,
+        TELEGRAM_ENABLED,
+        TELEGRAM_COMMANDS_ENABLED,
+        "telegram_last_update_id",
+    ):
         set_setting(key, None)
     return get_telegram_status()
 

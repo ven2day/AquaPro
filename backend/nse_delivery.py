@@ -23,7 +23,7 @@ import pandas as pd
 import requests
 
 from backend.db import ensure_db, get_db
-from tradingagents.utils.market_calendar import IST
+from tradingagents.utils.market_calendar import IST, is_trading_day
 
 logger = logging.getLogger("aquapro.nse_delivery")
 
@@ -106,7 +106,7 @@ def refresh_nse_delivery_cache(days_back: int = 32, max_downloads: int = 20) -> 
     candidate_dates: list[date] = []
     cur = end_dt
     for _ in range(max(10, days_back)):
-        if cur.weekday() < 5 and cur.isoformat() not in _MISSING_DATE_CACHE:
+        if is_trading_day(cur) and cur.isoformat() not in _MISSING_DATE_CACHE:
             candidate_dates.append(cur)
         cur -= timedelta(days=1)
 
@@ -237,9 +237,12 @@ def get_delivery_metrics_batch(symbols: list[str]) -> dict[str, dict[str, Any]]:
             for p in pts[-3:]
         )
 
-        # Classification: institutional accumulation vs distribution
+        # Classification: institutional accumulation vs distribution (guard split/bonus drops)
         tag = "NORMAL"
-        if deliv_z >= 1.5 or deliv_ratio >= 1.7:
+        likely_split = ret_1d <= -35.0 and deliv_ratio >= 1.8
+        if likely_split:
+            tag = "CORPORATE_ACTION_OR_SPLIT"
+        elif deliv_z >= 1.5 or deliv_ratio >= 1.7:
             if ret_1d <= -1.2 or ret_5d <= -3.5:
                 tag = "DISTRIBUTION_WARNING"
             elif abs(ret_5d) <= 4.5 and ret_1d >= -0.6:

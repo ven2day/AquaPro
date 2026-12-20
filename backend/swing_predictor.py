@@ -147,6 +147,7 @@ def _df_to_arrays(hist) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray,
         empty = np.empty(0, dtype=np.float64)
         return empty, empty, empty, empty, empty, []
     df = hist.dropna(subset=["Close"])
+    df = df[df["Close"] > 0]
     c = df["Close"].to_numpy(dtype=np.float64)
     o = df["Open"].to_numpy(dtype=np.float64) if "Open" in df.columns else c.copy()
     h = df["High"].to_numpy(dtype=np.float64) if "High" in df.columns else np.maximum(o, c)
@@ -750,6 +751,18 @@ def _predict_horizon(
         }
 
     idx = np.arange(start_t, end_t + 1)
+    idx = idx[closes[idx] > 0]
+    if len(idx) < 30:
+        base_p = 50.0 + math.tanh(extra_log_odds * 0.5) * 18.0
+        p_up = int(round(max(20.0, min(80.0, base_p))))
+        return {
+            "horizon_days": horizon,
+            "prob_up": p_up,
+            "prob_down": 100 - p_up,
+            "expected_median_pct": round((p_up - 50) * 0.12, 2),
+            "range_p25_pct": round(-1.5 - horizon * 0.12, 2),
+            "range_p75_pct": round(1.5 + horizon * 0.15, 2),
+        }
     X_tr = X[idx]
     fut_rets = (closes[idx + horizon] / closes[idx] - 1.0) * 100.0
     y_tr = (fut_rets > 0.0).astype(np.float64)
@@ -1025,7 +1038,7 @@ def evaluate_swing_arrays(
     if d10["prob_down"] >= 62:
         warnings.append(f"10D Downside probability elevated ({d10['prob_down']}%)")
 
-    # Determine clean headline directional bias
+    # Determine clean headline directional bias first, then ensure Triple-Barrier aligns with direction
     p10 = d10["prob_up"]
     if p10 >= 66:
         forecast_bias = "STRONG UP"
@@ -1033,6 +1046,23 @@ def evaluate_swing_arrays(
         forecast_bias = "UP"
     elif p10 <= 34:
         forecast_bias = "STRONG DOWN"
+    elif p10 <= 44:
+        forecast_bias = "DOWN"
+    else:
+        forecast_bias = "NEUTRAL"
+
+    if forecast_bias in ("DOWN", "STRONG DOWN") and float(triple_barrier.get("target_price") or 0) > cur_price:
+        atr_tb = float(triple_barrier.get("atr_14") or max(cur_price * 0.015, cur_price * 0.008))
+        tgt_px_b = round(max(0.05, cur_price - 2.0 * atr_tb), 2)
+        stp_px_b = round(cur_price + 1.2 * atr_tb, 2)
+        prob_bear_first = max(20.0, min(75.0, round(float(d10["prob_down"]) * 0.78, 1)))
+        exp_r_b = round((prob_bear_first / 100.0) * (2.0 / 1.2) - (1.0 - prob_bear_first / 100.0), 2)
+        triple_barrier["target_price"] = tgt_px_b
+        triple_barrier["stop_price"] = stp_px_b
+        triple_barrier["target_pct"] = round((tgt_px_b / cur_price - 1.0) * 100.0, 2) if cur_price > 0 else 0.0
+        triple_barrier["stop_pct"] = round((stp_px_b / cur_price - 1.0) * 100.0, 2) if cur_price > 0 else 0.0
+        triple_barrier["prob_target_first"] = prob_bear_first
+        triple_barrier["expected_r"] = exp_r_b
     elif p10 <= 44:
         forecast_bias = "DOWN"
     else:
@@ -1288,15 +1318,13 @@ def enrich_universe_with_swing_predictions(by_ticker: dict[str, dict], *, force_
         return tkr, to_compact_swing_summary(full), full
 
     full_to_record: list[dict[str, Any]] = []
+    cache_batch: dict[str, Any] = {}
     with ThreadPoolExecutor(max_workers=8) as pool:
         for tkr, summary, full in pool.map(_run_one, uncached):
             if summary is None:
                 continue
             if use_cache:
-                try:
-                    fast_set(f"swing:compact:v2:{_clean_sym(tkr)}", summary, ttl_seconds=600)
-                except Exception:
-                    pass
+                cache_batch[f"swing:compact:v2:{_clean_sym(tkr)}"] = summary
             if full is not None:
                 full_to_record.append(full)
             item = by_ticker.get(tkr)
@@ -1305,6 +1333,13 @@ def enrich_universe_with_swing_predictions(by_ticker: dict[str, dict], *, force_
                 enriched += 1
                 if summary.get("is_pre_move"):
                     pre_move_count += 1
+
+    if use_cache and cache_batch:
+        try:
+            from backend.fast_store import fast_set_many
+            fast_set_many(cache_batch, ttl_seconds=600)
+        except Exception:
+            pass
 
     if use_cache and full_to_record:
         try:

@@ -48,19 +48,19 @@ class ValidateCsvRequest(BaseModel):
     csv_text: str
 
 
-@router.get("/universes/list")
+@router.get("/universes/list", deprecated=True)
 def list_universes():
     """List built-in and custom CSV stock universes."""
     return list_universe_metadata(base_universes=UNIVERSES)
 
 
-@router.post("/universes/validate")
+@router.post("/universes/validate", deprecated=True)
 def validate_custom_universe(req: ValidateCsvRequest):
     """Parse CSV text and check each symbol against DhanHQ instrument master."""
     return validate_csv_symbols(req.csv_text)
 
 
-@router.post("/universes/custom")
+@router.post("/universes/custom", deprecated=True)
 def upsert_custom_universe(req: CustomUniverseRequest):
     """Create or update a custom stock universe from uploaded CSV or pasted symbols."""
     try:
@@ -74,7 +74,7 @@ def upsert_custom_universe(req: CustomUniverseRequest):
         raise HTTPException(status_code=400, detail=str(exc))
 
 
-@router.delete("/universes/custom/{slug}")
+@router.delete("/universes/custom/{slug}", deprecated=True)
 def remove_custom_universe(slug: str):
     """Delete a custom CSV universe."""
     try:

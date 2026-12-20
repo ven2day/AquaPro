@@ -25,7 +25,7 @@ NIFTY_50 = [
     "ITC", "INDUSINDBK", "INFY", "JSWSTEEL", "KOTAKBANK",
     "LT", "M&M", "MARUTI", "NESTLEIND", "NTPC",
     "ONGC", "POWERGRID", "RELIANCE", "SBILIFE", "SBIN",
-    "SUNPHARMA", "TCS", "TATACONSUM", "TATAMOTORS", "TATASTEEL",
+    "SUNPHARMA", "TCS", "TATACONSUM", "TMPV", "TATASTEEL",
     "TECHM", "TITAN", "TRENT", "ULTRACEMCO", "WIPRO",
 ]
 
@@ -63,7 +63,7 @@ BSE_ADDITIONAL = [
     "SRF", "STARHEALTH", "SUNDARMFIN", "SUPREMEIND", "SYNGENE",
     "TATACHEM", "TATACOMM", "TATAELXSI", "TATAPOWER", "TORNTPOWER",
     "TRIDENT", "TTML", "UBL", "UNITDSPR", "UPL",
-    "VOLTAS", "WHIRLPOOL", "YESBANK", "ZEEL", "ZOMATO",
+    "VOLTAS", "WHIRLPOOL", "YESBANK", "ZEEL",
 ]
 
 BSE_250 = NIFTY_100 + BSE_ADDITIONAL
@@ -118,17 +118,22 @@ def _fetch_stock_data(ticker: str, period: str = "1y", force_refresh: bool = Fal
 
 
 def scan_gaps(stocks_data: list[dict], threshold_pct: float = 2.0) -> list[dict]:
-    """Find stocks that gapped up or down from previous close."""
+    """Find stocks that gapped up or down from previous close using canonical gap rules."""
+    from backend.signal_primitives import classify_gap
+
     results = []
     for d in stocks_data:
-        gap_pct = ((d["current_open"] - d["prev_close"]) / d["prev_close"]) * 100
-        if abs(gap_pct) >= threshold_pct:
+        gap_info = classify_gap(d["current_open"], d["current_close"], d["prev_close"], min_gap_pct=threshold_pct)
+        if gap_info:
+            gap_pct = float(gap_info["gap_pct"])
             results.append({
                 "ticker": d["ticker"],
                 "symbol": d["symbol"],
                 "price": round(d["current_close"], 2),
                 "gap_pct": round(gap_pct, 2),
                 "direction": "UP" if gap_pct > 0 else "DOWN",
+                "signal_type": gap_info["type"],
+                "held": gap_info["direction"] == "BULLISH",
                 "prev_close": round(d["prev_close"], 2),
                 "open": round(d["current_open"], 2),
                 "filled": bool(d["current_close"] <= d["prev_close"] if gap_pct > 0 else d["current_close"] >= d["prev_close"]),
@@ -138,55 +143,80 @@ def scan_gaps(stocks_data: list[dict], threshold_pct: float = 2.0) -> list[dict]
 
 
 def scan_volume_spikes(stocks_data: list[dict], multiplier: float = 2.0) -> list[dict]:
-    """Find stocks with volume significantly above average."""
+    """Find stocks with volume significantly above average (aligned with canonical candle/change rules)."""
+    from backend.market_cache import is_bar_forming
+    from backend.signal_primitives import partial_day_volume_ratio
+
     results = []
     for d in stocks_data:
         hist = d["hist"]
-        vol_slice = hist["Volume"].iloc[-21:-1] if len(hist) >= 21 else hist["Volume"].iloc[:-1]
-        avg_volume = vol_slice.mean()
-        if avg_volume == 0:
+        vols = hist["Volume"].to_numpy(dtype=float) if "Volume" in hist.columns else []
+        forming = bool(len(hist) > 0 and is_bar_forming(hist.index[-1], "1d"))
+        vol_ratio, avg_volume, _ = partial_day_volume_ratio(
+            vols,
+            float(d["current_volume"] or 0.0),
+            is_intraday=False,
+            bar_is_forming=forming,
+        )
+        if avg_volume <= 0 or vol_ratio < multiplier:
             continue
-        vol_ratio = d["current_volume"] / avg_volume
-        if vol_ratio >= multiplier:
-            price_change = ((d["current_close"] - d["prev_close"]) / d["prev_close"]) * 100
-            results.append({
-                "ticker": d["ticker"],
-                "symbol": d["symbol"],
-                "price": round(d["current_close"], 2),
-                "change_pct": round(price_change, 2),
-                "volume": d["current_volume"],
-                "avg_volume": int(avg_volume),
-                "volume_ratio": round(vol_ratio, 1),
-                "direction": "BULLISH" if price_change > 0 else ("BEARISH" if price_change < 0 else "NEUTRAL"),
-            })
+        price_change = ((d["current_close"] - d["prev_close"]) / d["prev_close"]) * 100
+        if price_change > 0.5 and d["current_close"] >= d["current_open"]:
+            dir_label = "BULLISH"
+        elif price_change < -0.5 and d["current_close"] <= d["current_open"]:
+            dir_label = "BEARISH"
+        else:
+            dir_label = "NEUTRAL"
+        results.append({
+            "ticker": d["ticker"],
+            "symbol": d["symbol"],
+            "price": round(d["current_close"], 2),
+            "change_pct": round(price_change, 2),
+            "volume": d["current_volume"],
+            "avg_volume": int(avg_volume),
+            "volume_ratio": round(vol_ratio, 1),
+            "direction": dir_label,
+        })
     results.sort(key=lambda x: x["volume_ratio"], reverse=True)
     return results
 
 
 def scan_breakouts(stocks_data: list[dict], lookback_days: int = 20) -> list[dict]:
-    """Find stocks breaking above N-day high with volume confirmation."""
+    """Find stocks breaking above N-day high (or below N-day low) using canonical close-based breakouts."""
+    from backend.market_cache import is_bar_forming
+    from backend.signal_primitives import close_breakout_status, partial_day_volume_ratio, prior_sr_bounds
+
     results = []
     for d in stocks_data:
         hist = d["hist"]
         if len(hist) < lookback_days + 1:
             continue
 
-        # Previous N-day high (excluding today)
-        prev_highs = hist["High"].iloc[-(lookback_days + 1):-1]
-        n_day_high = float(prev_highs.max())
-
-        # Check if today closed above N-day high (confirmed breakout, not upper-wick rejection)
-        if d["current_close"] > n_day_high:
-            avg_volume = hist["Volume"].iloc[-(lookback_days + 1):-1].mean()
-            vol_ratio = d["current_volume"] / avg_volume if avg_volume > 0 else 1
-
-            breakout_pct = ((d["current_close"] - n_day_high) / n_day_high) * 100
+        highs = hist["High"].to_numpy(dtype=float)
+        lows = hist["Low"].to_numpy(dtype=float)
+        vols = hist["Volume"].to_numpy(dtype=float) if "Volume" in hist.columns else []
+        forming = bool(len(hist) > 0 and is_bar_forming(hist.index[-1], "1d"))
+        vol_ratio, _, _ = partial_day_volume_ratio(
+            vols,
+            float(d["current_volume"] or 0.0),
+            is_intraday=False,
+            bar_is_forming=forming,
+        )
+        n_day_high, _ = prior_sr_bounds(highs, lows, lookback=lookback_days)
+        brk = close_breakout_status(
+            d["current_close"],
+            highs,
+            lows,
+            vol_ratio,
+            lookback=lookback_days,
+        )
+        if brk and brk["direction"] == "BULLISH":
             results.append({
                 "ticker": d["ticker"],
                 "symbol": d["symbol"],
                 "price": round(d["current_close"], 2),
                 "breakout_level": round(n_day_high, 2),
-                "breakout_pct": round(breakout_pct, 2),
+                "breakout_pct": round(float(brk["pct"]), 2),
                 "lookback_days": lookback_days,
                 "volume_ratio": round(vol_ratio, 1),
                 "volume_confirmed": bool(vol_ratio >= 1.5),

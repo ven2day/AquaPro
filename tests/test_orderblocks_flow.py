@@ -532,3 +532,147 @@ def test_orderblocks_terminal_and_tredye_config_endpoints(isolated_env, monkeypa
             assert del_resp.status_code == 200
             assert del_resp.json()["tredye"]["configured"] is False
 
+
+def test_vectorized_resample_and_prefetched_orderblocks_cache(isolated_env, monkeypatch):
+    import pandas as pd
+    from backend.market_cache import resample_nse_intraday
+    from tradingagents.utils.market_calendar import IST
+
+    idx = pd.date_range("2026-06-01 09:15", "2026-06-03 15:15", freq="1h", tz=IST)
+    idx = idx[(idx.hour >= 9) & (idx.hour <= 15)]
+    df_1h = pd.DataFrame(
+        {
+            "Open": [100.0 + i for i in range(len(idx))],
+            "High": [102.0 + i for i in range(len(idx))],
+            "Low": [99.0 + i for i in range(len(idx))],
+            "Close": [101.0 + i for i in range(len(idx))],
+            "Volume": [1000.0] * len(idx),
+        },
+        index=idx,
+    )
+
+    r2 = resample_nse_intraday(df_1h, "2h", include_forming=True)
+    r4 = resample_nse_intraday(df_1h, "4h", include_forming=True)
+    assert not r2.empty and not r4.empty
+    assert len(r2) == 9  # 3 days * 3 (09:15, 11:15, 13:15)
+    assert len(r4) == 6  # 3 days * 2 (09:15, 13:15)
+    assert set(r4.index.strftime("%H:%M")) == {"09:15", "13:15"}
+
+    # Verify _analyze_ob_symbol uses prefetched_map directly without calling get_history
+    from backend.routers.orderblocks import _analyze_ob_symbol
+
+    o, h, l, c, v = _make_bullish_ob_series()
+    df_daily = pd.DataFrame(
+        {"Open": o, "High": h, "Low": l, "Close": c, "Volume": v},
+        index=pd.bdate_range("2026-01-01", periods=len(c)),
+    )
+    with patch("backend.routers.orderblocks.get_history", side_effect=AssertionError("should not call get_history")):
+        res = _analyze_ob_symbol(
+            "RELIANCE",
+            "1y",
+            "1d",
+            False,
+            {},
+            {},
+            prefetched_map={"RELIANCE.NS": df_daily},
+        )
+    assert res is not None
+    assert res["ticker"] == "RELIANCE"
+
+
+def test_watchlist_enrichment_returns_sr_seasonality_and_ob_entry(isolated_env):
+    from tests._support import csrf_headers, fresh_test_client, login
+    from tradingagents.utils.market_calendar import IST
+
+    o, h, l, c, v = _make_bullish_ob_series(pullback_into_zone=True)
+    # Build 60+ daily bars with the OB pullback pattern at the tail so S/R + Seasonality + Bullish OB are populated
+    pad = 40
+    o_full = np.concatenate([np.full(pad, 98.0), o])
+    h_full = np.concatenate([np.full(pad, 106.0), h])
+    l_full = np.concatenate([np.full(pad, 96.0), l])
+    c_full = np.concatenate([np.full(pad, 99.0), c])
+    v_full = np.concatenate([np.full(pad, 90_000.0), v])
+    end_bday = pd.Timestamp.now(tz=IST).normalize()
+    while end_bday.weekday() >= 5:
+        end_bday -= pd.Timedelta(days=1)
+    idx = pd.date_range(end=end_bday, periods=len(c_full), freq="B")
+    df = pd.DataFrame({"Open": o_full, "High": h_full, "Low": l_full, "Close": c_full, "Volume": v_full}, index=idx)
+
+    with (
+        patch("backend.routers.watchlist.prefetch_histories", return_value={"RELIANCE.NS": df}),
+        patch("backend.routers.watchlist.peek_history_meta", return_value={"latest_bar": str(idx[-1])[:10]}),
+        patch("backend.routers.watchlist.get_cached_history_only", return_value=df),
+    ):
+        with fresh_test_client() as client:
+            login(client)
+            headers = csrf_headers(client)
+            add_res = client.post("/api/watchlist", json={"ticker": "RELIANCE", "name": "Reliance Industries"}, headers=headers)
+            assert add_res.status_code == 200
+
+            res = client.get("/api/watchlist", headers=headers)
+            assert res.status_code == 200
+            rows = res.json()
+            assert len(rows) == 1
+            row = rows[0]
+            assert row["ticker"] == "RELIANCE"
+            assert row["support"] is not None and row["support"]["level"] > 0
+            assert row["resistance"] is not None and row["resistance"]["level"] > 0
+            assert row["seasonality"] is not None and "avg_return_pct" in row["seasonality"]
+            assert row["order_block"] is not None
+            et = row["entry_timing"]
+            assert et is not None
+            assert et["verdict"] == "BUY_NOW"
+            assert et["can_buy_now"] is True
+            assert et["stop_loss"] < et["entry_price"] < et["target_1"]
+            assert len(et["reasons"]) >= 1
+
+
+def test_orderblocks_cache_first_reuse_and_no_sync_stall(isolated_env):
+    from backend import market_cache as mc
+    from backend.routers.orderblocks import _analyze_ob_symbol
+
+    # Build a synthetic 1h/6mo frame cached only under 6mo (not 3mo)
+    o, h, l, c, v = _make_bullish_ob_series(pullback_into_zone=True)
+    n_h = 650
+    pad_n = max(0, n_h - len(c))
+    o_h = np.concatenate([np.full(pad_n, o[0]), o])[-n_h:]
+    h_h = np.concatenate([np.full(pad_n, h[0]), h])[-n_h:]
+    l_h = np.concatenate([np.full(pad_n, l[0]), l])[-n_h:]
+    c_h = np.concatenate([np.full(pad_n, c[0]), c])[-n_h:]
+    v_h = np.concatenate([np.full(pad_n, v[0]), v])[-n_h:]
+
+    idx_1h = pd.date_range("2026-06-01 09:15", periods=n_h, freq="1h", tz=mc.IST)
+    df_1h_6mo = pd.DataFrame(
+        {"Open": o_h, "High": h_h, "Low": l_h, "Close": c_h, "Volume": v_h},
+        index=idx_1h,
+    )
+
+    sym = "RELIANCE.NS"
+    mc._ensure_hydrated()
+    with mc._CACHE_LOCK:
+        saved = dict(mc._HISTORY_CACHE)
+        saved_meta = dict(mc._HISTORY_META)
+        mc._HISTORY_CACHE[(sym, "6mo", "1h")] = (9e12, df_1h_6mo)
+        mc._HISTORY_META[(sym, "6mo", "1h")] = {"mono_ts": 9e12, "bars": len(df_1h_6mo)}
+
+    try:
+        out_1h = mc.prefetch_cached_histories(["RELIANCE"], period="3mo", interval="1h")
+        assert sym in out_1h
+        assert 200 <= len(out_1h[sym]) <= 460
+
+        out_4h = mc.prefetch_cached_histories(["RELIANCE"], period="6mo", interval="4h")
+        assert sym in out_4h and not out_4h[sym].empty
+    finally:
+        with mc._CACHE_LOCK:
+            mc._HISTORY_CACHE.clear()
+            mc._HISTORY_CACHE.update(saved)
+            mc._HISTORY_META.clear()
+            mc._HISTORY_META.update(saved_meta)
+
+    # Empty non-None prefetched_map must NOT trigger per-symbol get_history fallback calls
+    with patch("backend.routers.orderblocks.get_history", side_effect=AssertionError("unexpected fallback call")):
+        assert _analyze_ob_symbol("RELIANCE", "1mo", "15m", False, {}, {}, prefetched_map={}) is None
+
+
+
+

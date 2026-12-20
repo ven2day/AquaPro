@@ -3,8 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { getSwingMovers } from "@/lib/api";
-import { useUniverseStore } from "@/lib/store";
-import { UniversePicker } from "@/components/UniversePicker";
+import { useRecommendationWorkflowStore, useUniverseStore } from "@/lib/store";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -14,13 +13,15 @@ import { errorMessage } from "@/lib/utils";
 import { toast } from "sonner";
 import {
   Activity,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   BookmarkPlus,
-  CandlestickChart,
   Copy,
   Download,
   Flame,
+  HelpCircle,
   Loader2,
-  Radar,
   RefreshCw,
   Search,
   Shuffle,
@@ -40,6 +41,14 @@ type SwingMoverItem = {
   turnover_cr: number;
   swing_score: number;
   bars: number;
+  hist_years?: number;
+  hist_weeks?: number;
+  hist_5y_med_5d_pct?: number;
+  hist_pace_target_pct?: number;
+  hist_repeat_pct?: number;
+  hist_hit_5pct?: number;
+  hist_pred_acc_pct?: number;
+  hist_pred_tests?: number;
   tags: string[];
 };
 
@@ -65,6 +74,9 @@ type SwingMoversResponse = {
 };
 
 type SortCol =
+  | "symbol"
+  | "sector"
+  | "price"
   | "swing_score"
   | "atr14_pct"
   | "med_range_pct"
@@ -72,14 +84,47 @@ type SortCol =
   | "pct_days_2pct"
   | "pct_days_3pct"
   | "flip_rate_pct"
-  | "turnover_cr";
+  | "turnover_cr"
+  | "hist_repeat_pct"
+  | "hist_pred_acc_pct";
+
+type ServerSortCol =
+  | "swing_score"
+  | "atr14_pct"
+  | "med_range_pct"
+  | "med_5d_swing_pct"
+  | "pct_days_2pct"
+  | "pct_days_3pct"
+  | "flip_rate_pct"
+  | "turnover_cr"
+  | "hist_repeat_pct"
+  | "hist_pred_acc_pct";
+
+const SERVER_SORT_COLS = new Set<string>([
+  "swing_score",
+  "atr14_pct",
+  "med_range_pct",
+  "med_5d_swing_pct",
+  "pct_days_2pct",
+  "pct_days_3pct",
+  "flip_rate_pct",
+  "turnover_cr",
+  "hist_repeat_pct",
+  "hist_pred_acc_pct",
+]);
 
 export function SwingersScreenerPanel() {
-  const { saveCsvUniverse } = useUniverseStore();
-
-  const [universe, setUniverse] = useState<string>("all_csv_sectors");
+  const { items: universeItems, saveCsvUniverse } = useUniverseStore();
+  const universe = useRecommendationWorkflowStore((s) => s.universe) || "unified";
+  const universeLabel = useMemo(
+    () => universeItems.find((u) => u.slug === universe)?.label || universe,
+    [universeItems, universe],
+  );
   const [preset, setPreset] = useState<"all" | "liquid" | "whipsaw">("all");
-  const [sortBy, setSortBy] = useState<SortCol>("swing_score");
+  const [serverSortBy, setServerSortBy] = useState<ServerSortCol>("swing_score");
+  const [sortCol, setSortCol] = useState<SortCol>("swing_score");
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
+  const [showGuide, setShowGuide] = useState<boolean>(true);
   const [minTurnoverCr, setMinTurnoverCr] = useState<string>("0");
   const [minDays2Pct, setMinDays2Pct] = useState<string>("0");
   const [minAtrPct, setMinAtrPct] = useState<string>("0");
@@ -98,12 +143,12 @@ export function SwingersScreenerPanel() {
         const res = (await getSwingMovers({
           universe,
           preset,
-          sort_by: sortBy,
+          sort_by: serverSortBy,
           min_turnover_cr: Number(minTurnoverCr) || 0,
           min_days_2pct: Number(minDays2Pct) || 0,
           min_atr_pct: Number(minAtrPct) || 0,
           min_flip_rate: Number(minFlipRate) || 0,
-          limit: 150,
+          limit: 650,
           force_refresh: forceRefresh,
         })) as SwingMoversResponse;
         setData(res);
@@ -113,21 +158,55 @@ export function SwingersScreenerPanel() {
         setLoading(false);
       }
     },
-    [universe, preset, sortBy, minTurnoverCr, minDays2Pct, minAtrPct, minFlipRate],
+    [universe, preset, serverSortBy, minTurnoverCr, minDays2Pct, minAtrPct, minFlipRate],
   );
 
   useEffect(() => {
     void loadData(false);
   }, [loadData]);
 
+  const handleColumnSort = (col: SortCol) => {
+    if (sortCol === col) {
+      setSortDir((prev) => (prev === "desc" ? "asc" : "desc"));
+    } else {
+      setSortCol(col);
+      setSortDir(col === "symbol" || col === "sector" ? "asc" : "desc");
+    }
+  };
+
+  const renderSortIcon = (col: SortCol) => {
+    if (sortCol !== col) {
+      return <ArrowUpDown className="h-3 w-3 opacity-40 shrink-0" aria-hidden="true" />;
+    }
+    return sortDir === "asc" ? (
+      <ArrowUp className="h-3 w-3 text-primary shrink-0" aria-hidden="true" />
+    ) : (
+      <ArrowDown className="h-3 w-3 text-primary shrink-0" aria-hidden="true" />
+    );
+  };
+
   const filteredItems = useMemo(() => {
     const items = data?.items || [];
     const q = query.trim().toUpperCase();
-    if (!q) return items;
-    return items.filter(
-      (it) => it.symbol.includes(q) || (it.sector || "").toUpperCase().includes(q),
-    );
-  }, [data, query]);
+    const matched = q
+      ? items.filter(
+          (it) => it.symbol.includes(q) || (it.sector || "").toUpperCase().includes(q),
+        )
+      : [...items];
+
+    matched.sort((a, b) => {
+      let cmp = 0;
+      if (sortCol === "symbol") {
+        cmp = a.symbol.localeCompare(b.symbol);
+      } else if (sortCol === "sector") {
+        cmp = (a.sector || "").localeCompare(b.sector || "");
+      } else {
+        cmp = Number(a[sortCol] ?? 0) - Number(b[sortCol] ?? 0);
+      }
+      return sortDir === "asc" ? cmp : -cmp;
+    });
+    return matched;
+  }, [data, query, sortCol, sortDir]);
 
   const activeCsvText = useMemo(() => {
     if (filteredItems.length > 0) {
@@ -138,14 +217,18 @@ export function SwingersScreenerPanel() {
 
   const handlePresetClick = (nextPreset: "all" | "liquid" | "whipsaw") => {
     setPreset(nextPreset);
+    setSortDir("desc");
     if (nextPreset === "liquid") {
-      setSortBy("swing_score");
+      setServerSortBy("swing_score");
+      setSortCol("swing_score");
       setCustomListName("Liquid High Swingers");
     } else if (nextPreset === "whipsaw") {
-      setSortBy("flip_rate_pct");
+      setServerSortBy("flip_rate_pct");
+      setSortCol("flip_rate_pct");
       setCustomListName("Choppy Whipsaw List");
     } else {
-      setSortBy("swing_score");
+      setServerSortBy("swing_score");
+      setSortCol("swing_score");
       setCustomListName("High Swingers");
     }
   };
@@ -166,10 +249,10 @@ export function SwingersScreenerPanel() {
   const handleDownloadCsv = () => {
     if (filteredItems.length === 0) return;
     const header =
-      "Symbol,Sector,Price,ATR14_Pct,Med_Day_Range_Pct,Med_5D_Swing_Pct,Days_GE_2Pct,Days_GE_3Pct,Flip_Rate_Pct,Avg_Turnover_Cr,Swing_Score";
+      "Symbol,Sector,Price,ATR14_Pct,Med_Day_Range_Pct,Med_5D_Swing_Pct,Days_GE_2Pct,Days_GE_3Pct,Flip_Rate_Pct,Avg_Turnover_Cr,Swing_Score,Hist_Years,Hist_5Y_Med_Week_Pct,Hist_Repeat_Pct,Hist_20D_Pred_Acc_Pct";
     const rows = filteredItems.map(
       (it) =>
-        `${it.symbol},"${it.sector || ""}",${it.price},${it.atr14_pct},${it.med_range_pct},${it.med_5d_swing_pct},${it.pct_days_2pct},${it.pct_days_3pct},${it.flip_rate_pct},${it.turnover_cr},${it.swing_score}`,
+        `${it.symbol},"${it.sector || ""}",${it.price},${it.atr14_pct},${it.med_range_pct},${it.med_5d_swing_pct},${it.pct_days_2pct},${it.pct_days_3pct},${it.flip_rate_pct},${it.turnover_cr},${it.swing_score},${it.hist_years ?? 1},${it.hist_5y_med_5d_pct ?? it.med_5d_swing_pct},${it.hist_repeat_pct ?? 0},${it.hist_pred_acc_pct ?? 0}`,
     );
     const blob = new Blob([[header, ...rows].join("\n")], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
@@ -215,29 +298,29 @@ export function SwingersScreenerPanel() {
         </Card>
         <Card>
           <CardContent className="p-3.5">
-            <div className="text-[11px] uppercase tracking-wider text-muted-foreground">High-Swing Stocks</div>
+            <div className="text-[11px] uppercase tracking-wider text-muted-foreground">High-Swing Movers</div>
             <div className="text-2xl font-bold font-mono text-amber-500 mt-0.5">
               {data?.summary?.high_swing_count ?? "—"}
             </div>
-            <div className="text-[11px] text-muted-foreground mt-0.5">Swing Score ≥ 22 or 5D ≥ 9.5%</div>
+            <div className="text-[11px] text-muted-foreground mt-0.5">Big daily/weekly movers (5D ≥ 9.5%)</div>
           </CardContent>
         </Card>
         <Card>
           <CardContent className="p-3.5">
-            <div className="text-[11px] uppercase tracking-wider text-muted-foreground">Liquid Swingers</div>
+            <div className="text-[11px] uppercase tracking-wider text-muted-foreground">Easy To Trade (Liquid)</div>
             <div className="text-2xl font-bold font-mono text-emerald-500 mt-0.5">
               {data?.summary?.liquid_swinger_count ?? "—"}
             </div>
-            <div className="text-[11px] text-muted-foreground mt-0.5">Avg Turnover ≥ ₹50 Cr/day</div>
+            <div className="text-[11px] text-muted-foreground mt-0.5">₹50+ Cr traded/day (low slippage)</div>
           </CardContent>
         </Card>
         <Card>
           <CardContent className="p-3.5">
-            <div className="text-[11px] uppercase tracking-wider text-muted-foreground">Choppy / Whipsaw</div>
+            <div className="text-[11px] uppercase tracking-wider text-muted-foreground">Back-and-Forth Reversals</div>
             <div className="text-2xl font-bold font-mono text-rose-500 mt-0.5">
               {data?.summary?.whipsaw_count ?? "—"}
             </div>
-            <div className="text-[11px] text-muted-foreground mt-0.5">Flip ≥ 52% &amp; ≥2% days ≥ 35%</div>
+            <div className="text-[11px] text-muted-foreground mt-0.5">Flips up/down often (≥52% days reverse)</div>
           </CardContent>
         </Card>
       </div>
@@ -247,21 +330,19 @@ export function SwingersScreenerPanel() {
         <CardHeader className="pb-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs font-medium text-muted-foreground">Universe:</span>
-              <UniversePicker
-                variant="select"
-                value={universe}
-                onChange={(slug) => setUniverse(slug)}
-                showUploadButton={false}
-              />
+              <span className="text-xs font-medium text-muted-foreground">Active Universe:</span>
+              <Badge variant="outline" className="h-7 px-2.5 text-xs">
+                {universeLabel}
+              </Badge>
               <Button
                 type="button"
+                variant="ghost"
                 size="sm"
-                variant={universe === "all_csv_sectors" ? "default" : "outline"}
-                className="h-7 text-xs"
-                onClick={() => setUniverse("all_csv_sectors")}
+                className="h-7 px-2 text-xs gap-1 text-muted-foreground"
+                onClick={() => setShowGuide((v) => !v)}
               >
-                All 619 CSV
+                <HelpCircle className="h-3.5 w-3.5" />
+                {showGuide ? "Hide Guide" : "How to Read"}
               </Button>
             </div>
 
@@ -312,6 +393,23 @@ export function SwingersScreenerPanel() {
         </CardHeader>
 
         <CardContent className="space-y-3">
+          {showGuide && (
+            <div className="rounded-lg border border-primary/20 bg-primary/5 p-3 text-xs space-y-1.5">
+              <div className="font-semibold text-foreground">What this table helps you find (1-Year Daily History):</div>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-muted-foreground">
+                <div>
+                  <span className="font-semibold text-amber-500">SWING (Daily &amp; 5D Move):</span> How big the stock moves on a typical day (<code>Daily ATR%</code>) and across 5 trading days (<code>Weekly 5D</code>).
+                </div>
+                <div>
+                  <span className="font-semibold text-emerald-500">LIQ (Turnover ₹ Cr):</span> Average money traded per day. Stick to <strong>₹50+ Cr</strong> so your orders fill cleanly with low slippage.
+                </div>
+                <div>
+                  <span className="font-semibold text-rose-500">CHOP (Reversal %):</span> % of days where price flips opposite to yesterday. <strong>Low (&lt;46%)</strong> trends smoothly; <strong>High (≥52%)</strong> whipsaws for mean-reversion.
+                </div>
+              </div>
+            </div>
+          )}
+
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 items-end">
             <div className="col-span-2 sm:col-span-1 lg:col-span-2">
               <label className="text-[11px] text-muted-foreground block mb-1">Filter Symbol / Sector</label>
@@ -418,24 +516,49 @@ export function SwingersScreenerPanel() {
       <Card>
         <CardHeader className="pb-2">
           <CardTitle className="text-sm flex flex-wrap items-center justify-between gap-2">
-            <span>Ranked Swing Symbols ({filteredItems.length})</span>
+            <span>
+              Ranked Swing Symbols ({filteredItems.length})
+              <span className="ml-2 text-[11px] font-normal text-muted-foreground">
+                Click any column header to sort ↑ / ↓
+              </span>
+            </span>
             <div className="flex items-center gap-1.5 text-xs font-normal text-muted-foreground">
-              <span>Sort by:</span>
+              <span>Sort:</span>
               <select
                 aria-label="Sort swing movers by"
-                value={sortBy}
-                onChange={(e) => setSortBy(e.target.value as SortCol)}
+                value={sortCol}
+                onChange={(e) => {
+                  const col = e.target.value as SortCol;
+                  setSortCol(col);
+                  setSortDir(col === "symbol" || col === "sector" ? "asc" : "desc");
+                  if (SERVER_SORT_COLS.has(col)) setServerSortBy(col as ServerSortCol);
+                }}
                 className="h-7 rounded border border-input bg-background px-2 text-xs text-foreground"
               >
                 <option value="swing_score">Swing Score (Overall)</option>
-                <option value="med_5d_swing_pct">Median 5D Swing %</option>
-                <option value="med_range_pct">Median Daily Range %</option>
-                <option value="atr14_pct">ATR14 %</option>
-                <option value="pct_days_2pct">% Days ≥ 2%</option>
-                <option value="pct_days_3pct">% Days ≥ 3%</option>
-                <option value="flip_rate_pct">Flip / Whipsaw Rate %</option>
-                <option value="turnover_cr">Turnover (₹ Cr/day)</option>
+                <option value="hist_repeat_pct">5Y Swing Repeat %</option>
+                <option value="hist_pred_acc_pct">5Y Pred Accuracy %</option>
+                <option value="med_5d_swing_pct">Weekly 5D Swing %</option>
+                <option value="atr14_pct">Daily Move (ATR14 %)</option>
+                <option value="med_range_pct">Typical Day Range %</option>
+                <option value="pct_days_2pct">Big Days ≥ 2%</option>
+                <option value="pct_days_3pct">Huge Days ≥ 3%</option>
+                <option value="flip_rate_pct">Reversal / Flip Rate %</option>
+                <option value="turnover_cr">Daily Turnover (₹ Cr)</option>
+                <option value="price">Price (₹)</option>
+                <option value="symbol">Symbol (A–Z)</option>
+                <option value="sector">Sector (A–Z)</option>
               </select>
+              <Button
+                type="button"
+                variant="outline"
+                size="icon-sm"
+                className="h-7 w-7"
+                onClick={() => setSortDir((d) => (d === "desc" ? "asc" : "desc"))}
+                title={`Currently sorting ${sortDir === "desc" ? "Highest first" : "Lowest first"} (click to flip)`}
+              >
+                {sortDir === "asc" ? <ArrowUp className="h-3.5 w-3.5" /> : <ArrowDown className="h-3.5 w-3.5" />}
+              </Button>
             </div>
           </CardTitle>
         </CardHeader>
@@ -454,100 +577,310 @@ export function SwingersScreenerPanel() {
             <div className="overflow-x-auto">
               <Table>
                 <TableHeader>
-                  <TableRow className="text-[11px]">
+                  <TableRow className="text-[11px] select-none">
                     <TableHead className="w-10">#</TableHead>
-                    <TableHead>Symbol</TableHead>
-                    <TableHead>Sector</TableHead>
-                    <TableHead className="text-right">Price</TableHead>
-                    <TableHead className="text-right">ATR14 %</TableHead>
-                    <TableHead className="text-right">Med Day Rng</TableHead>
-                    <TableHead className="text-right">Med 5D Swing</TableHead>
-                    <TableHead className="text-right">Days ≥ 2%</TableHead>
-                    <TableHead className="text-right">Days ≥ 3%</TableHead>
-                    <TableHead className="text-right">Flip Rate</TableHead>
-                    <TableHead className="text-right">Vol (Cr)</TableHead>
-                    <TableHead className="text-right">Score</TableHead>
-                    <TableHead>Profile</TableHead>
-                    <TableHead className="text-right">Inspect</TableHead>
+                    <TableHead>
+                      <button
+                        type="button"
+                        onClick={() => handleColumnSort("symbol")}
+                        className="inline-flex items-center gap-1 font-medium hover:text-foreground cursor-pointer"
+                      >
+                        Symbol {renderSortIcon("symbol")}
+                      </button>
+                    </TableHead>
+                    <TableHead>
+                      <button
+                        type="button"
+                        onClick={() => handleColumnSort("sector")}
+                        className="inline-flex items-center gap-1 font-medium hover:text-foreground cursor-pointer"
+                      >
+                        Sector {renderSortIcon("sector")}
+                      </button>
+                    </TableHead>
+                    <TableHead className="text-right">
+                      <button
+                        type="button"
+                        onClick={() => handleColumnSort("price")}
+                        className="inline-flex items-center justify-end gap-1 w-full font-medium hover:text-foreground cursor-pointer"
+                      >
+                        Price {renderSortIcon("price")}
+                      </button>
+                    </TableHead>
+                    <TableHead className="text-right" title="14-day Average True Range %: expected normal daily move">
+                      <button
+                        type="button"
+                        onClick={() => handleColumnSort("atr14_pct")}
+                        className="inline-flex items-center justify-end gap-1 w-full font-medium hover:text-foreground cursor-pointer"
+                      >
+                        Daily (ATR%) {renderSortIcon("atr14_pct")}
+                      </button>
+                    </TableHead>
+                    <TableHead className="text-right" title="Median intraday High-to-Low range %">
+                      <button
+                        type="button"
+                        onClick={() => handleColumnSort("med_range_pct")}
+                        className="inline-flex items-center justify-end gap-1 w-full font-medium hover:text-foreground cursor-pointer"
+                      >
+                        Typ. Day {renderSortIcon("med_range_pct")}
+                      </button>
+                    </TableHead>
+                    <TableHead className="text-right" title="Median 5-day price swing % (typical 1-week move)">
+                      <button
+                        type="button"
+                        onClick={() => handleColumnSort("med_5d_swing_pct")}
+                        className="inline-flex items-center justify-end gap-1 w-full font-medium hover:text-foreground cursor-pointer"
+                      >
+                        Weekly (5D) {renderSortIcon("med_5d_swing_pct")}
+                      </button>
+                    </TableHead>
+                    <TableHead className="text-right" title="Percentage of days in the past year that moved 2% or more">
+                      <button
+                        type="button"
+                        onClick={() => handleColumnSort("pct_days_2pct")}
+                        className="inline-flex items-center justify-end gap-1 w-full font-medium hover:text-foreground cursor-pointer"
+                      >
+                        Days ≥2% {renderSortIcon("pct_days_2pct")}
+                      </button>
+                    </TableHead>
+                    <TableHead className="text-right" title="Percentage of days in the past year that moved 3% or more">
+                      <button
+                        type="button"
+                        onClick={() => handleColumnSort("pct_days_3pct")}
+                        className="inline-flex items-center justify-end gap-1 w-full font-medium hover:text-foreground cursor-pointer"
+                      >
+                        Days ≥3% {renderSortIcon("pct_days_3pct")}
+                      </button>
+                    </TableHead>
+                    <TableHead className="text-right" title="Reversal %: how often close flips opposite to yesterday (high = choppy, low = trending)">
+                      <button
+                        type="button"
+                        onClick={() => handleColumnSort("flip_rate_pct")}
+                        className="inline-flex items-center justify-end gap-1 w-full font-medium hover:text-foreground cursor-pointer"
+                      >
+                        Reversal % {renderSortIcon("flip_rate_pct")}
+                      </button>
+                    </TableHead>
+                    <TableHead className="text-right" title="Average daily value traded in ₹ Crores">
+                      <button
+                        type="button"
+                        onClick={() => handleColumnSort("turnover_cr")}
+                        className="inline-flex items-center justify-end gap-1 w-full font-medium hover:text-foreground cursor-pointer"
+                      >
+                        Turnover (Cr) {renderSortIcon("turnover_cr")}
+                      </button>
+                    </TableHead>
+                    <TableHead className="text-right" title="Overall Swing Score combining ATR, 5D move & big-day frequency">
+                      <button
+                        type="button"
+                        onClick={() => handleColumnSort("swing_score")}
+                        className="inline-flex items-center justify-end gap-1 w-full font-medium hover:text-foreground cursor-pointer"
+                      >
+                        Score {renderSortIcon("swing_score")}
+                      </button>
+                    </TableHead>
+                    <TableHead title="Tags: SWING = fast mover, LIQ = ₹50+ Cr/day, CHOP = flips often">Profile</TableHead>
+                    <TableHead
+                      className="text-right"
+                      title="5Y Weekly Repeatability: % of all historical 5-day weeks over up to 5 years that matched at least 75% of this stock's current weekly swing pace (and 5Y Median Weekly Swing %)"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handleColumnSort("hist_repeat_pct")}
+                        className="inline-flex items-center justify-end gap-1 w-full font-medium hover:text-foreground cursor-pointer"
+                      >
+                        5Y Repeat % {renderSortIcon("hist_repeat_pct")}
+                      </button>
+                    </TableHead>
+                    <TableHead
+                      className="text-right"
+                      title="Zero-Lookahead Historical Accuracy %: how accurately 20-day swing direction & targets held across historical checkpoints over up to 5 years"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handleColumnSort("hist_pred_acc_pct")}
+                        className="inline-flex items-center justify-end gap-1 w-full font-medium hover:text-foreground cursor-pointer"
+                      >
+                        Hist. Acc % {renderSortIcon("hist_pred_acc_pct")}
+                      </button>
+                    </TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {filteredItems.map((it, idx) => (
-                    <TableRow key={it.symbol} className="text-xs">
-                      <TableCell className="font-mono text-muted-foreground">{idx + 1}</TableCell>
-                      <TableCell className="font-mono font-semibold">
-                        <Link
-                          href={`/predictor?symbol=${encodeURIComponent(it.symbol)}`}
-                          className="hover:text-primary hover:underline"
+                  {filteredItems.map((it, idx) => {
+                    const fmtMove = (pct: number) => {
+                      const val = (it.price * pct) / 100;
+                      return val >= 100 ? Math.round(val).toLocaleString("en-IN") : val.toFixed(1);
+                    };
+                    const atrRs = fmtMove(it.atr14_pct);
+                    const atrStop15 = fmtMove(it.atr14_pct * 1.5);
+                    const atrStop20 = fmtMove(it.atr14_pct * 2.0);
+                    const dayRngRs = fmtMove(it.med_range_pct);
+                    const w5Rs = fmtMove(it.med_5d_swing_pct);
+                    const mv2Rs = fmtMove(2.0);
+                    const mv3Rs = fmtMove(3.0);
+                    const daysAnalyzed = it.bars || 250;
+                    const days2Count = Math.round((daysAnalyzed * it.pct_days_2pct) / 100);
+                    const days3Count = Math.round((daysAnalyzed * it.pct_days_3pct) / 100);
+
+                    return (
+                      <TableRow key={it.symbol} className="text-xs">
+                        <TableCell className="font-mono text-muted-foreground">{idx + 1}</TableCell>
+                        <TableCell className="font-mono font-semibold">
+                          <Link
+                            href={`/universes/swing-history?symbol=${encodeURIComponent(it.symbol)}`}
+                            className="text-primary hover:underline"
+                            title={`Open full-page 1Y / 2Y / 3Y / 5Y ZigZag Swings, Low/Top & Proof for ${it.symbol}`}
+                          >
+                            {it.symbol}
+                          </Link>
+                        </TableCell>
+                        <TableCell className="text-muted-foreground max-w-[140px] truncate" title={it.sector || undefined}>
+                          {it.sector || "—"}
+                        </TableCell>
+                        <TableCell className="text-right font-mono">₹{it.price.toFixed(2)}</TableCell>
+                        <TableCell
+                          className="text-right font-mono font-medium text-amber-500 cursor-help whitespace-nowrap"
+                          title={`Daily ATR14: ${it.symbol} moves an average of ${it.atr14_pct.toFixed(2)}% (~₹${atrRs}/day) over the last 14 sessions.\nRecommended swing SL room (1.5×–2× ATR): ₹${atrStop15}–₹${atrStop20} below entry so normal daily noise won't stop you out.`}
                         >
-                          {it.symbol}
-                        </Link>
-                      </TableCell>
-                      <TableCell className="text-muted-foreground max-w-[140px] truncate">
-                        {it.sector || "—"}
-                      </TableCell>
-                      <TableCell className="text-right font-mono">₹{it.price.toFixed(2)}</TableCell>
-                      <TableCell className="text-right font-mono font-medium text-amber-500">
-                        {it.atr14_pct.toFixed(2)}%
-                      </TableCell>
-                      <TableCell className="text-right font-mono">{it.med_range_pct.toFixed(2)}%</TableCell>
-                      <TableCell className="text-right font-mono font-semibold">
-                        {it.med_5d_swing_pct.toFixed(2)}%
-                      </TableCell>
-                      <TableCell className="text-right font-mono">{it.pct_days_2pct.toFixed(1)}%</TableCell>
-                      <TableCell className="text-right font-mono">{it.pct_days_3pct.toFixed(1)}%</TableCell>
-                      <TableCell
-                        className={`text-right font-mono ${
-                          it.flip_rate_pct >= 55 ? "text-rose-500 font-semibold" : ""
-                        }`}
-                      >
-                        {it.flip_rate_pct.toFixed(1)}%
-                      </TableCell>
-                      <TableCell className="text-right font-mono text-muted-foreground">
-                        ₹{it.turnover_cr.toFixed(1)}
-                      </TableCell>
-                      <TableCell className="text-right font-mono font-bold text-primary">
-                        {it.swing_score.toFixed(1)}
-                      </TableCell>
-                      <TableCell>
-                        <div className="flex flex-wrap gap-1">
-                          {it.tags.includes("HIGH_SWING") && (
-                            <Badge variant="outline" className="text-[10px] border-amber-500/40 text-amber-500 px-1 py-0">
-                              SWING
-                            </Badge>
-                          )}
-                          {it.tags.includes("WHIPSAW") && (
-                            <Badge variant="outline" className="text-[10px] border-rose-500/40 text-rose-500 px-1 py-0">
-                              CHOP
-                            </Badge>
-                          )}
-                          {it.tags.includes("LIQUID_SWINGER") && (
-                            <Badge variant="outline" className="text-[10px] border-emerald-500/40 text-emerald-500 px-1 py-0">
-                              LIQ
-                            </Badge>
-                          )}
-                        </div>
-                      </TableCell>
-                      <TableCell className="text-right">
-                        <div className="inline-flex items-center gap-1">
-                          <Link
-                            href={`/predictor?symbol=${encodeURIComponent(it.symbol)}`}
-                            className="rounded border px-1.5 py-0.5 text-[11px] hover:bg-muted inline-flex items-center gap-1"
-                            title="Open 5D/10D/20D Predictor"
-                          >
-                            <Radar className="h-3 w-3" />
-                          </Link>
-                          <Link
-                            href={`/charts?ticker=${encodeURIComponent(it.symbol)}`}
-                            className="rounded border px-1.5 py-0.5 text-[11px] hover:bg-muted inline-flex items-center gap-1"
-                            title="Open Chart"
-                          >
-                            <CandlestickChart className="h-3 w-3" />
-                          </Link>
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  ))}
+                          {it.atr14_pct.toFixed(2)}%{" "}
+                          <span className="text-[11px] font-normal text-muted-foreground">(₹{atrRs})</span>
+                        </TableCell>
+                        <TableCell
+                          className="text-right font-mono cursor-help whitespace-nowrap"
+                          title={`Typical Intraday Spread: Over the past ${daysAnalyzed} trading days, ${it.symbol}'s median High-to-Low daily range was ${it.med_range_pct.toFixed(2)}% (~₹${dayRngRs} from day low to day high).`}
+                        >
+                          {it.med_range_pct.toFixed(2)}%{" "}
+                          <span className="text-[11px] text-muted-foreground">(₹{dayRngRs})</span>
+                        </TableCell>
+                        <TableCell
+                          className="text-right font-mono font-semibold cursor-help whitespace-nowrap"
+                          title={`Typical 5-Day Swing: Over any normal 5-trading-day week, ${it.symbol} spans ${it.med_5d_swing_pct.toFixed(2)}% (~₹${w5Rs}) from weekly low to high — useful for sizing 1-week profit targets.`}
+                        >
+                          {it.med_5d_swing_pct.toFixed(2)}%{" "}
+                          <span className="text-[11px] font-normal text-muted-foreground">(₹{w5Rs})</span>
+                        </TableCell>
+                        <TableCell
+                          className="text-right font-mono cursor-help whitespace-nowrap"
+                          title={`Big Move Frequency (≥2%): On ${it.pct_days_2pct.toFixed(1)}% of days (~${days2Count} out of ${daysAnalyzed} sessions), ${it.symbol} closed up or down by at least 2% (≥₹${mv2Rs}).`}
+                        >
+                          {it.pct_days_2pct.toFixed(1)}%{" "}
+                          <span className="text-[11px] text-muted-foreground">(≥₹{mv2Rs})</span>
+                        </TableCell>
+                        <TableCell
+                          className="text-right font-mono cursor-help whitespace-nowrap"
+                          title={`Huge Move Frequency (≥3%): On ${it.pct_days_3pct.toFixed(1)}% of days (~${days3Count} out of ${daysAnalyzed} sessions), ${it.symbol} closed up or down by at least 3% (≥₹${mv3Rs}).`}
+                        >
+                          {it.pct_days_3pct.toFixed(1)}%{" "}
+                          <span className="text-[11px] text-muted-foreground">(≥₹{mv3Rs})</span>
+                        </TableCell>
+                        <TableCell
+                          className={`text-right font-mono cursor-help ${
+                            it.flip_rate_pct >= 55 ? "text-rose-500 font-semibold" : ""
+                          }`}
+                          title={`Reversal / Flip Rate (${it.flip_rate_pct.toFixed(1)}%): When ${it.symbol} moves ≥1% in a day, the next ≥1% day reverses direction ${it.flip_rate_pct.toFixed(1)}% of the time.\n• <46% = smooth multi-day trends\n• 46%–51% = balanced\n• ≥52% = choppy whipsaw (better for buying dips / selling spikes)`}
+                        >
+                          {it.flip_rate_pct.toFixed(1)}%
+                        </TableCell>
+                        <TableCell
+                          className="text-right font-mono text-muted-foreground cursor-help"
+                          title={`20-Day Average Daily Turnover: ₹${it.turnover_cr.toFixed(1)} Crore traded per day.\n${
+                            it.turnover_cr >= 50
+                              ? "High liquidity (≥₹50 Cr/day): large orders fill smoothly with minimal slippage."
+                              : it.turnover_cr >= 10
+                                ? "Moderate liquidity (₹10–50 Cr/day): stick to moderate position sizes."
+                                : "Low liquidity (<₹10 Cr/day): wider bid-ask spreads and higher slippage risk."
+                          }`}
+                        >
+                          ₹{it.turnover_cr.toFixed(1)}
+                        </TableCell>
+                        <TableCell
+                          className="text-right font-mono font-bold text-primary cursor-help"
+                          title={`Overall Swing Score (${it.swing_score.toFixed(1)}): Weighted combination of Daily ATR (${it.atr14_pct.toFixed(2)}%), Typical Day Range (${it.med_range_pct.toFixed(2)}%), Weekly 5D Swing (${it.med_5d_swing_pct.toFixed(2)}%), and Days ≥3% (${it.pct_days_3pct.toFixed(1)}%). Scores ≥22 earn the SWING badge.`}
+                        >
+                          {it.swing_score.toFixed(1)}
+                        </TableCell>
+                        <TableCell>
+                          <div className="flex flex-wrap gap-1">
+                            {it.tags.includes("HIGH_SWING") && (
+                              <Badge
+                                variant="outline"
+                                className="text-[10px] border-amber-500/40 text-amber-500 px-1 py-0 cursor-help"
+                                title="SWING: High volatility mover (Score ≥ 22 or 5-day swing ≥ 9.5%)."
+                              >
+                                SWING
+                              </Badge>
+                            )}
+                            {it.tags.includes("WHIPSAW") && (
+                              <Badge
+                                variant="outline"
+                                className="text-[10px] border-rose-500/40 text-rose-500 px-1 py-0 cursor-help"
+                                title="CHOP: Frequent reversals (Reversal ≥ 52% and ≥35% days move ≥2%) — avoid chasing breakouts; trade bounces."
+                              >
+                                CHOP
+                              </Badge>
+                            )}
+                            {it.tags.includes("LIQUID_SWINGER") && (
+                              <Badge
+                                variant="outline"
+                                className="text-[10px] border-emerald-500/40 text-emerald-500 px-1 py-0 cursor-help"
+                                title="LIQ: High liquidity (₹50+ Cr/day traded) paired with active ≥2% daily swings."
+                              >
+                                LIQ
+                              </Badge>
+                            )}
+                          </div>
+                        </TableCell>
+                        <TableCell className="text-right font-mono cursor-help whitespace-nowrap">
+                          {(() => {
+                            const rep = it.hist_repeat_pct ?? 0;
+                            const med5y = it.hist_5y_med_5d_pct ?? it.med_5d_swing_pct;
+                            const yrs = it.hist_years ?? 1;
+                            const wks = it.hist_weeks ?? Math.round((it.bars || 250) / 5);
+                            const pace = it.hist_pace_target_pct ?? Math.max(5, Number((it.med_5d_swing_pct * 0.75).toFixed(1)));
+                            const colorCls =
+                              rep >= 60
+                                ? "text-emerald-500 font-semibold"
+                                : rep >= 45
+                                  ? "text-amber-500 font-medium"
+                                  : "text-muted-foreground";
+                            return (
+                              <Link
+                                href={`/universes/swing-history?symbol=${encodeURIComponent(it.symbol)}`}
+                                className="hover:underline"
+                                title={`${yrs}Y Weekly Consistency (${wks} calendar weeks):\n• ${rep.toFixed(1)}% of weeks over ${yrs} years swung ≥${pace}% (~₹${fmtMove(pace)}).\n• ${yrs}Y Median Week Swing: ${med5y.toFixed(2)}% (~₹${fmtMove(med5y)}) vs 1Y ${it.med_5d_swing_pct.toFixed(2)}%.\n• Weeks hitting ≥5%: ${(it.hist_hit_5pct ?? 0).toFixed(1)}%.\nClick to open full ${yrs}Y ZigZag & Proof →`}
+                              >
+                                <span className={colorCls}>{rep.toFixed(1)}%</span>{" "}
+                                <span className="text-[11px] text-muted-foreground">({med5y.toFixed(1)}%)</span>
+                              </Link>
+                            );
+                          })()}
+                        </TableCell>
+                        <TableCell className="text-right font-mono cursor-help whitespace-nowrap">
+                          {(() => {
+                            const acc = it.hist_pred_acc_pct ?? 0;
+                            const tests = it.hist_pred_tests ?? 0;
+                            const yrs = it.hist_years ?? 1;
+                            const accCls =
+                              acc >= 70
+                                ? "text-emerald-500 font-semibold"
+                                : acc >= 58
+                                  ? "text-amber-500 font-medium"
+                                  : "text-rose-400";
+                            return (
+                              <Link
+                                href={`/universes/swing-history?symbol=${encodeURIComponent(it.symbol)}`}
+                                className="hover:underline"
+                                title={`Historical 20D Swing Prediction Accuracy (${acc.toFixed(1)}% across ${tests} zero-lookahead tests over ${yrs}Y):\nEvaluated strictly using causal trailing RSI/SMA/ATR & S/R zones at every checkpoint without looking forward.\nClick to inspect exact test dates & LightGBM v2 proof →`}
+                              >
+                                <span className={accCls}>{acc.toFixed(1)}%</span>{" "}
+                                <span className="text-[11px] text-muted-foreground">({tests}t)</span>
+                              </Link>
+                            );
+                          })()}
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
                 </TableBody>
               </Table>
             </div>

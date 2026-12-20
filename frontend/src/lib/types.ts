@@ -50,6 +50,55 @@ export interface MarketStatus {
   };
 }
 
+export interface WatchlistSRZone {
+  level: number;
+  zone_low: number;
+  zone_high: number;
+  distance_pct: number;
+  strength?: number;
+  score?: number;
+  confluence?: string[];
+  role_flipped?: boolean;
+}
+
+export interface WatchlistSeasonality {
+  month: number;
+  month_name: string;
+  short_name: string;
+  avg_return_pct: number;
+  win_rate: number;
+  sample_years: number;
+  current_year_return_pct?: number | null;
+  signal: "BULLISH" | "BEARISH" | "NEUTRAL" | string;
+}
+
+export interface WatchlistOrderBlock {
+  side: "BULL" | "BEAR";
+  bull: boolean;
+  bot: number;
+  top: number;
+  mid: number;
+  status: string;
+  quality: number;
+  dist_pct?: number | null;
+  ob_sl?: number | null;
+  date_str?: string | null;
+}
+
+export interface WatchlistEntryTiming {
+  verdict: "BUY_NOW" | "WAIT_PULLBACK" | "AVOID_BEARISH" | "NEUTRAL" | string;
+  label: string;
+  can_buy_now: boolean;
+  flow_side: string;
+  flow_agree: number;
+  entry_price: number;
+  stop_loss: number;
+  target_1: number;
+  target_2: number;
+  rr_ratio: number;
+  reasons: string[];
+}
+
 export interface WatchlistItem {
   ticker: string;
   symbol: string;
@@ -63,6 +112,11 @@ export interface WatchlistItem {
   fetched_at?: string | null;
   fetched_at_ist?: string | null;
   source?: string | null;
+  support?: WatchlistSRZone | null;
+  resistance?: WatchlistSRZone | null;
+  seasonality?: WatchlistSeasonality | null;
+  order_block?: WatchlistOrderBlock | null;
+  entry_timing?: WatchlistEntryTiming | null;
 }
 
 export interface AnalysisRequest {

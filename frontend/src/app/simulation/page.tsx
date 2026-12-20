@@ -19,6 +19,7 @@ import {
 import { PaperTradesPanel } from "@/components/simulation/PaperTradesPanel";
 import { BacktestPanel } from "@/components/simulation/BacktestPanel";
 import { ForwardTestingPanel } from "@/components/simulation/ForwardTestingPanel";
+import { CalibrationSuiteView } from "@/components/signals/CalibrationSuiteView";
 import type { PerformanceAllResponse } from "@/components/simulation/StrategyPerformancePanel";
 import {
   SimulationAdvisorDeck,
@@ -37,11 +38,12 @@ const StockChartDialog = dynamic(
   { ssr: false },
 );
 
-type SimTab = "paper" | "backtest" | "forward";
+type SimTab = "paper" | "backtest" | "forward" | "calibration";
 
 function normalizeSimTab(raw: string | null): SimTab {
   if (raw === "backtest" || raw === "historical") return "backtest";
   if (raw === "forward") return "forward";
+  if (raw === "calibration" || raw === "signals" || raw === "weights") return "calibration";
   return "paper";
 }
 
@@ -96,7 +98,10 @@ function SimulationPageInner() {
         backtest_run_id: runIdOverride ?? activeRunId ?? null,
       })) as SimulationDecisionSummary;
       setDecisionSummary(data);
-    } catch {}
+    } catch (err) {
+      console.warn("[Simulation] Decision summary failed:", err);
+      toast.error("Failed to load quant decision summary");
+    }
   }, [activeUniverse, activeRunId]);
 
   const loadPaperData = async () => {
@@ -119,7 +124,10 @@ function SimulationPageInner() {
     try {
       const data = (await listRecommenderBacktests()) as RecommenderBacktestRun[];
       setBtHistory(Array.isArray(data) ? data : []);
-    } catch {}
+    } catch (err) {
+      console.warn("[Simulation] Backtest history failed:", err);
+      toast.error("Failed to load historical backtest runs");
+    }
   };
 
   useEffect(() => {
@@ -185,6 +193,9 @@ function SimulationPageInner() {
           <TabsTrigger value="backtest" className="text-xs font-medium">
             3. Historical Backtest
           </TabsTrigger>
+          <TabsTrigger value="calibration" className="text-xs font-medium">
+            4. Weights, Shadow &amp; Calibration
+          </TabsTrigger>
         </TabsList>
 
         <TabsContent value="paper" className="space-y-4">
@@ -218,6 +229,10 @@ function SimulationPageInner() {
 
         <TabsContent value="forward" className="space-y-4">
           <ForwardTestingPanel backtestResults={strategyResults} fallbackUniverse={activeUniverse} />
+        </TabsContent>
+
+        <TabsContent value="calibration" className="mt-4">
+          <CalibrationSuiteView />
         </TabsContent>
       </Tabs>
 

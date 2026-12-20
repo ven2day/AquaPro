@@ -78,73 +78,158 @@ async function getCsrfToken(apiBase: string): Promise<string | null> {
   return csrfToken;
 }
 
-type FetchAPIOptions = RequestInit & { timeoutMs?: number };
+type FetchAPIOptions = RequestInit & { timeoutMs?: number; cacheTtlMs?: number };
+
+const MAX_GET_CACHE = 250;
+const getCache = new Map<string, { expiresAt: number; data: unknown }>();
+const inFlightGet = new Map<string, Promise<unknown>>();
+
+function defaultGetCacheTtlMs(path: string): number {
+  if (path.includes("force_refresh=true") || path.includes("live=true") || path.startsWith("/api/dhan/cas/status")) {
+    return 0;
+  }
+  if (path.startsWith("/api/auth/status")) return 120_000;
+  if (path.startsWith("/api/universes") || path.startsWith("/api/news/sources") || path.startsWith("/api/strategies/cyclical") || path.startsWith("/api/strategies/quant")) {
+    return 120_000;
+  }
+  if (path.startsWith("/api/regime/") || path.startsWith("/api/settings/ai-ops") || path.startsWith("/api/predictor/scorecard")) {
+    return 60_000;
+  }
+  if (
+    path.startsWith("/api/strategies/support-resistance") ||
+    path.startsWith("/api/recommend") ||
+    path.startsWith("/api/orderblocks/terminal") ||
+    path.startsWith("/api/predictor/top-setups") ||
+    path.startsWith("/api/daily-verdict")
+  ) {
+    return 30_000;
+  }
+  if (path.startsWith("/api/market-data/market-status") || path.startsWith("/api/market-data/freshness") || path.startsWith("/api/watchlist")) {
+    return 10_000;
+  }
+  return 15_000;
+}
+
+export function invalidateApiCache(prefix = "") {
+  if (!prefix) {
+    getCache.clear();
+    return;
+  }
+  for (const key of Array.from(getCache.keys())) {
+    if (key.includes(prefix)) getCache.delete(key);
+  }
+}
+
+function setGetCache(key: string, data: unknown, ttlMs: number) {
+  if (ttlMs <= 0) return;
+  if (getCache.size >= MAX_GET_CACHE) {
+    const oldest = getCache.keys().next().value;
+    if (oldest !== undefined) getCache.delete(oldest);
+  }
+  getCache.set(key, { expiresAt: Date.now() + ttlMs, data });
+}
 
 async function fetchAPI<T>(path: string, options?: FetchAPIOptions): Promise<T> {
   const apiBase = getApiBase();
-  const { timeoutMs, ...requestInit } = options || {};
-  let res: Response;
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  let internalController: AbortController | null = null;
-  let signal = requestInit.signal;
+  const { timeoutMs, cacheTtlMs, ...requestInit } = options || {};
+  const method = (requestInit.method || "GET").toUpperCase();
+  const cacheKey = `${apiBase}${path}`;
+  const effectiveTtl = method === "GET" ? (cacheTtlMs !== undefined ? cacheTtlMs : defaultGetCacheTtlMs(path)) : 0;
 
-  if (timeoutMs && timeoutMs > 0) {
-    internalController = new AbortController();
-    const externalSignal = requestInit.signal;
-    if (externalSignal) {
-      if (externalSignal.aborted) {
-        internalController.abort();
-      } else {
-        externalSignal.addEventListener("abort", () => internalController?.abort(), { once: true });
+  if (method === "GET" && effectiveTtl > 0) {
+    const hit = getCache.get(cacheKey);
+    if (hit && hit.expiresAt > Date.now()) {
+      return hit.data as T;
+    }
+    const existingFlight = inFlightGet.get(cacheKey);
+    if (existingFlight) {
+      return existingFlight as Promise<T>;
+    }
+  }
+
+  const runRequest = async (): Promise<T> => {
+    let res: Response;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let internalController: AbortController | null = null;
+    let signal = requestInit.signal;
+
+    if (timeoutMs && timeoutMs > 0) {
+      internalController = new AbortController();
+      const externalSignal = requestInit.signal;
+      if (externalSignal) {
+        if (externalSignal.aborted) {
+          internalController.abort();
+        } else {
+          externalSignal.addEventListener("abort", () => internalController?.abort(), { once: true });
+        }
       }
+      signal = internalController.signal;
+      timer = setTimeout(() => internalController?.abort(), timeoutMs);
     }
-    signal = internalController.signal;
-    timer = setTimeout(() => internalController?.abort(), timeoutMs);
-  }
 
-  try {
-    const headers = new Headers(requestInit.headers);
-    if (requestInit.body !== undefined && requestInit.body !== null) {
-      headers.set("Content-Type", "application/json");
-    }
-    const method = (requestInit.method || "GET").toUpperCase();
-    if (["POST", "PUT", "PATCH", "DELETE"].includes(method) && path !== "/api/auth/login") {
-      const token = await getCsrfToken(apiBase);
-      if (token) headers.set("X-CSRF-Token", token);
-    }
-    res = await fetch(`${apiBase}${path}`, {
-      ...requestInit,
-      signal,
-      credentials: "include",
-      headers,
-    });
-  } catch (err) {
-    if (err instanceof DOMException && err.name === "AbortError") {
-      throw new Error("Request timed out or was cancelled. Try a smaller universe or refresh cached data.");
-    }
-    throw new Error(`Cannot connect to backend at ${apiBase}. Is it running?`);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-  if (res.status === 401) {
-    notifyAuthRequired();
-    throw new Error("Authentication required. Please sign in to continue.");
-  }
-  if (!res.ok) {
-    // Prefer the backend's own explanation (e.g. an invalid ticker or a
-    // backtest limit) over a bare status line.
-    let detail = "";
     try {
-      const body = await res.json() as { detail?: unknown };
-      if (typeof body?.detail === "string") detail = body.detail;
-    } catch {
-      // Non-JSON error body; fall back to the status line.
+      const headers = new Headers(requestInit.headers);
+      if (requestInit.body !== undefined && requestInit.body !== null) {
+        headers.set("Content-Type", "application/json");
+      }
+      if (["POST", "PUT", "PATCH", "DELETE"].includes(method) && path !== "/api/auth/login") {
+        const token = await getCsrfToken(apiBase);
+        if (token) headers.set("X-CSRF-Token", token);
+      }
+      res = await fetch(`${apiBase}${path}`, {
+        ...requestInit,
+        signal,
+        credentials: "include",
+        headers,
+      });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        if (requestInit.signal?.aborted) {
+          throw err;
+        }
+        throw new Error("Request timed out or was cancelled. Try a smaller universe or refresh cached data.");
+      }
+      throw new Error(`Cannot connect to backend at ${apiBase}. Is it running?`);
+    } finally {
+      if (timer) clearTimeout(timer);
     }
-    throw new Error(detail || `API error: ${res.status} ${res.statusText}`);
+    if (res.status === 401) {
+      invalidateApiCache("/api/auth/status");
+      notifyAuthRequired();
+      throw new Error("Authentication required. Please sign in to continue.");
+    }
+    if (!res.ok) {
+      let detail = "";
+      try {
+        const body = await res.json() as { detail?: unknown };
+        if (typeof body?.detail === "string") detail = body.detail;
+      } catch {
+        // Non-JSON error body; fall back to the status line.
+      }
+      throw new Error(detail || `API error: ${res.status} ${res.statusText}`);
+    }
+    const data = await res.json() as T & { csrf_token?: unknown };
+    rememberCsrfToken(data?.csrf_token);
+    if (method === "GET" && effectiveTtl > 0) {
+      setGetCache(cacheKey, data, effectiveTtl);
+    } else if (
+      method !== "GET" &&
+      !path.startsWith("/api/aquapro/protection/evaluate") &&
+      !path.startsWith("/api/scanner/run")
+    ) {
+      invalidateApiCache();
+    }
+    return data;
+  };
+
+  if (method === "GET" && effectiveTtl > 0) {
+    const p = runRequest().finally(() => {
+      inFlightGet.delete(cacheKey);
+    });
+    inFlightGet.set(cacheKey, p);
+    return p;
   }
-  const data = await res.json() as T & { csrf_token?: unknown };
-  rememberCsrfToken(data?.csrf_token);
-  return data;
+  return runRequest();
 }
 
 // Market Data
@@ -218,11 +303,17 @@ export const getEquityPortfolioReview = (reviewId: string) =>
 export const sendLatestEquityPortfolioReviewTelegram = () =>
   fetchAPI(`/api/equity-portfolio/reviews/latest/send-telegram`, { method: "POST" });
 export const getTelegramStatus = () => fetchAPI(`/api/telegram/status`);
-export const saveTelegramSettings = (data: { bot_token: string; chat_id: string; enabled?: boolean }) =>
-  fetchAPI(`/api/telegram/settings`, { method: "PUT", body: JSON.stringify(data) });
+export const saveTelegramSettings = (data: {
+  bot_token: string;
+  chat_id: string;
+  enabled?: boolean;
+  commands_enabled?: boolean;
+}) => fetchAPI(`/api/telegram/settings`, { method: "PUT", body: JSON.stringify(data) });
 export const deleteTelegramSettings = () => fetchAPI(`/api/telegram/settings`, { method: "DELETE" });
 export const sendTelegramTest = (text?: string) =>
   fetchAPI(`/api/telegram/test`, { method: "POST", body: JSON.stringify({ text: text || null }) });
+export const pollTelegramCommands = () =>
+  fetchAPI(`/api/telegram/commands/poll`, { method: "POST" });
 
 // Positions (local paper / portfolio store)
 export const getPositions = () => fetchAPI(`/api/positions`);
@@ -286,7 +377,7 @@ export const getLearningInsights = () => fetchAPI(`/api/insights/`);
 
 // Daily Verdict (synthesized trade-or-skip decision)
 export const getDailyVerdict = (universe?: string) =>
-  fetchAPI(`/api/daily-verdict/${universe ? `?universe=${encodeURIComponent(universe)}` : ""}`);
+  fetchAPI(`/api/daily-verdict/${universe ? `?universe=${encodeURIComponent(universe)}` : ""}`, { timeoutMs: 150000 });
 
 // Concentration (Sector Exposure Tracker)
 export const getConcentrationSummary = () => fetchAPI(`/api/concentration/summary`);
@@ -328,23 +419,64 @@ export const saveNewsSources = (data: { rss_feeds?: unknown; yf_queries?: string
   fetchAPI(`/api/news/sources`, { method: "PUT", body: JSON.stringify(data) });
 
 // Strategies
-export const getSupportResistance = (ticker: string, period = "3mo", nLevels = 3) =>
-  fetchAPI(`/api/strategies/support-resistance/${ticker}?period=${period}&n_levels=${nLevels}`);
-export const getPivotPoints = (ticker: string) =>
-  fetchAPI(`/api/strategies/pivot-points/${ticker}`);
+export const getSupportResistanceScan = (
+  params: {
+    universe?: string;
+    period?: string;
+    budget?: number;
+    max_price?: number | null;
+    sort_by?: string;
+    order?: "asc" | "desc";
+    verdict?: string;
+    sector?: string;
+    force_refresh?: boolean;
+  } = {},
+  signal?: AbortSignal,
+) => {
+  const qs = new URLSearchParams();
+  if (params.universe) qs.set("universe", params.universe);
+  if (params.period) qs.set("period", params.period);
+  if (params.budget != null) qs.set("budget", String(params.budget));
+  if (params.max_price != null && params.max_price > 0) qs.set("max_price", String(params.max_price));
+  if (params.sort_by) qs.set("sort_by", params.sort_by);
+  if (params.order) qs.set("order", params.order);
+  if (params.verdict && params.verdict !== "ALL") qs.set("verdict", params.verdict);
+  if (params.sector && params.sector !== "ALL") qs.set("sector", params.sector);
+  if (params.force_refresh) qs.set("force_refresh", "true");
+  const q = qs.toString();
+  return fetchAPI(`/api/strategies/support-resistance/scan${q ? `?${q}` : ""}`, { timeoutMs: 150000, signal });
+};
+export const getSupportResistance = (ticker: string, period = "3mo", nLevels = 3, forceRefresh = false) =>
+  fetchAPI(`/api/strategies/support-resistance/${ticker}?period=${period}&n_levels=${nLevels}${forceRefresh ? "&force_refresh=true" : ""}`);
 export const getMonthlySeasonality = (ticker: string, years = 5, ytd = false) =>
   fetchAPI(`/api/strategies/cyclical/monthly/${ticker}?years=${years}&ytd=${ytd ? "true" : "false"}`);
 export const getDayOfWeek = (ticker: string, months = 6, ytd = false) =>
   fetchAPI(`/api/strategies/cyclical/day-of-week/${ticker}?months=${months}&ytd=${ytd ? "true" : "false"}`);
 export const getSectorRotation = (months = 3, ytd = false) =>
-  fetchAPI(`/api/strategies/cyclical/sector-rotation?months=${months}&ytd=${ytd ? "true" : "false"}`, { timeoutMs: 25000 });
+  fetchAPI(`/api/strategies/cyclical/sector-rotation?months=${months}&ytd=${ytd ? "true" : "false"}`, { timeoutMs: 90000 });
 export const getSeasonalOpportunities = (universe = "nifty100_plus_csv", years = 5, month?: number) => {
   const q = new URLSearchParams({ universe, years: String(years) });
   if (month !== undefined) q.set("month", String(month));
-  return fetchAPI(`/api/strategies/cyclical/opportunities?${q.toString()}`, { timeoutMs: 90000 });
+  return fetchAPI(`/api/strategies/cyclical/opportunities?${q.toString()}`, { timeoutMs: 150000 });
 };
 export const backtestSeasonal = (ticker: string, buyMonths: string, sellMonths: string, years = 5) =>
   fetchAPI(`/api/strategies/cyclical/backtest-seasonal?ticker=${ticker}&buy_months=${buyMonths}&sell_months=${sellMonths}&years=${years}`, { method: "POST" });
+export const getQuantLabOverview = (universe = "unified", targetVolPct = 15, forceRefresh = false) =>
+  fetchAPI(
+    `/api/strategies/quant/overview?universe=${encodeURIComponent(universe)}&target_vol_pct=${targetVolPct}${forceRefresh ? "&force_refresh=true" : ""}`,
+    { timeoutMs: 120000 },
+  );
+export const getQuantPairs = (
+  universe = "unified",
+  opts?: { sector?: string; symA?: string; symB?: string; forceRefresh?: boolean },
+) => {
+  const q = new URLSearchParams({ universe });
+  if (opts?.sector) q.set("sector", opts.sector);
+  if (opts?.symA) q.set("sym_a", opts.symA);
+  if (opts?.symB) q.set("sym_b", opts.symB);
+  if (opts?.forceRefresh) q.set("force_refresh", "true");
+  return fetchAPI(`/api/strategies/quant/pairs?${q.toString()}`, { timeoutMs: 120000 });
+};
 
 // Simulation (Paper Trading + Historical Backtest)
 export const openPaperTrade = (data: {
@@ -392,7 +524,7 @@ export const runRecommenderBacktest = (params: {
   if (params.interval_days) q.set("interval_days", String(params.interval_days));
   if (params.interval) q.set("interval", params.interval);
   if (params.sl_mode) q.set("sl_mode", params.sl_mode);
-  return fetchAPI(`/api/simulation/recommender-backtest?${q.toString()}`, { method: "POST", timeoutMs: 60000 });
+  return fetchAPI(`/api/simulation/recommender-backtest?${q.toString()}`, { method: "POST", timeoutMs: 120000 });
 };
 
 export const compareObVsAtrBacktest = (params: {
@@ -408,7 +540,7 @@ export const compareObVsAtrBacktest = (params: {
   if (params.end_date) q.set("end_date", params.end_date);
   if (params.interval_days) q.set("interval_days", String(params.interval_days));
   if (params.interval) q.set("interval", params.interval);
-  return fetchAPI(`/api/simulation/compare-ob-sl?${q.toString()}`, { method: "POST", timeoutMs: 90000 });
+  return fetchAPI(`/api/simulation/compare-ob-sl?${q.toString()}`, { method: "POST", timeoutMs: 150000 });
 };
 
 export const getRecommenderBacktestResult = (runId: string) =>
@@ -455,7 +587,7 @@ export const getRecommendations = (
 ) =>
   fetchAPI(
     `/api/recommend/?universe=${encodeURIComponent(universe)}&min_signals=${minSignals}&force_refresh=${forceRefresh}&interval=${encodeURIComponent(interval)}&include_forming=${includeForming}&live=${live}`,
-    { timeoutMs: 90000, signal },
+    { timeoutMs: 150000, signal },
   );
 export const analyzeRecommendation = (
   ticker: string,
@@ -596,7 +728,7 @@ export const backfillVerdictOutcomes = () =>
 
 // Performance
 export const getPerformanceAll = (universe = "nifty50", lookbackDays = 60) =>
-  fetchAPI(`/api/performance/all?universe=${universe}&lookback_days=${lookbackDays}`);
+  fetchAPI(`/api/performance/all?universe=${universe}&lookback_days=${lookbackDays}`, { timeoutMs: 120000 });
 export const getForwardTestStatus = (limit = 100) =>
   fetchAPI(`/api/performance/forward/status?limit=${limit}`);
 export const updateForwardTestConfig = (data: Record<string, unknown>) =>
@@ -620,10 +752,9 @@ export const startScan = (data: {
   breakout_lookback?: number;
 }) => fetchAPI(`/api/scanner/run`, { method: "POST", body: JSON.stringify(data) });
 
-export const getScanResult = (scanId: string) => fetchAPI(`/api/scanner/${scanId}`);
-
 // Universes & Sector CSV Catalog (/api/universes)
 export const getScannerUniverses = () => fetchAPI(`/api/universes/`);
+export const getMasterUniverse = () => fetchAPI(`/api/universes/master`);
 export const getSwingMovers = (params?: {
   universe?: string;
   preset?: "all" | "liquid" | "whipsaw";
@@ -646,8 +777,12 @@ export const getSwingMovers = (params?: {
   if (params?.limit !== undefined) qs.set("limit", String(params.limit));
   if (params?.force_refresh) qs.set("force_refresh", "true");
   const suffix = qs.toString();
-  return fetchAPI(`/api/universes/swing-movers${suffix ? `?${suffix}` : ""}`);
+  return fetchAPI(`/api/universes/swing-movers${suffix ? `?${suffix}` : ""}`, { timeoutMs: 120000 });
 };
+export const getSymbolSwingHistory = (symbol: string, forceRefresh = false) =>
+  fetchAPI(
+    `/api/universes/swing-history/${encodeURIComponent(symbol)}${forceRefresh ? "?force_refresh=true" : ""}`,
+  );
 export const getSectorUniverses = () => fetchAPI(`/api/universes/sectors`);
 export const getSectorUniverseDetail = (slug: string) =>
   fetchAPI(`/api/universes/sectors/${encodeURIComponent(slug)}`);
@@ -657,19 +792,6 @@ export const upsertCustomUniverse = (data: { name: string; csv_text?: string; sy
   fetchAPI(`/api/universes/custom`, { method: "POST", body: JSON.stringify(data) });
 export const deleteCustomUniverse = (slug: string) =>
   fetchAPI(`/api/universes/custom/${encodeURIComponent(slug)}`, { method: "DELETE" });
-
-export function connectScannerWS<T = unknown>(scanId: string, onEvent: (event: T) => void): WebSocket {
-  const wsBase = getWebSocketBase();
-  const ws = new WebSocket(`${wsBase}/api/scanner/ws/${scanId}`);
-  ws.onmessage = (event) => {
-    try { onEvent(JSON.parse(event.data) as T); } catch {}
-  };
-  ws.onerror = () => notifyWebSocketUnavailable();
-  ws.onclose = (event) => {
-    if (event.code === 1008 || event.code === 4401) notifyAuthRequired();
-  };
-  return ws;
-}
 
 // WebSocket
 export function connectAnalysisWS<T = unknown>(taskId: string, onEvent: (event: T) => void): WebSocket {
@@ -705,19 +827,91 @@ export const trainSwingModel = () =>
 export const getSwingTopSetups = (universe = "nifty100_plus_csv", limit = 10) =>
   fetchAPI(
     `/api/predictor/top-setups?universe=${encodeURIComponent(universe)}&limit=${limit}`,
-    { timeoutMs: 90000 },
+    { timeoutMs: 150000 },
   );
 
-// AquaPro Protection, Technicals, AI Council & Savings (/api/aquapro)
-export const getAquaProTechnicals = (symbol: string, period = "6mo") =>
-  fetchAPI(`/api/aquapro/technicals/${encodeURIComponent(symbol)}?period=${encodeURIComponent(period)}`);
+export const getSymbolSignalAudit = (
+  symbol: string,
+  params?: { horizon?: 5 | 10 | 20; mode?: "trades" | "all_bars"; forceRefresh?: boolean },
+) => {
+  const qs = new URLSearchParams();
+  if (params?.horizon) qs.set("horizon", String(params.horizon));
+  if (params?.mode) qs.set("mode", params.mode);
+  if (params?.forceRefresh) qs.set("force_refresh", "true");
+  const suffix = qs.toString();
+  return fetchAPI(
+    `/api/predictor/symbol-audit/${encodeURIComponent(symbol)}${suffix ? `?${suffix}` : ""}`,
+    { timeoutMs: 120000 },
+  );
+};
 
+export const getUniverseSignalAudit = (params?: {
+  universe?: string;
+  horizon?: 5 | 10 | 20;
+  mode?: "trades" | "all_bars";
+  forceRefresh?: boolean;
+}) => {
+  const qs = new URLSearchParams();
+  if (params?.universe) qs.set("universe", params.universe);
+  if (params?.horizon) qs.set("horizon", String(params.horizon));
+  if (params?.mode) qs.set("mode", params.mode);
+  if (params?.forceRefresh) qs.set("force_refresh", "true");
+  const suffix = qs.toString();
+  return fetchAPI(`/api/predictor/universe-audit${suffix ? `?${suffix}` : ""}`, {
+    timeoutMs: 180000,
+  });
+};
+
+export const getUnifiedQuantSymbol = (
+  symbol: string,
+  params?: { horizon?: 5 | 10 | 20; mode?: "trades" | "all_bars"; forceRefresh?: boolean },
+) => {
+  const qs = new URLSearchParams();
+  if (params?.horizon) qs.set("horizon", String(params.horizon));
+  if (params?.mode) qs.set("mode", params.mode);
+  if (params?.forceRefresh) qs.set("force_refresh", "true");
+  const suffix = qs.toString();
+  return fetchAPI(
+    `/api/predictor/unified/${encodeURIComponent(symbol)}${suffix ? `?${suffix}` : ""}`,
+    { timeoutMs: 120000 },
+  );
+};
+
+export const getQuantAiVerdict = (
+  symbol: string,
+  params?: { depth?: "quick" | "deep"; question?: string },
+) => {
+  const qs = new URLSearchParams();
+  if (params?.depth) qs.set("depth", params.depth);
+  if (params?.question) qs.set("question", params.question);
+  const suffix = qs.toString();
+  return fetchAPI(
+    `/api/predictor/ai-verdict/${encodeURIComponent(symbol)}${suffix ? `?${suffix}` : ""}`,
+    { method: "POST", body: JSON.stringify({}), timeoutMs: 90000 },
+  );
+};
+
+// AquaPro Protection, Technicals, AI Council & Savings (/api/aquapro)
 export const evaluateAquaProProtection = (data: {
   symbol: string;
   avg_buy?: number;
   quantity?: number;
   use_ai_council?: boolean;
+  enforce_hard_stop?: boolean;
+  hard_stop_loss_pct?: number;
 }) => fetchAPI(`/api/aquapro/protection/evaluate`, { method: "POST", body: JSON.stringify(data) });
+
+export const computeAquaProPositionSize = (data: {
+  symbol?: string;
+  capital_inr: number;
+  risk_pct: number;
+  entry_price: number;
+  stop_loss_price: number;
+  target_price?: number;
+  direction?: string;
+  max_position_pct?: number;
+  max_portfolio_heat_pct?: number;
+}) => fetchAPI(`/api/aquapro/risk/position-size`, { method: "POST", body: JSON.stringify(data) });
 
 export const getAquaProPortfolioProtection = () =>
   fetchAPI(`/api/aquapro/protection/portfolio`);
@@ -790,6 +984,75 @@ export const startCasFeed = (symbols: string[], universe?: string) =>
   });
 export const stopCasFeed = () => fetchAPI(`/api/dhan/cas/stop`, { method: "POST", body: JSON.stringify({}) });
 
+// DhanHQ v2 Automated Daily Sell Orders
+export const getDhanAutoSellOverview = (live = true) =>
+  fetchAPI(`/api/dhan/auto-sell/overview?live=${live ? "true" : "false"}`);
+
+export const saveDhanAutoSellConfig = (data: {
+  enabled?: boolean;
+  dry_run?: boolean;
+  execution_time_ist?: string;
+  amo_time_ist?: string;
+  telegram_alerts?: boolean;
+}) => fetchAPI(`/api/dhan/auto-sell/config`, { method: "POST", body: JSON.stringify(data) });
+
+export const createDhanAutoSellRule = (data: {
+  broker?: "DHAN" | "KITE";
+  symbol: string;
+  exchange_segment?: string;
+  qty_mode: "ALL" | "PERCENT" | "FIXED";
+  qty_value: number;
+  limit_price: number;
+  order_timing: "MARKET_OPEN_DAY" | "AMO" | "GTT";
+  priority?: number;
+  enabled?: boolean;
+  notes?: string;
+}) => fetchAPI(`/api/dhan/auto-sell/rules`, { method: "POST", body: JSON.stringify(data) });
+
+export const updateDhanAutoSellRule = (
+  ruleId: number,
+  data: {
+    broker?: "DHAN" | "KITE";
+    symbol?: string;
+    exchange_segment?: string;
+    qty_mode?: "ALL" | "PERCENT" | "FIXED";
+    qty_value?: number;
+    limit_price?: number;
+    order_timing?: "MARKET_OPEN_DAY" | "AMO" | "GTT";
+    priority?: number;
+    enabled?: boolean;
+    notes?: string;
+  },
+) => fetchAPI(`/api/dhan/auto-sell/rules/${ruleId}`, { method: "PUT", body: JSON.stringify(data) });
+
+export const deleteDhanAutoSellRule = (ruleId: number) =>
+  fetchAPI(`/api/dhan/auto-sell/rules/${ruleId}`, { method: "DELETE" });
+
+export const executeDhanAutoSell = (data: {
+  dry_run?: boolean;
+  timing_filter?: string;
+  broker_filter?: string;
+  rule_ids?: number[];
+} = {}) => fetchAPI(`/api/dhan/auto-sell/execute`, { method: "POST", body: JSON.stringify(data) });
+
+export const cancelDhanOrder = (orderId: string, broker = "DHAN", variety = "regular") =>
+  fetchAPI(
+    `/api/dhan/auto-sell/orders/${encodeURIComponent(orderId)}/cancel?broker=${encodeURIComponent(broker)}&variety=${encodeURIComponent(variety)}`,
+    {
+      method: "POST",
+      body: JSON.stringify({}),
+    },
+  );
+
+export const checkDhanEdis = (symbol?: string) =>
+  fetchAPI(`/api/dhan/auto-sell/edis/check${symbol ? `?symbol=${encodeURIComponent(symbol)}` : ""}`);
+
+export const generateDhanEdisForm = (symbol: string) =>
+  fetchAPI(`/api/dhan/auto-sell/edis/form`, {
+    method: "POST",
+    body: JSON.stringify({ symbol }),
+  });
+
 // Zerodha Kite Connect v3 (Read-Only OAuth Session & Portfolio Sync)
 export const getKiteStatus = () => fetchAPI(`/api/kite/status`);
 
@@ -814,6 +1077,9 @@ export const createKiteSession = (data: {
 export const disconnectKiteSession = () => fetchAPI(`/api/kite/session`, { method: "DELETE" });
 
 export const syncKitePositions = () => fetchAPI(`/api/kite/positions/sync`, { method: "POST", body: JSON.stringify({}) });
+
+export const refreshPortfolioLive = () =>
+  fetchAPI(`/api/positions/refresh-prices`, { method: "POST", body: JSON.stringify({}) });
 
 // Zero-AI Auto-Scanner Loop & Next-Day Paper Order Queue
 export const getAutoScannerStatus = (universe?: string) => {
@@ -877,7 +1143,10 @@ export interface OrderBlockTerminalParams {
   use_tredye?: boolean;
 }
 
-export const getOrderBlockTerminal = (params: OrderBlockTerminalParams = {}) => {
+export const getOrderBlockTerminal = (
+  params: OrderBlockTerminalParams = {},
+  signal?: AbortSignal,
+) => {
   const qs = new URLSearchParams();
   if (params.universe) qs.set("universe", params.universe);
   if (params.interval) qs.set("interval", params.interval);
@@ -890,7 +1159,7 @@ export const getOrderBlockTerminal = (params: OrderBlockTerminalParams = {}) => 
   if (params.force_refresh) qs.set("force_refresh", "true");
   if (params.use_tredye === false) qs.set("use_tredye", "false");
   const q = qs.toString();
-  return fetchAPI(`/api/orderblocks/terminal${q ? `?${q}` : ""}`, { timeoutMs: 90000 });
+  return fetchAPI(`/api/orderblocks/terminal${q ? `?${q}` : ""}`, { timeoutMs: 150000, signal });
 };
 
 export const getTredyeStatus = () => fetchAPI(`/api/orderblocks/tredye-status`);
@@ -906,4 +1175,14 @@ export const deleteTredyeConfig = () => fetchAPI(`/api/orderblocks/tredye-config
 
 export const testTredyeConnection = () =>
   fetchAPI(`/api/orderblocks/tredye-test`, { method: "POST", body: JSON.stringify({}) });
+
+// Sector Radar RRG Rotation, Breadth & Intra-Sector Move Predictor
+export const getSectorRadar = (forceRefresh = false) =>
+  fetchAPI(`/api/strategies/sector-radar${forceRefresh ? "?force_refresh=true" : ""}`, { timeoutMs: 90000 });
+
+export const getSectorRadarDrilldown = (sectorSlug: string, forceRefresh = false) =>
+  fetchAPI(
+    `/api/strategies/sector-radar/${encodeURIComponent(sectorSlug)}${forceRefresh ? "?force_refresh=true" : ""}`,
+    { timeoutMs: 90000 },
+  );
 

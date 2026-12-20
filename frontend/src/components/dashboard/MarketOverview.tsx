@@ -4,26 +4,21 @@ import { useCallback, useEffect, useState } from "react";
 import { getMarketStatus } from "@/lib/api";
 import type { MarketStatus } from "@/lib/types";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import { useVisibleInterval } from "@/hooks/useVisibleInterval";
 import { formatISTTime } from "@/lib/utils";
-import { TrendingUp, TrendingDown, RefreshCw, Clock } from "lucide-react";
+import { TrendingUp, TrendingDown, Clock } from "lucide-react";
 
 export function MarketOverview() {
   const [data, setData] = useState<MarketStatus | null>(null);
   const [failed, setFailed] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
 
   const loadStatus = useCallback(async (forceRefresh = false) => {
-    if (forceRefresh) setRefreshing(true);
     try {
       const d = (await getMarketStatus(forceRefresh)) as MarketStatus;
       setData(d);
       setFailed(false);
     } catch {
       setFailed(true);
-    } finally {
-      if (forceRefresh) setRefreshing(false);
     }
   }, []);
 
@@ -31,11 +26,19 @@ export function MarketOverview() {
     void loadStatus(false);
   }, [loadStatus]);
 
-  // Live poll index quotes automatically (15s while market open, 60s closed)
+  useEffect(() => {
+    const onRefreshed = () => {
+      void loadStatus(false);
+    };
+    window.addEventListener("aquapro:data-refreshed", onRefreshed);
+    return () => window.removeEventListener("aquapro:data-refreshed", onRefreshed);
+  }, [loadStatus]);
+
+  // Live poll index quotes automatically (30s while market open, 60s closed without forcing refresh)
   const isLiveSession = data?.session === "open" || data?.session === "pre_market" || data?.session === "closing_hour";
   useVisibleInterval(() => {
     void loadStatus(isLiveSession);
-  }, isLiveSession ? 15000 : 60000);
+  }, isLiveSession ? 30000 : 60000);
 
   if (failed) {
     return (
@@ -120,18 +123,6 @@ export function MarketOverview() {
             {refreshedAt}
           </span>
         )}
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          className="h-7 px-2 text-xs gap-1"
-          onClick={() => void loadStatus(true)}
-          disabled={refreshing}
-          title="Force refresh index quotes"
-        >
-          <RefreshCw className={`h-3 w-3 ${refreshing ? "animate-spin" : ""}`} aria-hidden="true" />
-          Live
-        </Button>
       </div>
     </div>
   );

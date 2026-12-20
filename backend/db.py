@@ -7,12 +7,15 @@ each connection so tests and isolated local instances can select their own
 state directory without re-importing this module.
 """
 
+import base64
+import hashlib
 import sqlite3
 import os
 import json
 import threading
 from datetime import datetime
 from contextlib import contextmanager
+from cryptography.fernet import Fernet, InvalidToken
 
 DEFAULT_HOME = os.path.join(os.path.expanduser("~"), ".tradingagents")
 _DB_STATE_LOCK = threading.RLock()
@@ -20,6 +23,103 @@ _WAL_INITIALIZED_PATHS: set[str] = set()
 _SCHEMA_READY_PATHS: set[str] = set()
 _MIGRATED_PAPER_TRADE_PATHS: set[str] = set()
 _MIGRATED_RECOMMENDER_BT_PATHS: set[str] = set()
+_CIPHER_CACHE: dict[str, Fernet] = {}
+
+_SECRET_PREFIX = "enc:v1:"
+_SECRET_EXACT_KEYS = frozenset({
+    "dhan_access_token",
+    "dhan_api_key",
+    "dhan_api_secret",
+    "dhan_pin",
+    "dhan_totp_secret",
+    "kite_api_key",
+    "kite_api_secret",
+    "kite_access_token",
+    "telegram_bot_token",
+    "tredye_password",
+    "tredye_cookie",
+})
+
+
+def _is_secret_setting_key(key: str) -> bool:
+    return key in _SECRET_EXACT_KEYS or key.startswith("api_key_")
+
+
+def _resolve_cipher(db_path: str) -> Fernet:
+    env_key = (os.getenv("AQUAPRO_DB_ENCRYPTION_KEY") or os.getenv("TRADINGAGENTS_DB_ENCRYPTION_KEY") or "").strip()
+    if env_key:
+        cache_id = f"env:{hashlib.sha256(env_key.encode('utf-8')).hexdigest()[:16]}"
+        with _DB_STATE_LOCK:
+            cached = _CIPHER_CACHE.get(cache_id)
+            if cached is not None:
+                return cached
+            try:
+                cipher = Fernet(env_key.encode("ascii"))
+            except Exception:
+                derived = base64.urlsafe_b64encode(hashlib.sha256(env_key.encode("utf-8")).digest())
+                cipher = Fernet(derived)
+            _CIPHER_CACHE[cache_id] = cipher
+            return cipher
+
+    key_dir = os.path.dirname(os.path.abspath(db_path))
+    key_file = os.path.join(key_dir, ".db_secret_key")
+    cache_id = f"file:{key_file}"
+    with _DB_STATE_LOCK:
+        cached = _CIPHER_CACHE.get(cache_id)
+        if cached is not None and os.path.exists(key_file):
+            return cached
+        os.makedirs(key_dir, mode=0o700, exist_ok=True)
+        raw_key: bytes | None = None
+        if os.path.exists(key_file):
+            try:
+                with open(key_file, "rb") as fh:
+                    raw_key = fh.read().strip()
+                Fernet(raw_key)
+            except Exception:
+                raw_key = None
+        if not raw_key:
+            raw_key = Fernet.generate_key()
+            fd = os.open(key_file, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+            try:
+                os.write(fd, raw_key)
+            finally:
+                os.close(fd)
+            try:
+                os.chmod(key_file, 0o600)
+            except OSError:
+                pass
+        cipher = Fernet(raw_key)
+        _CIPHER_CACHE[cache_id] = cipher
+        return cipher
+
+
+def _encrypt_setting(key: str, value: str, db_path: str) -> str:
+    if not _is_secret_setting_key(key) or not value or value.startswith(_SECRET_PREFIX):
+        return value
+    cipher = _resolve_cipher(db_path)
+    token = cipher.encrypt(value.encode("utf-8")).decode("ascii")
+    return f"{_SECRET_PREFIX}{token}"
+
+
+def _decrypt_setting(key: str, value: str | None, db_path: str) -> str | None:
+    if value is None or not value.startswith(_SECRET_PREFIX):
+        return value
+    cipher = _resolve_cipher(db_path)
+    try:
+        plain = cipher.decrypt(value[len(_SECRET_PREFIX):].encode("ascii"))
+        return plain.decode("utf-8")
+    except InvalidToken:
+        return None
+
+
+def _migrate_plaintext_secrets(db_path: str) -> None:
+    with get_db() as conn:
+        rows = conn.execute("SELECT key, value FROM settings").fetchall()
+        for row in rows:
+            k, v = row["key"], row["value"]
+            if _is_secret_setting_key(k) and v and not str(v).startswith(_SECRET_PREFIX):
+                enc = _encrypt_setting(k, str(v), db_path)
+                conn.execute("UPDATE settings SET value = ? WHERE key = ?", (enc, k))
 
 
 def get_db_path() -> str:
@@ -515,6 +615,46 @@ def ensure_db():
                 PRIMARY KEY (ticker, prediction_date)
             );
 
+            -- Dhan & Kite automated daily sell rules & execution audit log
+            CREATE TABLE IF NOT EXISTS dhan_auto_sell_rules (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                broker TEXT NOT NULL DEFAULT 'DHAN',
+                symbol TEXT NOT NULL,
+                exchange_segment TEXT NOT NULL DEFAULT 'NSE_EQ',
+                qty_mode TEXT NOT NULL DEFAULT 'PERCENT',
+                qty_value REAL NOT NULL DEFAULT 100.0,
+                limit_price REAL NOT NULL,
+                order_timing TEXT NOT NULL DEFAULT 'MARKET_OPEN_DAY',
+                priority INTEGER NOT NULL DEFAULT 100,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                notes TEXT,
+                created_at TEXT DEFAULT (datetime('now')),
+                updated_at TEXT DEFAULT (datetime('now'))
+            );
+
+            CREATE TABLE IF NOT EXISTS dhan_auto_sell_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                broker TEXT NOT NULL DEFAULT 'DHAN',
+                run_id TEXT NOT NULL,
+                trade_date TEXT NOT NULL,
+                rule_id INTEGER,
+                symbol TEXT NOT NULL,
+                exchange_segment TEXT NOT NULL DEFAULT 'NSE_EQ',
+                security_id TEXT,
+                available_qty REAL,
+                remaining_qty REAL,
+                calculated_qty INTEGER,
+                limit_price REAL,
+                order_timing TEXT,
+                dry_run INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL,
+                dhan_order_id TEXT,
+                order_status TEXT,
+                message TEXT,
+                raw_response_json TEXT,
+                created_at TEXT DEFAULT (datetime('now'))
+            );
+
             -- Relational & hot-query indexes
             CREATE INDEX IF NOT EXISTS idx_analysis_history_ticker_created
                 ON analysis_history(ticker, created_at DESC);
@@ -550,9 +690,15 @@ def ensure_db():
                 ON ai_ops_calls(created_at DESC, id DESC);
             CREATE INDEX IF NOT EXISTS idx_swing_predictions_date_conv
                 ON swing_predictions(prediction_date DESC, conviction_tier);
+            CREATE INDEX IF NOT EXISTS idx_dhan_auto_sell_rules_sym_prio
+                ON dhan_auto_sell_rules(symbol, enabled, priority, id);
+            CREATE INDEX IF NOT EXISTS idx_dhan_auto_sell_logs_date_id
+                ON dhan_auto_sell_logs(trade_date DESC, id DESC);
         """)
     _migrate_paper_trades_columns()
     _migrate_recommender_backtests_columns()
+    _migrate_auto_sell_columns()
+    _migrate_plaintext_secrets(norm_path)
     with _DB_STATE_LOCK:
         if norm_path not in _SCHEMA_READY_PATHS:
             _SCHEMA_READY_PATHS.add(norm_path)
@@ -745,26 +891,30 @@ def get_backtest_history(limit: int = 20) -> list[dict]:
 # --- Settings ---
 
 def get_setting(key: str) -> str | None:
+    db_path = os.path.abspath(get_db_path())
     with get_db() as conn:
         row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
-        return row["value"] if row else None
+        return _decrypt_setting(key, row["value"] if row else None, db_path)
 
 
 def set_setting(key: str, value: str | None):
+    db_path = os.path.abspath(get_db_path())
     with get_db() as conn:
         if value is None or value == "":
             conn.execute("DELETE FROM settings WHERE key = ?", (key,))
         else:
+            stored = _encrypt_setting(key, str(value), db_path)
             conn.execute(
                 "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
-                (key, value),
+                (key, stored),
             )
 
 
 def get_all_settings() -> dict:
+    db_path = os.path.abspath(get_db_path())
     with get_db() as conn:
         rows = conn.execute("SELECT key, value FROM settings").fetchall()
-        return {r["key"]: r["value"] for r in rows}
+        return {r["key"]: _decrypt_setting(r["key"], r["value"], db_path) for r in rows}
 
 
 # --- Local positions (manual or explicitly synced from Kite) ---
@@ -1051,6 +1201,18 @@ def _migrate_paper_trades_columns():
                     except Exception:
                         pass
             _MIGRATED_PAPER_TRADE_PATHS.add(db_path)
+
+
+def _migrate_auto_sell_columns():
+    """Ensure broker column exists on existing dhan_auto_sell_rules/logs tables."""
+    with get_db() as conn:
+        for tbl in ("dhan_auto_sell_rules", "dhan_auto_sell_logs"):
+            cols = {row["name"] for row in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
+            if cols and "broker" not in cols:
+                try:
+                    conn.execute(f"ALTER TABLE {tbl} ADD COLUMN broker TEXT NOT NULL DEFAULT 'DHAN'")
+                except Exception:
+                    pass
 
 
 def list_paper_trades(status: str | None = None) -> list[dict]:

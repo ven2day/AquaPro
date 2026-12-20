@@ -40,6 +40,7 @@ interface UniversePickerProps {
   disabled?: boolean;
   className?: string;
   showUploadButton?: boolean;
+  compact?: boolean;
 }
 
 export function UniversePicker({
@@ -49,6 +50,7 @@ export function UniversePicker({
   disabled = false,
   className = "",
   showUploadButton = true,
+  compact = false,
 }: UniversePickerProps) {
   const { items, loaded, fetchUniverses, saveCsvUniverse, removeCustomUniverse } = useUniverseStore();
   const [modalOpen, setModalOpen] = useState(false);
@@ -74,10 +76,11 @@ export function UniversePicker({
   }, [loaded, items, value, onChange]);
 
   const customItems = items.filter((u) => u.is_custom);
-  const sectorItems = items.filter((u) => u.is_sector);
-  const coreAndCustomItems = items.filter((u) => !u.is_sector);
+  const sectorItems = items.filter((u) => u.is_sector && u.slug !== "all_csv_sectors");
+  const coreItems = items.filter((u) => !u.is_sector && !u.is_custom);
   const activeItem = items.find((u) => u.slug === value);
-  const activeIsSector = Boolean(activeItem?.is_sector);
+  const activeIsSector = Boolean(activeItem?.is_sector && activeItem?.slug !== "all_csv_sectors");
+  const effectiveValue = value === "all_csv_sectors" && items.some((u) => u.slug === "unified") ? "unified" : value;
 
   const runValidation = async (textToCheck: string) => {
     if (!textToCheck.trim()) {
@@ -208,13 +211,17 @@ export function UniversePicker({
         <div className={`inline-flex items-center gap-1 ${className}`}>
           <select
             aria-label="Stock Universe"
-            value={value}
+            value={effectiveValue}
             onChange={(e) => onChange(e.target.value)}
             disabled={disabled}
-            className="h-7 rounded border border-input bg-background px-2 text-xs text-foreground max-w-[235px]"
+            className={
+              compact
+                ? "h-7 rounded-md border border-input bg-background px-2 text-xs text-foreground max-w-[140px] xl:max-w-[175px] truncate"
+                : "h-7 rounded border border-input bg-background px-2 text-xs text-foreground max-w-[235px]"
+            }
           >
-            <optgroup label="Core Universes">
-              {coreAndCustomItems.filter((u) => !u.is_custom).map((u) => (
+            <optgroup label="Unified & Core Scopes">
+              {coreItems.map((u) => (
                 <option key={u.slug} value={u.slug}>
                   {u.label} ({u.count})
                 </option>
@@ -230,7 +237,7 @@ export function UniversePicker({
               </optgroup>
             )}
             {sectorItems.length > 0 && (
-              <optgroup label="NSE Sector CSVs (619 Stocks)">
+              <optgroup label="NSE Sectors (15)">
                 {sectorItems.map((u) => (
                   <option key={u.slug} value={u.slug}>
                     {u.label} ({u.count})
@@ -239,17 +246,144 @@ export function UniversePicker({
               </optgroup>
             )}
           </select>
-          {showUploadButton && (
-            <>
-              {(activeItem?.is_custom || (activeItem?.is_combined && customItems.length > 0)) && (
+          {showUploadButton &&
+            (compact ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="icon-sm"
+                className="h-7 w-7 shrink-0"
+                onClick={() =>
+                  activeItem?.is_custom ? openEditModal(activeItem) : openNewModal()
+                }
+                disabled={disabled}
+                aria-label="Manage or upload custom CSV stock list"
+                title={
+                  activeItem?.is_custom
+                    ? `Edit "${activeItem.label}" or upload CSV`
+                    : "Manage or upload custom CSV stock list"
+                }
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5" aria-hidden="true" />
+              </Button>
+            ) : (
+              <>
+                {(activeItem?.is_custom || (activeItem?.is_combined && customItems.length > 0)) && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-7 px-2 text-xs gap-1"
+                    onClick={() => openEditModal(activeItem?.is_custom ? activeItem : customItems[0])}
+                    disabled={disabled}
+                    title="Edit your saved CSV stock list"
+                  >
+                    <Pencil className="h-3 w-3" />
+                    Edit CSV
+                  </Button>
+                )}
                 <Button
                   type="button"
                   variant="outline"
                   size="sm"
                   className="h-7 px-2 text-xs gap-1"
+                  onClick={openNewModal}
+                  disabled={disabled}
+                  title="Add or upload custom CSV stock list"
+                >
+                  <Plus className="h-3 w-3" />
+                  CSV
+                </Button>
+              </>
+            ))}
+        </div>
+      ) : (
+        <div className={`flex flex-wrap gap-1.5 items-center ${className}`}>
+          <div className="inline-flex flex-wrap items-center rounded-lg border border-border bg-muted/35 p-0.5 gap-0.5">
+            {coreItems.map((u) => {
+              const shortLabel =
+                u.slug === "unified"
+                  ? "Unified (All)"
+                  : u.slug === "nifty100_plus_csv"
+                    ? "NIFTY 100 + CSV"
+                    : u.label;
+              const isActive = effectiveValue === u.slug;
+              return (
+                <button
+                  key={u.slug}
+                  type="button"
+                  onClick={() => onChange(u.slug)}
+                  disabled={disabled}
+                  className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                    isActive
+                      ? "bg-primary text-primary-foreground shadow-xs"
+                      : "text-foreground/80 hover:text-foreground hover:bg-background/70"
+                  }`}
+                >
+                  <span>{shortLabel}</span>
+                  <span
+                    className={`text-[10px] font-mono ${
+                      isActive ? "text-primary-foreground/80" : "text-muted-foreground"
+                    }`}
+                  >
+                    {u.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          {customItems.map((u) => (
+            <Button
+              key={u.slug}
+              type="button"
+              variant={effectiveValue === u.slug ? "default" : "outline"}
+              size="sm"
+              className="h-8 text-xs"
+              onClick={() => onChange(u.slug)}
+              disabled={disabled}
+            >
+              {u.label}
+              <Badge variant="secondary" className="ml-1.5 h-4 px-1 text-[10px]">
+                {u.count}
+              </Badge>
+            </Button>
+          ))}
+          {sectorItems.length > 0 && (
+            <select
+              aria-label="Sector Filter"
+              value={activeIsSector ? value : ""}
+              onChange={(e) => {
+                if (e.target.value) onChange(e.target.value);
+              }}
+              disabled={disabled}
+              className={`h-8 rounded-md border px-2.5 text-xs font-medium transition-colors max-w-[190px] ${
+                activeIsSector
+                  ? "border-primary bg-primary text-primary-foreground shadow-xs"
+                  : "border-input bg-background text-foreground hover:bg-accent/40"
+              }`}
+              title="Filter by a single NSE Sector (15 sectors)"
+            >
+              <option value="" disabled className="bg-background text-foreground">
+                By Sector (15)…
+              </option>
+              {sectorItems.map((sec) => (
+                <option key={sec.slug} value={sec.slug} className="bg-background text-foreground">
+                  {sec.short_name || sec.label} ({sec.count})
+                </option>
+              ))}
+            </select>
+          )}
+          {showUploadButton && (
+            <>
+              {(activeItem?.is_custom || ((activeItem?.is_combined || activeItem?.is_master) && customItems.length > 0)) && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
                   onClick={() => openEditModal(activeItem?.is_custom ? activeItem : customItems[0])}
                   disabled={disabled}
-                  title="Edit your saved CSV stock list"
+                  className="h-8 text-xs gap-1"
+                  title="Edit symbols in your saved CSV list"
                 >
                   <Pencil className="h-3 w-3" />
                   Edit CSV
@@ -259,90 +393,13 @@ export function UniversePicker({
                 type="button"
                 variant="outline"
                 size="sm"
-                className="h-7 px-2 text-xs gap-1"
                 onClick={openNewModal}
                 disabled={disabled}
-                title="Add or upload custom CSV stock list"
-              >
-                <Plus className="h-3 w-3" />
-                CSV
-              </Button>
-            </>
-          )}
-        </div>
-      ) : (
-        <div className={`flex flex-wrap gap-1.5 items-center ${className}`}>
-          {coreAndCustomItems.map((u) => (
-            <Button
-              key={u.slug}
-              type="button"
-              variant={value === u.slug ? "default" : "outline"}
-              size="sm"
-              onClick={() => onChange(u.slug)}
-              disabled={disabled}
-            >
-              {u.label}
-              {(u.is_custom || u.is_combined) && (
-                <Badge variant="secondary" className="ml-1.5 h-4 px-1 text-[10px]">
-                  {u.is_combined && (u.csv_total_symbols ?? 0) > 0
-                    ? `${u.count} (${u.csv_total_symbols} CSV)`
-                    : u.count}
-                </Badge>
-              )}
-            </Button>
-          ))}
-          {sectorItems.length > 0 && (
-            <select
-              aria-label="Sector CSV Universe"
-              value={activeIsSector ? value : ""}
-              onChange={(e) => {
-                if (e.target.value) onChange(e.target.value);
-              }}
-              disabled={disabled}
-              className={`h-8 rounded-md border px-2.5 text-xs font-medium transition-colors max-w-[230px] ${
-                activeIsSector
-                  ? "border-primary bg-primary text-primary-foreground shadow-xs"
-                  : "border-input bg-background text-foreground hover:bg-accent/40"
-              }`}
-              title="Scan or predict by NSE Sector CSV (15 sectors · 619 cash stocks)"
-            >
-              <option value="" disabled className="bg-background text-foreground">
-                Sector CSV (15 · 619)…
-              </option>
-              {sectorItems.map((sec) => (
-                <option key={sec.slug} value={sec.slug} className="bg-background text-foreground">
-                  {sec.label} ({sec.count})
-                </option>
-              ))}
-            </select>
-          )}
-          {showUploadButton && (
-            <>
-              {(activeItem?.is_custom || (activeItem?.is_combined && customItems.length > 0)) && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => openEditModal(activeItem?.is_custom ? activeItem : customItems[0])}
-                  disabled={disabled}
-                  className="gap-1"
-                  title="Edit symbols in your saved CSV list"
-                >
-                  <Pencil className="h-3.5 w-3.5" />
-                  Edit {activeItem?.is_custom ? activeItem.label : customItems[0].label}
-                </Button>
-              )}
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={openNewModal}
-                disabled={disabled}
-                className="gap-1 border-dashed"
+                className="h-8 text-xs gap-1 border-dashed"
                 title="Import or paste your own stock list from a CSV file"
               >
-                <Upload className="h-3.5 w-3.5" />
-                Add CSV List
+                <Upload className="h-3 w-3" />
+                + CSV
               </Button>
             </>
           )}

@@ -5,8 +5,7 @@ import { getRecommendations, getWatchlist, openPaperTrade } from "@/lib/api";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { UniversePicker } from "@/components/UniversePicker";
-import { Loader2, TrendingUp, TrendingDown, Sparkles, RefreshCw, ArrowRight, Bell, FlaskConical, AlertTriangle } from "lucide-react";
+import { Loader2, TrendingUp, TrendingDown, Sparkles, ArrowRight, Bell, FlaskConical, AlertTriangle } from "lucide-react";
 import Link from "next/link";
 import { toast } from "sonner";
 import { errorMessage, formatISTTime } from "@/lib/utils";
@@ -91,6 +90,7 @@ export function TodayPicks({ universe: defaultUniverse = "nifty100_plus_csv" }: 
   const universe = workflow.universe || defaultUniverse;
   const liveMode = workflow.liveMode;
   const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [data, setData] = useState<RecommendationsResponse | null>(null);
   const [lastRun, setLastRun] = useState<string | Date | null>(null);
   const [watchlistTickers, setWatchlistTickers] = useState<string[]>([]);
@@ -105,13 +105,15 @@ export function TodayPicks({ universe: defaultUniverse = "nifty100_plus_csv" }: 
 
   // Fetches picks; callers that need the spinner set `loading` first.
   const fetchData = useCallback(
-    (opts?: { silent?: boolean }) =>
-      Promise.all([
+    (opts?: { silent?: boolean }) => {
+      setErrorMsg(null);
+      return Promise.all([
         getRecommendations(universe, 2, false, "1d", true, undefined, liveMode) as Promise<RecommendationsResponse>,
         getWatchlist().catch(() => []) as Promise<WatchlistItem[]>,
       ])
         .then(([result, watchlist]) => {
           setData(result);
+          setErrorMsg(null);
           const dataTs =
             result.data_freshness?.newest_fetched_at ||
             result.data_freshness?.refreshed_at ||
@@ -137,18 +139,26 @@ export function TodayPicks({ universe: defaultUniverse = "nifty100_plus_csv" }: 
             }
           }
         })
-        .catch(() => {})
-        .finally(() => setLoading(false)),
+        .catch((err) => {
+          const msg = err instanceof Error ? err.message : "Failed to load top picks";
+          setErrorMsg(msg);
+          if (!opts?.silent) toast.error(msg);
+        })
+        .finally(() => setLoading(false));
+    },
     [universe, liveMode],
   );
 
-  const load = () => {
-    setLoading(true);
-    return fetchData();
-  };
-
   useEffect(() => {
     fetchData();
+  }, [fetchData]);
+
+  useEffect(() => {
+    const onRefreshed = () => {
+      void fetchData({ silent: true });
+    };
+    window.addEventListener("aquapro:data-refreshed", onRefreshed);
+    return () => window.removeEventListener("aquapro:data-refreshed", onRefreshed);
   }, [fetchData]);
 
   useVisibleInterval(() => {
@@ -194,17 +204,6 @@ export function TodayPicks({ universe: defaultUniverse = "nifty100_plus_csv" }: 
               </div>
             </div>
             <div className="flex items-center gap-1.5 flex-wrap">
-              <UniversePicker
-                variant="select"
-                value={universe}
-                onChange={(slug) => workflow.setUniverse(slug)}
-                disabled={loading}
-                showUploadButton
-              />
-              <Button variant="outline" size="sm" className="h-7 px-2 text-xs" onClick={load} disabled={loading}>
-                {loading ? <Loader2 className="h-3 w-3 animate-spin mr-1" /> : <RefreshCw className="h-3 w-3 mr-1" />}
-                Refresh
-              </Button>
               <Link
                 href="/recommendations"
                 className={buttonVariants({ variant: "ghost", size: "sm" })}
@@ -218,6 +217,24 @@ export function TodayPicks({ universe: defaultUniverse = "nifty100_plus_csv" }: 
             <div className="py-8 text-center">
               <Loader2 className="h-6 w-6 animate-spin mx-auto text-muted-foreground" />
               <p className="text-xs text-muted-foreground mt-2">Scanning {universe.toUpperCase()} stocks for opportunities...</p>
+            </div>
+          )}
+
+          {!loading && !data && errorMsg && (
+            <div className="py-6 text-center space-y-2">
+              <p className="text-xs text-rose-500">{errorMsg}</p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-7 text-xs"
+                onClick={() => {
+                  setLoading(true);
+                  void fetchData();
+                }}
+              >
+                Retry Scan
+              </Button>
             </div>
           )}
 

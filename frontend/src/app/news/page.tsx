@@ -1,7 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { getNewsFeed, getNewsSources, saveNewsSources } from "@/lib/api";
+import { DhanBrokerHubPanel } from "@/components/dhan/DhanBrokerHubPanel";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -50,13 +52,15 @@ function safeExternalUrl(url: string | undefined): string | undefined {
   }
 }
 
-export default function NewsPage() {
+function NewsPageInner() {
+  const searchParams = useSearchParams();
+  const urlTab = searchParams.get("tab");
   const [articles, setArticles] = useState<Article[]>([]);
   const [loading, setLoading] = useState(true);
   const [newsError, setNewsError] = useState<string | null>(null);
   const [sources, setSources] = useState<NewsSources | null>(null);
   const [sourcesError, setSourcesError] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState("feed");
+  const [activeTab, setActiveTab] = useState(urlTab === "sentiment" ? "sentiment" : urlTab === "sources" ? "sources" : "feed");
   const [saving, setSaving] = useState(false);
   const [newQuery, setNewQuery] = useState("");
 
@@ -170,11 +174,16 @@ export default function NewsPage() {
 
       <Tabs value={activeTab} onValueChange={setActiveTab}>
         <TabsList>
-          <TabsTrigger value="feed">News Feed ({articles.length})</TabsTrigger>
+          <TabsTrigger value="feed">RSS News Feed ({articles.length})</TabsTrigger>
+          <TabsTrigger value="sentiment">Dhan Sentiment News</TabsTrigger>
           <TabsTrigger value="sources">
             <Settings2 className="h-3 w-3 mr-1" /> Customize Sources
           </TabsTrigger>
         </TabsList>
+
+        <TabsContent value="sentiment">
+          <DhanBrokerHubPanel defaultTab="news" />
+        </TabsContent>
 
         {/* News Feed */}
         <TabsContent value="feed">
@@ -360,5 +369,13 @@ export default function NewsPage() {
         </TabsContent>
       </Tabs>
     </div>
+  );
+}
+
+export default function NewsPage() {
+  return (
+    <Suspense fallback={<div className="p-6 text-sm text-muted-foreground">Loading Market News...</div>}>
+      <NewsPageInner />
+    </Suspense>
   );
 }

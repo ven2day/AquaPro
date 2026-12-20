@@ -345,121 +345,108 @@ def _compute_index_signals(
     ):
         return None
 
-    avg_volume = float(np.mean(v_slice[-20:-1])) if len(v_slice) > 20 else current_volume
-    if not math.isfinite(avg_volume):
-        avg_volume = 0.0
+    from backend.recommender import DEFAULT_WEIGHTS
+    from backend.signal_primitives import (
+        classify_gap,
+        close_breakout_status,
+        partial_day_volume_ratio,
+        prior_sr_bounds,
+        wilder_rsi,
+    )
+
+    vol_ratio, avg_volume, _ = partial_day_volume_ratio(v_slice, current_volume)
 
     score = 0.0
     triggered_signals: list[dict] = []
 
-    # Gap
-    gap_pct = (current_open - prev_close) / prev_close * 100
-    if abs(gap_pct) >= 2.0:
-        w = 1.5 if current_close >= prev_close else -0.5
+    # Gap (canonical Held vs Filled/Fade)
+    gap_info = classify_gap(current_open, current_close, prev_close, min_gap_pct=2.0)
+    if gap_info:
+        w = float(DEFAULT_WEIGHTS[gap_info["weight_key"]])
         score += w
-        if gap_pct >= 2.0:
-            sig_type = "Gap Up (Filled)" if current_close >= prev_close else "Gap Up (Unfilled)"
-        else:
-            sig_type = "Gap Down (Filled - Reversal)" if current_close >= prev_close else "Gap Down (Unfilled)"
         triggered_signals.append({
-            "type": sig_type,
-            "direction": "BULLISH" if w > 0 else "FADE",
-            "value": f"{gap_pct:+.1f}%",
+            "type": gap_info["type"],
+            "direction": gap_info["direction"],
+            "value": gap_info["value"],
             "weight": w,
         })
 
-    # Volume + Breakout
-    vol_ratio = current_volume / avg_volume if (avg_volume > 0 and current_volume > 0) else 1.0
+    # Close-based 20-bar Breakout / Breakdown
     if len(h_slice) > 20:
-        n_day_high = float(np.max(h_slice[-21:-1]))
-        n_day_low = float(np.min(l_slice[-21:-1]))
-        if current_high > n_day_high:
-            if avg_volume > 0 and current_volume > 0 and vol_ratio >= 1.5:
-                score += 3.0
-                triggered_signals.append({
-                    "type": "Breakout (Volume Confirmed)",
-                    "direction": "BULLISH",
-                    "value": f"Vol {vol_ratio:.1f}x",
-                    "weight": 3.0,
-                })
-            else:
-                score += 1.0
-                triggered_signals.append({
-                    "type": "Breakout (Weak Volume)",
-                    "direction": "BULLISH",
-                    "value": f"Vol {vol_ratio:.1f}x",
-                    "weight": 1.0,
-                })
-        elif current_low < n_day_low:
-            score += -2.5
+        brk = close_breakout_status(current_close, h_slice, l_slice, vol_ratio, lookback=20)
+        if brk:
+            w = float(DEFAULT_WEIGHTS[brk["weight_key"]])
+            score += w
             triggered_signals.append({
-                "type": "Breakdown Below Support",
-                "direction": "BEARISH",
-                "value": "20d breakdown",
-                "weight": -2.5,
+                "type": brk["type"],
+                "direction": brk["direction"],
+                "value": brk["value"],
+                "weight": w,
             })
 
     if avg_volume > 0 and current_volume > 0 and vol_ratio >= 2.0:
         price_change = (current_close - prev_close) / prev_close * 100
-        if price_change > 0.5:
-            score += 2.0
+        if price_change > 0.5 and current_close >= current_open:
+            w = float(DEFAULT_WEIGHTS["volume_bullish"])
+            score += w
             triggered_signals.append({
                 "type": "Volume Spike (Bullish)",
                 "direction": "BULLISH",
                 "value": f"{vol_ratio:.1f}x",
-                "weight": 2.0,
+                "weight": w,
             })
-        elif price_change < -0.5:
-            score += -2.0
+        elif price_change < -0.5 and current_close <= current_open:
+            w = float(DEFAULT_WEIGHTS["volume_bearish"])
+            score += w
             triggered_signals.append({
                 "type": "Volume Spike (Bearish)",
                 "direction": "BEARISH",
                 "value": f"{vol_ratio:.1f}x",
-                "weight": -2.0,
+                "weight": w,
             })
 
-    # Support/Resistance (60-day)
-    if len(h_slice) >= 60:
-        recent_high = float(np.max(h_slice[-60:]))
-        recent_low = float(np.min(l_slice[-60:]))
-        if (current_close - recent_low) / current_close * 100 < 2.0:
-            score += 2.0
+    # Support/Resistance (prior 60-day excluding current bar)
+    if len(h_slice) >= 61:
+        recent_high, recent_low = prior_sr_bounds(h_slice, l_slice, lookback=60)
+        if 0.0 <= (current_close - recent_low) / current_close * 100 < 2.0:
+            w = float(DEFAULT_WEIGHTS["near_support"])
+            score += w
             triggered_signals.append({
                 "type": "Near Major Support",
                 "direction": "BULLISH",
                 "value": "60d low zone",
-                "weight": 2.0,
+                "weight": w,
             })
-        elif (recent_high - current_close) / current_close * 100 < 2.0:
-            score += -1.5
+        elif 0.0 <= (recent_high - current_close) / current_close * 100 < 2.0:
+            w = float(DEFAULT_WEIGHTS["near_resistance"])
+            score += w
             triggered_signals.append({
                 "type": "Near Major Resistance",
                 "direction": "BEARISH",
                 "value": "60d high zone",
-                "weight": -1.5,
+                "weight": w,
             })
 
-    # RSI (14-day)
+    # Wilder's smoothed RSI (14-day)
     if len(c_slice) >= 15:
-        deltas = np.diff(c_slice[-15:])
-        up = float(deltas[deltas >= 0].sum() / 14)
-        down = float(-deltas[deltas < 0].sum() / 14)
-        rsi = 100.0 if down == 0 else (100.0 - 100.0 / (1.0 + up / down))
-        if rsi < 30:
-            score += 1.5
+        rsi = wilder_rsi(c_slice, period=14)
+        if rsi is not None and rsi < 30:
+            w = float(DEFAULT_WEIGHTS["rsi_oversold"])
+            score += w
             triggered_signals.append({
                 "type": "RSI Oversold",
                 "direction": "BULLISH",
                 "value": f"RSI {rsi:.0f}",
-                "weight": 1.5,
+                "weight": w,
             })
-        elif rsi > 70:
-            score += -1.0
+        elif rsi is not None and rsi > 70:
+            w = float(DEFAULT_WEIGHTS["rsi_overbought"])
+            score += w
             triggered_signals.append({
                 "type": "RSI Overbought",
                 "direction": "BEARISH",
                 "value": f"RSI {rsi:.0f}",
-                "weight": -1.0,
+                "weight": w,
             })
 
     # Moving average trend (50/200 SMA)

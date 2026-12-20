@@ -13,6 +13,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [authReady, setAuthReady] = useState(false);
 
   useEffect(() => {
+    const onAuthRequired = () => {
+      setAuthReady(false);
+      if (pathname !== "/login") {
+        router.replace(`/login?next=${encodeURIComponent(pathname || "/")}`);
+      }
+    };
+    window.addEventListener("trading-agent:auth-required", onAuthRequired);
+    return () => window.removeEventListener("trading-agent:auth-required", onAuthRequired);
+  }, [pathname, router]);
+
+  useEffect(() => {
     if (pathname === "/login") return;
 
     let active = true;

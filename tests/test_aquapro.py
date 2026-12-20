@@ -872,6 +872,82 @@ def test_forward_tester_paper_lifecycle_and_api(isolated_home, monkeypatch):
         assert rst.json()["deleted"] >= 2
 
 
+def test_cash_equity_playbooks_and_qualification_gate(isolated_home):
+    import numpy as np
+    import pandas as pd
+    import backend.forward_tester as ft
+    from backend.db import get_db
+
+    # 1. Verify Donchian Breakout (20d + 50d SMA trend)
+    idx = pd.bdate_range("2026-01-01", periods=60)
+    closes_don = np.linspace(100.0, 120.0, 60)
+    closes_don[-2] = 118.0
+    closes_don[-1] = 126.0
+    highs_don = closes_don + 1.0
+    lows_don = closes_don - 1.0
+    df_don = pd.DataFrame(
+        {"Open": closes_don - 0.5, "High": highs_don, "Low": lows_don, "Close": closes_don, "Volume": np.full(60, 100_000.0)},
+        index=idx,
+    )
+    sigs_don = ft.detect_signals_from_frame("INFY", df_don, ["donchian"])
+    assert len(sigs_don) == 1 and sigs_don[0]["direction"] == "LONG"
+
+    # 2. Verify Bollinger Reversion (oversold drop to lower band + RSI <= 35)
+    closes_bb = np.concatenate([np.full(30, 200.0), np.linspace(199.0, 180.0, 10), [168.0]])
+    df_bb = pd.DataFrame(
+        {
+            "Open": np.concatenate([closes_bb[:-1], [167.0]]),
+            "High": closes_bb + 1.5,
+            "Low": closes_bb - 1.5,
+            "Close": closes_bb,
+            "Volume": np.full(len(closes_bb), 80_000.0),
+        },
+        index=pd.bdate_range("2026-01-01", periods=len(closes_bb)),
+    )
+    sigs_bb = ft.detect_signals_from_frame("TCS", df_bb, ["bollinger_reversion"])
+    assert len(sigs_bb) == 1 and sigs_bb[0]["direction"] == "LONG"
+
+    # 3. Verify Golden Cross (20-SMA crosses above 50-SMA cleanly)
+    closes_gc = np.concatenate([np.full(45, 100.0), np.full(14, 99.0), [140.0]])
+    df_gc = pd.DataFrame(
+        {"Open": closes_gc - 0.5, "High": closes_gc + 1.0, "Low": closes_gc - 1.0, "Close": closes_gc, "Volume": np.full(60, 120_000.0)},
+        index=idx,
+    )
+    sigs_gc = ft.detect_signals_from_frame("HDFCBANK", df_gc, ["golden_cross"])
+    assert len(sigs_gc) == 1 and sigs_gc[0]["direction"] == "LONG"
+
+    # 4. Verify 30-trade Live Qualification Gate + NIFTY benchmark delta
+    ft.ensure_db()
+    with get_db() as conn:
+        for i in range(32):
+            net_pct = 2.5 if i % 4 != 0 else -1.2
+            conn.execute(
+                """
+                INSERT INTO forward_test_trades (
+                    strategy, universe, ticker, direction, signal_date, entry_date, exit_date,
+                    entry_price, current_price, exit_price, stop_loss_price, target_price,
+                    quantity, hold_days_target, trading_days_held, slippage_pct,
+                    gross_pnl_pct, net_pnl_pct, net_pnl_inr, exit_reason, status
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    "donchian", "nifty50", f"STK{i}", "LONG", "2026-10-01", "2026-10-01", "2026-10-05",
+                    100.0, 102.5, 102.5, 97.0, 105.0, 200, 3, 2, 0.15,
+                    net_pct + 0.15, net_pct, net_pct * 200.0, "TARGET" if net_pct > 0 else "SL", "closed",
+                ),
+            )
+    nifty_df = pd.DataFrame(
+        {"Open": [24000.0, 24500.0], "High": [24100.0, 24600.0], "Low": [23900.0, 24400.0], "Close": [24000.0, 24600.0], "Volume": [1.0, 1.0]},
+        index=pd.bdate_range("2026-10-01", periods=2),
+    )
+    with patch("backend.market_cache.get_cached_history_only", return_value=nifty_df):
+        status = ft.get_forward_test_status()
+    assert status["benchmark"]["benchmark_return_pct"] == 2.5
+    assert status["scorecard"]["donchian"]["qualified_for_live"] is True
+    assert status["scorecard"]["gap"]["qualified_for_live"] is False
+    assert status["overall"]["qualified_strategies_count"] == 1
+
+
 def test_ai_ops_per_call_cost_and_30usd_budget_limit(isolated_home, monkeypatch):
     import backend.ai_ops as ai_ops
     from tests._support import csrf_headers, fresh_test_client, login
