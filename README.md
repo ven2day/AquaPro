@@ -160,6 +160,16 @@ Key variables in [`.env.example`](.env.example) and [`deploy/.env.prod.example`]
 ### Live trading
 AquaPro runs in **paper-mode by default** (`AQUAPRO_LIVE_ENABLED=false`). Real broker order placement (`DhanClient.place_order`, `KiteClient.place_order`, `KiteClient.place_gtt_single_sell`, and live `auto_sell` execution) is blocked at runtime unless `AQUAPRO_LIVE_ENABLED` is explicitly set to `true`. Keep `AQUAPRO_LIVE_ENABLED=false` during research, backtesting, and UI verification, and flip it to `true` only after completing paper validation and confirming broker-side stop-loss rules.
 
+### Live-mode checklist
+Before setting `AQUAPRO_LIVE_ENABLED=true`, verify every item below:
+
+- `AQUAPRO_LIVE_ENABLED=true` set explicitly in the target environment (default is `false`)
+- `TRADINGAGENTS_LOCAL_AUTH_SECRET` (or `TRADINGAGENTS_AUTH_PASSWORD`) set when session auth is needed (mandatory on non-loopback binds)
+- Bind address verified (`127.0.0.1` for single-user local deployments; never expose unauthenticated binds to LAN/internet)
+- Dhan + Kite credentials (and Gemini API key) rotated within the last 30 days
+- Holiday calendar (`tradingagents/utils/market_calendar.py::NSE_HOLIDAYS`) extended through next year
+- Start at ≤1% of intended position size for the first two weeks while validating live execution parity against paper signals
+
 ---
 
 ## Production Deployment

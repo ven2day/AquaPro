@@ -13,4 +13,4 @@ This is a local-first, single-user app. Reports about these are especially usefu
 - login, sessions and CSRF protection (`backend/auth.py`)
 - broker logins and stored credentials (`backend/brokers/`)
 - anything that fetches URLs or writes files on the server
-- anything that could place orders or move money (brokers must stay read-only)
+- anything that places orders or moves money (`backend/brokers/`, `backend/auto_sell.py`) — gated behind the default-off `AQUAPRO_LIVE_ENABLED` kill switch (`false` by default) and explicit opt-in (`dry_run: false`) per request alongside server-side auth secret enforcement on non-loopback binds
