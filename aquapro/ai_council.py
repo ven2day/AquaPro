@@ -7,14 +7,38 @@ from realized trade outcomes.
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 import os
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
 import requests
 
 from backend.db import get_db
+
+_IST_TZ = timezone(timedelta(hours=5, minutes=30))
+_DEFAULT_CONSENSUS_TTL_SECONDS = 900.0
+_CONSENSUS_CACHE_LOCK = threading.Lock()
+_CONSENSUS_CACHE: dict[tuple[str, str, str], tuple[float, dict[str, Any]]] = {}
+
+
+def clear_consensus_cache() -> None:
+    """Clear the AICouncil.get_consensus TTL cache (for tests)."""
+    with _CONSENSUS_CACHE_LOCK:
+        _CONSENSUS_CACHE.clear()
+
+
+def _consensus_ttl_seconds(override: float | None = None) -> float:
+    if override is not None:
+        return max(0.0, float(override))
+    try:
+        return max(0.0, float(os.environ.get("AQUAPRO_AI_COUNCIL_TTL", str(_DEFAULT_CONSENSUS_TTL_SECONDS)) or _DEFAULT_CONSENSUS_TTL_SECONDS))
+    except (TypeError, ValueError):
+        return _DEFAULT_CONSENSUS_TTL_SECONDS
 
 VALID_ACTIONS = {"BUY", "SELL", "HOLD", "WAIT", "REDUCE", "ACCUMULATE"}
 
@@ -99,6 +123,7 @@ class AICouncil:
         ind: dict[str, Any],
         position: dict[str, Any],
         market: dict[str, Any],
+        ttl_seconds: float | None = None,
     ) -> dict[str, Any]:
         weights = self._ensure_weights()
         active = self.available_models()
@@ -119,6 +144,23 @@ class AICouncil:
                 "active_models": 0,
             }
 
+        ttl = _consensus_ttl_seconds(ttl_seconds)
+        norm_sym = symbol.upper()
+        date_ist = datetime.now(_IST_TZ).strftime("%Y-%m-%d")
+        model_spec = "|".join(
+            f"{mid}:{DEFAULT_COUNCIL_MEMBERS[mid]['model_name']}:{weights.get(mid, {}).get('weight', 1.0)}"
+            for mid in sorted(active)
+        )
+        model_set_hash = hashlib.sha256(model_spec.encode("utf-8")).hexdigest()[:16]
+        cache_key = (norm_sym, date_ist, model_set_hash)
+
+        if ttl > 0:
+            now = time.monotonic()
+            with _CONSENSUS_CACHE_LOCK:
+                hit = _CONSENSUS_CACHE.get(cache_key)
+                if hit is not None and (now - hit[0]) < ttl:
+                    return dict(hit[1])
+
         votes: dict[str, dict[str, Any]] = {}
         with ThreadPoolExecutor(max_workers=len(active)) as pool:
             futs = {
@@ -137,7 +179,11 @@ class AICouncil:
                 except Exception as exc:
                     votes[mid] = {"action": "HOLD", "confidence": 20, "reason": f"error: {str(exc)[:40]}"}
 
-        return self._judge(symbol, votes, weights)
+        result = self._judge(symbol, votes, weights)
+        if ttl > 0:
+            with _CONSENSUS_CACHE_LOCK:
+                _CONSENSUS_CACHE[cache_key] = (time.monotonic(), dict(result))
+        return result
 
     def _judge(
         self,
@@ -240,7 +286,11 @@ class AICouncil:
             return None
         model_name = DEFAULT_COUNCIL_MEMBERS[model_id]["model_name"]
         resp = requests.post(
-            f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={key}",
+            f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent",
+            headers={
+                "x-goog-api-key": key,
+                "Content-Type": "application/json",
+            },
             json={"contents": [{"parts": [{"text": prompt}]}]},
             timeout=15,
         )
