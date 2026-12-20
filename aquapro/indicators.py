@@ -7,6 +7,7 @@ TTL market data cache (`backend.market_cache`).
 from __future__ import annotations
 
 from collections import OrderedDict
+from dataclasses import dataclass, field
 import math
 import os
 import threading
@@ -91,6 +92,15 @@ def _df_to_bars(df: pd.DataFrame) -> list[dict[str, float]]:
     return bars
 
 
+@dataclass
+class _Context:
+    """Per-compute() memoized intermediate price series."""
+
+    tr: list[float]
+    typical: list[float]
+    emas: dict[int, list[float]] = field(default_factory=dict)
+
+
 class TechnicalEngine:
     """Computes 20+ indicators, signal consensus, reversal probability, and ATR targets."""
 
@@ -122,34 +132,41 @@ class TechnicalEngine:
         if len(cl) < 14:
             return self._empty(symbol)
         p = cl[-1]
+        ctx = _Context(
+            tr=[
+                max(hi[i] - lo[i], abs(hi[i] - cl[i - 1]), abs(lo[i] - cl[i - 1]))
+                for i in range(1, len(cl))
+            ],
+            typical=[(h + l + c) / 3.0 for h, l, c in zip(hi, lo, cl)],
+        )
 
         # Trend
         sma20 = self._sma(cl, 20)
         sma50 = self._sma(cl, 50)
         sma200 = self._sma(cl, 200)
-        ema9 = self._ema(cl, 9)
-        ema21 = self._ema(cl, 21)
-        ema50 = self._ema(cl, 50)
-        ema200 = self._ema(cl, 200)
-        macd = self._macd(cl)
+        ema9 = self._ema(cl, 9, ctx=ctx)
+        ema21 = self._ema(cl, 21, ctx=ctx)
+        ema50 = self._ema(cl, 50, ctx=ctx)
+        ema200 = self._ema(cl, 200, ctx=ctx)
+        macd = self._macd(cl, ctx=ctx)
         psar = self._psar(hi, lo, cl)
-        adx = self._adx(hi, lo, cl)
+        adx = self._adx(hi, lo, cl, ctx=ctx)
 
         # Momentum
         rsi = self._rsi(cl, 14)
         stoch = self._stoch(hi, lo, cl)
-        cci = self._cci(hi, lo, cl)
+        cci = self._cci(hi, lo, cl, ctx=ctx)
         willr = self._willr(hi, lo, cl)
 
         # Volatility
         bb = self._bb(cl)
-        atr = self._atr(hi, lo, cl)
-        kelt = self._keltner(hi, lo, cl)
-        supert = self._supertrend(hi, lo, cl)
+        atr = self._atr(hi, lo, cl, ctx=ctx)
+        kelt = self._keltner(hi, lo, cl, ctx=ctx)
+        supert = self._supertrend(hi, lo, cl, ctx=ctx)
 
         # Volume
         obv = self._obv(cl, vl)
-        vwap = self._vwap(hi, lo, cl, vl)
+        vwap = self._vwap(hi, lo, cl, vl, ctx=ctx)
         vsma = self._vsma(vl)
 
         # Advanced / Key Levels
@@ -216,26 +233,35 @@ class TechnicalEngine:
             return cl[-1] if cl else 0.0
         return round(sum(cl[-p:]) / p, 2)
 
-    def _ema(self, cl: list[float], p: int) -> float:
+    def _ema(
+        self,
+        cl: list[float],
+        p: int,
+        ctx: _Context | None = None,
+        *,
+        series: bool = False,
+    ) -> Any:
+        if ctx is not None and p in ctx.emas:
+            vals = ctx.emas[p]
+        else:
+            if len(cl) < p:
+                vals = cl[:]
+            else:
+                k = 2.0 / (p + 1)
+                e = [sum(cl[:p]) / p]
+                for x in cl[p:]:
+                    e.append(x * k + e[-1] * (1 - k))
+                vals = e
+            if ctx is not None:
+                ctx.emas[p] = vals
+        if series:
+            return vals
         if len(cl) < p:
-            return cl[-1] if cl else 0.0
-        k = 2.0 / (p + 1)
-        e = sum(cl[:p]) / p
-        for x in cl[p:]:
-            e = x * k + e * (1 - k)
-        return round(e, 2)
-
-    def _ema_series(self, cl: list[float], p: int) -> list[float]:
-        if len(cl) < p:
-            return cl[:]
-        k = 2.0 / (p + 1)
-        e = [sum(cl[:p]) / p]
-        for x in cl[p:]:
-            e.append(x * k + e[-1] * (1 - k))
-        return e
+            return vals[-1] if vals else 0.0
+        return round(vals[-1], 2)
 
     # --- MACD ---
-    def _macd(self, cl: list[float]) -> dict[str, Any]:
+    def _macd(self, cl: list[float], ctx: _Context | None = None) -> dict[str, Any]:
         if len(cl) < 35:
             return {
                 "value": 0.0,
@@ -246,11 +272,11 @@ class TechnicalEngine:
                 "crossover_down": False,
                 "above_zero": False,
             }
-        e12 = self._ema_series(cl, 12)
-        e26 = self._ema_series(cl, 26)
+        e12 = self._ema(cl, 12, ctx=ctx, series=True)
+        e26 = self._ema(cl, 26, ctx=ctx, series=True)
         offset = len(e12) - len(e26)
         ml = [e12[i + offset] - e26[i] for i in range(len(e26))]
-        sl = self._ema_series(ml, 9)
+        sl = self._ema(ml, 9, series=True)
         if len(sl) < 2:
             return {
                 "value": 0.0,
@@ -309,16 +335,19 @@ class TechnicalEngine:
         }
 
     # --- ADX ---
-    def _adx(self, hi: list[float], lo: list[float], cl: list[float], p: int = 14) -> dict[str, Any]:
+    def _adx(self, hi: list[float], lo: list[float], cl: list[float], p: int = 14, ctx: _Context | None = None) -> dict[str, Any]:
         if len(cl) < p + 2:
             return {"value": 20.0, "plus_di": 20.0, "minus_di": 20.0, "signal": "WEAK", "trending": False}
-        dmp, dmm, tr = [], [], []
+        dmp, dmm = [], []
         for i in range(1, len(cl)):
             u = hi[i] - hi[i - 1]
             d = lo[i - 1] - lo[i]
             dmp.append(max(u, 0.0) if u > d else 0.0)
             dmm.append(max(d, 0.0) if d > u else 0.0)
-            tr.append(max(hi[i] - lo[i], abs(hi[i] - cl[i - 1]), abs(lo[i] - cl[i - 1])))
+        tr = ctx.tr if ctx is not None else [
+            max(hi[i] - lo[i], abs(hi[i] - cl[i - 1]), abs(lo[i] - cl[i - 1]))
+            for i in range(1, len(cl))
+        ]
 
         def wilder_smooth(x: list[float], n: int) -> list[float]:
             s = sum(x[:n])
@@ -382,10 +411,10 @@ class TechnicalEngine:
         }
 
     # --- CCI ---
-    def _cci(self, hi: list[float], lo: list[float], cl: list[float], p: int = 20) -> dict[str, Any]:
+    def _cci(self, hi: list[float], lo: list[float], cl: list[float], p: int = 20, ctx: _Context | None = None) -> dict[str, Any]:
         if len(cl) < p:
             return {"value": 0.0, "signal": "NEUTRAL"}
-        tp = [(hi[i] + lo[i] + cl[i]) / 3.0 for i in range(len(cl))]
+        tp = ctx.typical if ctx is not None else [(hi[i] + lo[i] + cl[i]) / 3.0 for i in range(len(cl))]
         avg = sum(tp[-p:]) / p
         md = sum(abs(t - avg) for t in tp[-p:]) / p
         v = (tp[-1] - avg) / (0.015 * md) if md else 0.0
@@ -424,10 +453,10 @@ class TechnicalEngine:
         }
 
     # --- ATR ---
-    def _atr(self, hi: list[float], lo: list[float], cl: list[float], p: int = 14) -> dict[str, Any]:
+    def _atr(self, hi: list[float], lo: list[float], cl: list[float], p: int = 14, ctx: _Context | None = None) -> dict[str, Any]:
         if len(cl) < p + 1:
             return {"value": 1.0, "atr_pct": 1.5, "level": "NORMAL", "sl_1x": 0.0, "sl_2x": 0.0, "sl_3x": 0.0}
-        tr = [max(hi[i] - lo[i], abs(hi[i] - cl[i - 1]), abs(lo[i] - cl[i - 1])) for i in range(1, len(cl))]
+        tr = ctx.tr if ctx is not None else [max(hi[i] - lo[i], abs(hi[i] - cl[i - 1]), abs(lo[i] - cl[i - 1])) for i in range(1, len(cl))]
         v = sum(tr[-p:]) / p
         pr = cl[-1]
         pct = v / pr * 100.0 if pr else 1.5
@@ -441,20 +470,21 @@ class TechnicalEngine:
         }
 
     # --- Keltner Channel ---
-    def _keltner(self, hi: list[float], lo: list[float], cl: list[float], p: int = 20, m: float = 2.0) -> dict[str, Any]:
+    def _keltner(self, hi: list[float], lo: list[float], cl: list[float], p: int = 20, m: float = 2.0, ctx: _Context | None = None) -> dict[str, Any]:
         if len(cl) < p:
             x = cl[-1] if cl else 0.0
             return {"upper": x, "middle": x, "lower": x, "signal": "NEUTRAL"}
-        ev = self._ema(cl, p)
-        at = self._atr(hi, lo, cl, min(p, len(cl) - 1))["value"]
+        ev = self._ema(cl, p, ctx=ctx)
+        at = self._atr(hi, lo, cl, min(p, len(cl) - 1), ctx=ctx)["value"]
         u, l, pr = ev + m * at, ev - m * at, cl[-1]
         return {"upper": round(u, 2), "middle": round(ev, 2), "lower": round(l, 2), "signal": "BUY" if pr < l else "SELL" if pr > u else "NEUTRAL"}
 
     # --- Supertrend (full trailing state) ---
-    def _supertrend(self, hi: list[float], lo: list[float], cl: list[float], p: int = 10, m: float = 3.0) -> dict[str, Any]:
+    def _supertrend(self, hi: list[float], lo: list[float], cl: list[float], p: int = 10, m: float = 3.0, ctx: _Context | None = None) -> dict[str, Any]:
         if len(cl) < p + 2:
             return {"value": 0.0, "signal": "NEUTRAL", "uptrend": False}
-        tr = [0.0] + [max(hi[i] - lo[i], abs(hi[i] - cl[i - 1]), abs(lo[i] - cl[i - 1])) for i in range(1, len(cl))]
+        tr_base = ctx.tr if ctx is not None else [max(hi[i] - lo[i], abs(hi[i] - cl[i - 1]), abs(lo[i] - cl[i - 1])) for i in range(1, len(cl))]
+        tr = [0.0, *tr_base]
         direction = 1
         st_val = cl[0]
         prev_upper = float("inf")
@@ -509,11 +539,11 @@ class TechnicalEngine:
         }
 
     # --- VWAP ---
-    def _vwap(self, hi: list[float], lo: list[float], cl: list[float], vl: list[float]) -> dict[str, Any]:
+    def _vwap(self, hi: list[float], lo: list[float], cl: list[float], vl: list[float], ctx: _Context | None = None) -> dict[str, Any]:
         if not vl or not cl:
             return {"value": 0.0, "signal": "NEUTRAL", "above": False, "diff_pct": 0.0}
         n = min(20, len(cl))
-        tp = [(hi[i] + lo[i] + cl[i]) / 3.0 for i in range(-n, 0)]
+        tp = ctx.typical[-n:] if ctx is not None else [(hi[i] + lo[i] + cl[i]) / 3.0 for i in range(-n, 0)]
         vol = vl[-n:]
         tv = sum(tp[i] * vol[i] for i in range(n))
         tv2 = sum(vol)
