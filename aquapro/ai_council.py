@@ -297,3 +297,219 @@ class AICouncil:
         resp.raise_for_status()
         text = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
         return self._parse_json_vote(text)
+
+
+# ---------------------------------------------------------------------------
+# LangGraph Researchers & Managers (consolidates tradingagents/agents/researchers & managers)
+# ---------------------------------------------------------------------------
+
+_RESEARCHER_SPECS: dict[str, dict[str, str]] = {
+    "bull": {
+        "title": "Bull Analyst",
+        "history_key": "bull_history",
+        "peer_label": "Last bear argument",
+        "advocacy": "advocating for a **short-term bullish trade** on this Indian market (NSE/BSE) stock. Build a strong, evidence-based case for entering a long position with a 1-day to 2-week horizon.",
+        "points": """- **Short-term Momentum**: Highlight bullish technical signals — breakouts, volume surges, moving average crossovers, RSI recovery from oversold
+- **Catalyst Identification**: Upcoming results, sector rotation into the stock's sector, FII buying, positive news flow
+- **Indian Market Tailwinds**: Strong NIFTY/BANKNIFTY trend, FII net buyers, RBI supportive stance, sector-specific policy benefits
+- **Risk-Reward Setup**: Show why the upside potential justifies the short-term risk with specific price levels
+- **Bear Counterpoints**: Critically counter the bear's concerns with data — address why risks are priced in or overstated
+- **Engagement**: Debate style, not data dump. Directly engage the bear analyst's points.""",
+        "closing": "Deliver a compelling short-term bull case. Address past mistakes. Focus on actionable short-term catalysts, not long-term investment thesis.",
+    },
+    "bear": {
+        "title": "Bear Analyst",
+        "history_key": "bear_history",
+        "peer_label": "Last bull argument",
+        "advocacy": "arguing against a **short-term long trade** on this Indian market (NSE/BSE) stock. Present a well-reasoned case highlighting risks and negative signals for the next 1-day to 2-week period.",
+        "points": """- **Short-term Risk Signals**: Bearish technical patterns — breakdown below key MAs, RSI divergence, declining volume on rallies, distribution patterns
+- **Immediate Threats**: Upcoming negative catalysts — weak results expected, sector under pressure, regulatory headwinds from SEBI/RBI
+- **Indian Market Headwinds**: FII selling, NIFTY weakness, INR depreciation, crude oil spike, global risk-off sentiment
+- **Overvaluation for Short-term**: High PE relative to sector, recent sharp rally without consolidation, gap-up exhaustion
+- **Bull Counterpoints**: Expose weaknesses in the bull case — over-optimistic assumptions, ignoring sector rotation away from this stock
+- **Engagement**: Debate style. Directly counter the bull analyst's points with specific data.""",
+        "closing": "Deliver a compelling short-term bear case. Focus on immediate risks and why this is not the right time to enter. Address past mistakes.",
+    },
+}
+
+
+def create_researcher(llm: Any, memory: Any, stance: str):
+    """Build parameterized Bull/Bear researcher node."""
+    spec = _RESEARCHER_SPECS[stance]
+
+    def researcher_node(state: dict[str, Any]) -> dict[str, Any]:
+        debate = state["investment_debate_state"]
+        history = debate.get("history", "")
+        own_hist = debate.get(spec["history_key"], "")
+        curr_situation = (
+            f"{state['market_report']}\n\n{state['sentiment_report']}\n\n"
+            f"{state['news_report']}\n\n{state['fundamentals_report']}"
+        )
+        past_memory_str = "".join(
+            rec["recommendation"] + "\n\n" for rec in memory.get_memories(curr_situation, n_matches=2)
+        )
+        prompt = f"""You are a {spec['title']} {spec['advocacy']}
+
+Key points to focus on:
+{spec['points']}
+
+Resources available:
+Market research report: {state['market_report']}
+Social media sentiment report: {state['sentiment_report']}
+Latest news (Indian & global): {state['news_report']}
+Company fundamentals report: {state['fundamentals_report']}
+Conversation history: {history}
+{spec['peer_label']}: {debate.get('current_response', '')}
+Past reflections and lessons: {past_memory_str}
+
+{spec['closing']}
+"""
+        response = llm.invoke(prompt)
+        argument = f"{spec['title']}: {response.content}"
+        new_debate = {
+            "history": history + "\n" + argument,
+            "bull_history": debate.get("bull_history", ""),
+            "bear_history": debate.get("bear_history", ""),
+            "current_response": argument,
+            "count": debate["count"] + 1,
+        }
+        new_debate[spec["history_key"]] = own_hist + "\n" + argument
+        return {"investment_debate_state": new_debate}
+
+    return researcher_node
+
+
+def create_bull_researcher(llm: Any, memory: Any):
+    return create_researcher(llm, memory, "bull")
+
+
+def create_bear_researcher(llm: Any, memory: Any):
+    return create_researcher(llm, memory, "bear")
+
+
+def create_research_manager(llm: Any, memory: Any):
+    from tradingagents.agents.utils.agent_utils import build_instrument_context
+
+    def research_manager_node(state: dict[str, Any]) -> dict[str, Any]:
+        instrument_context = build_instrument_context(state["company_of_interest"])
+        debate = state["investment_debate_state"]
+        curr_situation = (
+            f"{state['market_report']}\n\n{state['sentiment_report']}\n\n"
+            f"{state['news_report']}\n\n{state['fundamentals_report']}"
+        )
+        past_memory_str = "".join(
+            rec["recommendation"] + "\n\n" for rec in memory.get_memories(curr_situation, n_matches=2)
+        )
+        prompt = f"""As the Research Manager for an **Indian market (NSE/BSE) short-term trading desk**, critically evaluate this debate round and make a definitive decision for a short-term trade (intraday to 2 weeks).
+
+Your recommendation — Buy, Sell, or Hold — must be clear, actionable, and specific to the short-term horizon. Avoid defaulting to Hold unless both sides present equally compelling arguments with no clear edge. Commit to the stance with the strongest short-term evidence.
+
+Develop a detailed trading plan for the trader:
+
+1. **Recommendation**: Buy / Sell / Hold — decisive, with the strongest debate arguments supporting it
+2. **Rationale**: Why these arguments win for the SHORT-TERM (not long-term investment thesis)
+3. **Entry Strategy**: Specific entry price/zone, or conditions for entry (e.g., "buy on pullback to 2800 support")
+4. **Stop-Loss Level**: Specific price — non-negotiable for short-term trades
+5. **Profit Targets**: Target 1 (conservative) and Target 2 (extended)
+6. **Time Horizon**: How long to hold — intraday / 2-3 days / 1 week
+7. **Key Risks**: Top 2-3 risks to monitor during the trade
+
+**Indian Market Context**: Consider NIFTY trend, FII/DII flows, sector momentum, and upcoming events (RBI policy, earnings, expiry) when making your decision.
+
+Past reflections on mistakes:
+"{past_memory_str}"
+
+{instrument_context}
+
+Debate History:
+{debate.get('history', '')}"""
+        response = llm.invoke(prompt)
+        new_debate = {
+            "judge_decision": response.content,
+            "history": debate.get("history", ""),
+            "bear_history": debate.get("bear_history", ""),
+            "bull_history": debate.get("bull_history", ""),
+            "current_response": response.content,
+            "count": debate["count"],
+        }
+        return {"investment_debate_state": new_debate, "investment_plan": response.content}
+
+    return research_manager_node
+
+
+def create_portfolio_manager(llm: Any, memory: Any):
+    from tradingagents.agents.utils.agent_utils import build_instrument_context, get_language_instruction
+
+    def portfolio_manager_node(state: dict[str, Any]) -> dict[str, Any]:
+        instrument_context = build_instrument_context(state["company_of_interest"])
+        risk = state["risk_debate_state"]
+        curr_situation = (
+            f"{state['market_report']}\n\n{state['sentiment_report']}\n\n"
+            f"{state['news_report']}\n\n{state['fundamentals_report']}"
+        )
+        past_memory_str = "".join(
+            rec["recommendation"] + "\n\n" for rec in memory.get_memories(curr_situation, n_matches=2)
+        )
+        prompt = f"""As the Portfolio Manager for an **Indian market (NSE/BSE) short-term trading desk**, synthesize the risk analysts' debate and deliver the final trading decision.
+
+{instrument_context}
+
+---
+
+**Rating Scale** (use exactly one):
+- **Strong Buy**: High conviction — enter immediately with full planned position
+- **Buy**: Favorable setup — enter with partial position, scale in on dips
+- **Hold**: No new action — maintain existing position if any
+- **Sell**: Exit existing position or avoid entry
+- **Short**: Consider short position or put options (for F&O eligible stocks)
+
+**Context:**
+- Research Manager's investment plan: **{state['investment_plan']}**
+- Trader's transaction proposal: **{state['trader_investment_plan']}**
+- Lessons from past decisions: **{past_memory_str}**
+
+**Required Output Structure:**
+1. **Rating**: One of Strong Buy / Buy / Hold / Sell / Short
+2. **Entry Price**: Specific price level or "at market"
+3. **Stop-Loss**: Mandatory — specific price with reasoning
+4. **Target 1**: First profit-taking level
+5. **Target 2**: Extended target (if momentum sustains)
+6. **Position Size**: % of trading capital to deploy
+7. **Time Horizon**: Intraday / 2-3 days / 1 week / 2 weeks
+8. **Risk-Reward Ratio**: Computed from entry/SL/target
+9. **Executive Summary**: Concise action plan with key risk levels
+10. **Investment Thesis**: Detailed reasoning from the debate and reflections
+
+**Indian Market Risk Factors to Consider:**
+- NIFTY/BANKNIFTY trend and level (broader market context)
+- FII/DII flow direction (institutional sentiment)
+- RBI policy stance and upcoming announcements
+- INR/USD movement impact on the stock
+- Global cues: US markets, SGX Nifty, crude oil prices
+- NSE circuit limits and liquidity of the stock
+- Upcoming results/events that could cause gaps
+
+---
+
+**Risk Analysts Debate History:**
+{risk['history']}
+
+---
+
+Be decisive. Every price level must be specific (not vague ranges). Ground conclusions in evidence from the analysts.{get_language_instruction()}"""
+        response = llm.invoke(prompt)
+        new_risk = {
+            "judge_decision": response.content,
+            "history": risk["history"],
+            "aggressive_history": risk["aggressive_history"],
+            "conservative_history": risk["conservative_history"],
+            "neutral_history": risk["neutral_history"],
+            "latest_speaker": "Judge",
+            "current_aggressive_response": risk["current_aggressive_response"],
+            "current_conservative_response": risk["current_conservative_response"],
+            "current_neutral_response": risk["current_neutral_response"],
+            "count": risk["count"],
+        }
+        return {"risk_debate_state": new_risk, "final_trade_decision": response.content}
+
+    return portfolio_manager_node

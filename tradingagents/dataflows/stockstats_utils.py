@@ -4,7 +4,6 @@ import logging
 import pandas as pd
 import yfinance as yf
 from yfinance.exceptions import YFRateLimitError
-from stockstats import wrap
 from typing import Annotated
 import os
 from .config import get_config
@@ -114,16 +113,8 @@ class StockstatsUtils:
             str, "curr date for retrieving stock price data, YYYY-mm-dd"
         ],
     ):
+        from aquapro.indicators import compute_stockstats_indicator
+
         data = load_ohlcv(symbol, curr_date)
-        df = wrap(data)
-        df["Date"] = df["Date"].dt.strftime("%Y-%m-%d")
         curr_date_str = pd.to_datetime(curr_date).strftime("%Y-%m-%d")
-
-        df[indicator]  # trigger stockstats to calculate the indicator
-        matching_rows = df[df["Date"].str.startswith(curr_date_str)]
-
-        if not matching_rows.empty:
-            indicator_value = matching_rows[indicator].values[0]
-            return indicator_value
-        else:
-            return "N/A: Not a trading day (weekend or holiday)"
+        return compute_stockstats_indicator(data, indicator, curr_date_str)

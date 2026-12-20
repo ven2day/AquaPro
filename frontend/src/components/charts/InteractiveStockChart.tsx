@@ -24,7 +24,7 @@ import { useVisibleInterval } from "@/hooks/useVisibleInterval";
 import { IndicatorPicker } from "./IndicatorPicker";
 import { IndicatorSettings } from "./IndicatorSettings";
 import { INDICATOR_BY_ID, mergeParams, type ParamValues } from "@/lib/indicator-registry";
-import type { Candle } from "@/lib/indicators";
+import { fetchChartIndicators, type Candle } from "@/lib/indicators";
 import type { OrderBlockZone } from "@/lib/store";
 
 interface RawChartPoint {
@@ -206,6 +206,7 @@ export function InteractiveStockChart({
   }, [activeIds, indicatorParams]);
 
   const reqSeqRef = useRef(0);
+  const latestIndicatorValueRef = useRef<Record<string, number>>({});
   const cleanSymbol = symbol.trim();
   const effectivePeriod = defaultPeriodForInterval(tf, dailyPeriod);
 
@@ -401,11 +402,25 @@ export function InteractiveStockChart({
           price: candleSeries,
         };
 
+        const activeSpecs = activeIds
+          .map((id) => {
+            const def = INDICATOR_BY_ID[id];
+            return def ? { id, params: mergeParams(def, indicatorParams[id]) } : null;
+          })
+          .filter((x): x is { id: string; params: ParamValues } => x !== null);
+        const computedSeries = await fetchChartIndicators(candles, activeSpecs);
+        if (disposed || !chart) return;
+        const latestVals: Record<string, number> = {};
+
         for (const id of activeIds) {
           const def = INDICATOR_BY_ID[id];
           if (!def) continue;
           const pv = mergeParams(def, indicatorParams[id]);
-          const lines = def.compute(candles, pv);
+          const lines = computedSeries[id] ?? [];
+          const firstData = lines[0]?.data;
+          if (firstData && firstData.length) {
+            latestVals[id] = firstData[firstData.length - 1].value;
+          }
           const paneIndex = def.pane === "price" ? 0 : nextPane++;
 
           let firstSeries: import("lightweight-charts").ISeriesApi<"Line"> | null = null;
@@ -439,6 +454,7 @@ export function InteractiveStockChart({
 
         chart.timeScale().fitContent();
         paneSeriesRef.current = paneSeries;
+        latestIndicatorValueRef.current = latestVals;
         createdLinesRef.current = [];
         setDrawNonce((n) => n + 1);
 
@@ -638,12 +654,7 @@ export function InteractiveStockChart({
       if (pane === "price") {
         price = candles?.length ? candles[candles.length - 1].close : 0;
       } else {
-        const def = INDICATOR_BY_ID[pane];
-        if (def && candles) {
-          const ls = def.compute(candles, mergeParams(def, indicatorParams[pane]));
-          const d = ls[0]?.data;
-          price = d && d.length ? d[d.length - 1].value : 0;
-        }
+        price = latestIndicatorValueRef.current[pane] ?? 0;
       }
     }
     setHLines((prev) => [

@@ -129,7 +129,7 @@ function setGetCache(key: string, data: unknown, ttlMs: number) {
   getCache.set(key, { expiresAt: Date.now() + ttlMs, data });
 }
 
-async function fetchAPI<T>(path: string, options?: FetchAPIOptions): Promise<T> {
+export async function fetchAPI<T>(path: string, options?: FetchAPIOptions): Promise<T> {
   const apiBase = getApiBase();
   const { timeoutMs, cacheTtlMs, ...requestInit } = options || {};
   const method = (requestInit.method || "GET").toUpperCase();

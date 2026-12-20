@@ -871,3 +871,6 @@ def analyze_symbol_technicals(
         while len(_RESULT_CACHE) > _MAX_RESULT_CACHE_ENTRIES:
             _RESULT_CACHE.popitem(last=False)
     return result
+
+
+from aquapro._chart_series import compute_chart_indicators, compute_stockstats_indicator  # noqa: E402, F401

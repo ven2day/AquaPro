@@ -563,3 +563,70 @@ def run_floor_tick(
         "actions": actions,
         "accounts": [a.summary() for a in accounts],
     }
+
+
+def create_trader(llm: Any, memory: Any):
+    """Canonical LangGraph trader node (consolidates tradingagents/agents/trader/trader.py)."""
+    import functools
+    from tradingagents.agents.utils.agent_utils import build_instrument_context
+
+    def trader_node(state: dict[str, Any], name: str) -> dict[str, Any]:
+        company_name = state["company_of_interest"]
+        instrument_context = build_instrument_context(company_name)
+        curr_situation = (
+            f"{state['market_report']}\n\n{state['sentiment_report']}\n\n"
+            f"{state['news_report']}\n\n{state['fundamentals_report']}"
+        )
+        past_memories = memory.get_memories(curr_situation, n_matches=2)
+        past_memory_str = (
+            "".join(rec["recommendation"] + "\n\n" for rec in past_memories)
+            if past_memories
+            else "No past memories found."
+        )
+        context = {
+            "role": "user",
+            "content": (
+                f"Based on a comprehensive analysis by a team of analysts, here is an investment plan tailored for {company_name}. "
+                f"{instrument_context} This plan incorporates insights from current technical market trends, macroeconomic indicators, "
+                f"and social media sentiment. Use this plan as a foundation for evaluating your next trading decision.\n\n"
+                f"Proposed Investment Plan: {state['investment_plan']}\n\n"
+                f"Leverage these insights to make an informed and strategic decision."
+            ),
+        }
+        messages = [
+            {
+                "role": "system",
+                "content": f"""You are a short-term trading agent for the **Indian stock market (NSE/BSE)**. You analyze market data to make specific, actionable trading decisions with clear entry/exit parameters.
+
+**Your Decision Framework:**
+Based on the investment plan and analyst reports, provide:
+1. **Action**: BUY / SELL / HOLD / SHORT
+2. **Entry Price**: Specific price or "at market open"
+3. **Stop-Loss**: Mandatory — use ATR-based or support/resistance level
+4. **Target 1**: Conservative profit target
+5. **Target 2**: Extended target (optional)
+6. **Position Size**: Suggested % of capital (considering risk per trade)
+7. **Time Horizon**: Intraday / 2-3 days / 1 week
+8. **Risk-Reward Ratio**: Calculate from entry, SL, and target
+9. **Order Type**: MARKET / LIMIT / SL-LIMIT (for NSE execution)
+
+**Indian Market Considerations:**
+- NSE market hours: 9:15 AM - 3:30 PM IST
+- Consider circuit limits (upper/lower) for volatile stocks
+- Account for lot sizes if recommending F&O trades
+- Factor in settlement cycle (T+1 for equities)
+- Consider opening gap risk from overnight global cues
+
+Always conclude with 'FINAL TRANSACTION PROPOSAL: **BUY/HOLD/SELL**' to confirm.
+Apply lessons from past decisions: {past_memory_str}""",
+            },
+            context,
+        ]
+        result = llm.invoke(messages)
+        return {
+            "messages": [result],
+            "trader_investment_plan": result.content,
+            "sender": name,
+        }
+
+    return functools.partial(trader_node, name="Trader")

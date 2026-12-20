@@ -349,3 +349,136 @@ class SavingsLedger:
             "sweep_count": int(totals["sweep_count"]),
             "entries": [dict(r) for r in rows],
         }
+
+
+# ---------------------------------------------------------------------------
+# Parameterized LangGraph Risk Debate Nodes (canonical owner replacing tradingagents/agents/risk_mgmt)
+# ---------------------------------------------------------------------------
+
+_RISK_DEBATOR_SPECS: dict[str, dict[str, Any]] = {
+    "aggressive": {
+        "speaker": "Aggressive",
+        "prefix": "Aggressive Analyst",
+        "history_key": "aggressive_history",
+        "current_key": "current_aggressive_response",
+        "peer_keys": [("Conservative view", "current_conservative_response"), ("Neutral view", "current_neutral_response")],
+        "intro": "champion the high-reward opportunity. Focus on why acting boldly on this trade is the right call for the short-term horizon.",
+        "body": """**Indian Market Aggressive Arguments:**
+- Momentum is king in NSE short-term trades — strong momentum setups reward aggressive position sizing
+- FII flows can sustain moves for days — if FIIs are buying, ride the trend aggressively
+- Volatile stocks with high ATR offer better risk-reward for short-term trades
+- Counter conservative concerns about overnight gaps with bracket order protection
+- In Indian markets, stocks near 52-week highs often continue (breakout momentum)
+- NIFTY trending days offer high probability setups — use these for aggressive entries
+
+Challenge conservative caution and neutral hesitation with data. Argue for:
+- Larger position sizes when setup quality is high
+- Wider targets when momentum is strong
+- Using the full allocated risk budget rather than being timid""",
+        "closing": "If no prior responses exist, present your aggressive case based on available data. Debate conversationally, no special formatting.",
+    },
+    "conservative": {
+        "speaker": "Conservative",
+        "prefix": "Conservative Analyst",
+        "history_key": "conservative_history",
+        "current_key": "current_conservative_response",
+        "peer_keys": [("Aggressive view", "current_aggressive_response"), ("Neutral view", "current_neutral_response")],
+        "intro": "your priority is capital preservation and risk mitigation. Critically examine the trade for excessive risk.",
+        "body": """**Indian Market Conservative Arguments:**
+- NSE circuit limits (5%/10%/20%) can trap positions — especially in mid/small caps
+- Overnight gap risk: SGX Nifty, US market moves, and global events cause unpredictable gaps
+- FII sudden selling can reverse momentum in a single session
+- RBI policy surprises (rate changes, liquidity measures) cause sector-wide moves
+- Indian market volatility around F&O expiry (weekly Thursday for NIFTY/BANKNIFTY) is treacherous
+- Settlement risk in T+1 — capital gets locked
+- Operator-driven stocks on NSE can create false breakouts — verify with delivery percentage
+- Crude oil spikes directly hurt Indian markets (import dependency)
+- INR depreciation events can trigger broad sell-offs
+
+Advocate for:
+- Strict stop-losses — never risk more than 1-2% of capital per trade
+- Smaller position sizes in volatile market conditions
+- Avoiding trades before major events (RBI policy, Union Budget, earnings)
+- Using bracket orders to automate risk management""",
+        "closing": "If no prior responses exist, present your conservative risk assessment. Debate conversationally, no special formatting.",
+    },
+    "neutral": {
+        "speaker": "Neutral",
+        "prefix": "Neutral Analyst",
+        "history_key": "neutral_history",
+        "current_key": "current_neutral_response",
+        "peer_keys": [("Aggressive view", "current_aggressive_response"), ("Conservative view", "current_conservative_response")],
+        "intro": "provide a balanced risk assessment. Weigh both upside potential and downside risks for this specific trade.",
+        "body": """**Your Balanced Framework for Indian Markets:**
+- Evaluate the trade on its risk-reward ratio — is it at least 1:2?
+- Consider position sizing as a risk tool — partial position entry allows scaling
+- Factor in the current NIFTY/BANKNIFTY trend — trading against the broad market is riskier
+- Assess liquidity — average daily volume should support the position size
+- Consider timing — avoid entries right before F&O expiry, major events, or end-of-session
+- Suggest a staggered approach if both sides have merit — enter 50% now, 50% on confirmation
+- Recommend time-based stop-loss — exit if target not hit within planned horizon
+
+Challenge:
+- The aggressive analyst where they ignore genuine Indian market risks (gap risk, circuit limits, operator activity)
+- The conservative analyst where they let fear of loss prevent capturing genuine short-term opportunities""",
+        "closing": "If no prior responses exist, present your balanced assessment. Debate conversationally, no special formatting.",
+    },
+}
+
+
+def create_risk_debator(llm: Any, stance: str):
+    """Build a parameterized LangGraph risk-analyst node for aggressive/conservative/neutral stances."""
+    spec = _RISK_DEBATOR_SPECS[stance]
+
+    def risk_debator_node(state: dict[str, Any]) -> dict[str, Any]:
+        risk_debate_state = state["risk_debate_state"]
+        history = risk_debate_state.get("history", "")
+        role_history = risk_debate_state.get(spec["history_key"], "")
+        peer_lines = "\n".join(
+            f"{label}: {risk_debate_state.get(key, '')}" for label, key in spec["peer_keys"]
+        )
+        prompt = f"""As the {spec['speaker']} Risk Analyst for an **Indian market (NSE/BSE) short-term trading desk**, {spec['intro']}
+
+Trader's decision: {state['trader_investment_plan']}
+
+{spec['body']}
+
+Market Research: {state['market_report']}
+Sentiment: {state['sentiment_report']}
+News: {state['news_report']}
+Fundamentals: {state['fundamentals_report']}
+Debate history: {history}
+{peer_lines}
+
+{spec['closing']}"""
+
+        response = llm.invoke(prompt)
+        argument = f"{spec['prefix']}: {response.content}"
+        new_risk_debate_state = {
+            "history": history + "\n" + argument,
+            "aggressive_history": risk_debate_state.get("aggressive_history", ""),
+            "conservative_history": risk_debate_state.get("conservative_history", ""),
+            "neutral_history": risk_debate_state.get("neutral_history", ""),
+            "latest_speaker": spec["speaker"],
+            "current_aggressive_response": risk_debate_state.get("current_aggressive_response", ""),
+            "current_conservative_response": risk_debate_state.get("current_conservative_response", ""),
+            "current_neutral_response": risk_debate_state.get("current_neutral_response", ""),
+            "count": risk_debate_state["count"] + 1,
+        }
+        new_risk_debate_state[spec["history_key"]] = role_history + "\n" + argument
+        new_risk_debate_state[spec["current_key"]] = argument
+        return {"risk_debate_state": new_risk_debate_state}
+
+    return risk_debator_node
+
+
+def create_aggressive_debator(llm: Any):
+    return create_risk_debator(llm, "aggressive")
+
+
+def create_conservative_debator(llm: Any):
+    return create_risk_debator(llm, "conservative")
+
+
+def create_neutral_debator(llm: Any):
+    return create_risk_debator(llm, "neutral")

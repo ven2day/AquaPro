@@ -1,8 +1,10 @@
 """Market data endpoints — stock quotes, charts, indicators, fundamentals, news."""
 
 from functools import lru_cache
+from typing import Any
 
 from fastapi import APIRouter, Query
+from pydantic import BaseModel
 import yfinance as yf
 from datetime import datetime, timedelta
 from backend.market_cache import (
@@ -15,6 +17,19 @@ from backend.market_cache import (
 from tradingagents.utils.ticker import normalize_ticker
 
 router = APIRouter(prefix="/api/market-data", tags=["market-data"])
+
+
+class ChartIndicatorsRequest(BaseModel):
+    candles: list[dict[str, Any]]
+    indicators: list[dict[str, Any]]
+
+
+@router.post("/indicators")
+def compute_chart_indicator_lines(req: ChartIndicatorsRequest):
+    """Compute chart overlay and oscillator series from AquaPro TechnicalEngine."""
+    from aquapro.indicators import compute_chart_indicators
+
+    return {"series": compute_chart_indicators(req.candles, req.indicators)}
 
 
 @lru_cache(maxsize=256)
