@@ -20,7 +20,7 @@ import {
   inferStrategyTags,
 } from "@/components/signals/UnifiedSignalView";
 import { HelpSection } from "@/components/HelpSection";
-import { SupportResistanceScreener } from "@/components/signals/SupportResistanceScreener";
+import { SupportResistanceScreener, type SRVerdictFilter } from "@/components/signals/SupportResistanceScreener";
 import { OrderBlocksTerminalView } from "@/components/orderblocks/OrderBlocksTerminalView";
 import { ThresholdScannerView } from "@/components/signals/ThresholdScannerView";
 import { DhanBrokerHubPanel } from "@/components/dhan/DhanBrokerHubPanel";
@@ -79,6 +79,11 @@ function normalizeScannerTab(raw: string | null): ScannerHubTab {
 function LiveSignalsPageInner() {
   const searchParams = useSearchParams();
   const urlTab = searchParams.get("tab");
+  const urlVerdictRaw = (searchParams.get("verdict") || "").toUpperCase();
+  const initialSrVerdict: SRVerdictFilter =
+    urlVerdictRaw === "BOTTOM_BUY" || urlVerdictRaw === "BUY_NOW" || urlVerdictRaw === "NEAR_SUPPORT" || urlVerdictRaw === "WAIT_PULLBACK"
+      ? (urlVerdictRaw as SRVerdictFilter)
+      : "ALL";
   const [hubTab, setHubTab] = useState<ScannerHubTab>(() => normalizeScannerTab(urlTab));
   useEffect(() => {
     if (urlTab) setHubTab(normalizeScannerTab(urlTab));
@@ -99,6 +104,7 @@ function LiveSignalsPageInner() {
   const [directionFilter, setDirectionFilter] = useState<DirectionFilter>("all");
   const [strategyFilter, setStrategyFilter] = useState<"all" | CanonicalStrategyKey>("all");
   const [preMoveOnly, setPreMoveOnly] = useState(false);
+  const [nearBottomSupportOnly, setNearBottomSupportOnly] = useState(false);
   const [tickerQuery, setTickerQuery] = useState("");
 
   const fetchSignals = useCallback(
@@ -148,22 +154,25 @@ function LiveSignalsPageInner() {
   );
 
   useEffect(() => {
+    if (hubTab !== "signals") return;
     void fetchSignals({ silent: true });
-  }, [fetchSignals]);
+  }, [hubTab, fetchSignals]);
 
   useEffect(() => {
     const onRefreshed = () => {
-      void fetchSignals({ silent: true });
+      if (hubTab === "signals") {
+        void fetchSignals({ silent: true });
+      }
     };
     window.addEventListener("aquapro:data-refreshed", onRefreshed);
     return () => window.removeEventListener("aquapro:data-refreshed", onRefreshed);
-  }, [fetchSignals]);
+  }, [hubTab, fetchSignals]);
 
   useVisibleInterval(
     () => {
       void fetchSignals({ silent: true });
     },
-    liveMode ? 60_000 : null,
+    hubTab === "signals" && liveMode ? 60_000 : null,
   );
 
   const handleUniverseChange = (nextSlug: string) => {
@@ -219,9 +228,25 @@ function LiveSignalsPageInner() {
     return counts;
   }, [baseList]);
 
+  const isNearBottomSupport = useCallback((item: RecommendationItem): boolean => {
+    const sup = Number(item.near_support || 0);
+    const res = Number(item.near_resistance || 0);
+    const price = Number(item.price || 0);
+    if (!(sup > 0 && res > sup && price > 0)) return false;
+    const distPct = ((price - sup) / price) * 100;
+    const spanPct = ((res - sup) / sup) * 100;
+    const rangePosPct = ((price - sup) / (res - sup)) * 100;
+    return distPct >= -0.5 && distPct <= 3.0 && spanPct >= 8.0 && rangePosPct <= 30.0;
+  }, []);
+
   const preMoveCount = useMemo(
     () => baseList.filter((item) => Boolean(item.swing_forecast?.is_pre_move)).length,
     [baseList],
+  );
+
+  const nearBottomSupportCount = useMemo(
+    () => baseList.filter((item) => isNearBottomSupport(item)).length,
+    [baseList, isNearBottomSupport],
   );
 
   const filteredItems = useMemo<RecommendationItem[]>(() => {
@@ -234,6 +259,7 @@ function LiveSignalsPageInner() {
       if (directionFilter === "strong_buys" && item.direction !== "STRONG BUY") return false;
       if (directionFilter === "sells" && !item.direction.includes("SELL")) return false;
       if (preMoveOnly && !item.swing_forecast?.is_pre_move) return false;
+      if (nearBottomSupportOnly && !isNearBottomSupport(item)) return false;
 
       if (strategyFilter !== "all") {
         const tags = inferStrategyTags(item.signals, item.strategy_tags);
@@ -241,7 +267,7 @@ function LiveSignalsPageInner() {
       }
       return true;
     });
-  }, [baseList, tickerQuery, directionFilter, strategyFilter, preMoveOnly]);
+  }, [baseList, tickerQuery, directionFilter, strategyFilter, preMoveOnly, nearBottomSupportOnly, isNearBottomSupport]);
 
   const buyCount = (payload?.strong_buys?.length || 0) + (payload?.buys?.length || 0);
   const sellCount = (payload?.strong_sells?.length || 0) + (payload?.sells?.length || 0);
@@ -499,6 +525,17 @@ function LiveSignalsPageInner() {
               Pre-Move / Squeeze
               <span className="opacity-70 font-mono">({preMoveCount})</span>
             </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={nearBottomSupportOnly ? "default" : "outline"}
+              className="h-6 px-2.5 text-[11px] gap-1 border-emerald-500/45"
+              onClick={() => setNearBottomSupportOnly((cur) => !cur)}
+              title="Only stocks within 3% of a structural bottom floor (bottom 30% of range, >= 8% swing span — excludes mid-range & sideways)"
+            >
+              Near Bottom Support
+              <span className="opacity-70 font-mono">({nearBottomSupportCount})</span>
+            </Button>
           </div>
         </CardContent>
       </Card>
@@ -538,7 +575,7 @@ function LiveSignalsPageInner() {
         </TabsContent>
 
         <TabsContent value="sr" className="mt-4">
-          <SupportResistanceScreener />
+          <SupportResistanceScreener initialVerdict={initialSrVerdict} />
         </TabsContent>
 
         <TabsContent value="orderblocks" className="mt-4">

@@ -1129,8 +1129,13 @@ def test_market_cache_redis_resampling_and_freshness_paths(tmp_path, monkeypatch
 
     empty_df, empty_meta = mc.get_history_meta("")
     assert empty_df.empty and empty_meta["source"] == "none"
+    fresh_1h_idx = pd.date_range(f"{mc.expected_latest_trading_day().isoformat()} 09:15", periods=7, freq="1h", tz=mc.IST)
+    fresh_1h_df = pd.DataFrame(
+        {"Open": 100.0, "High": 102.0, "Low": 99.0, "Close": 101.0, "Volume": 1000.0},
+        index=fresh_1h_idx,
+    )
     with patch("backend.market_cache.get_history_meta", wraps=mc.get_history_meta):
-        mc._store_cached(("RELIANCE.NS", "6mo", "1h"), time.monotonic(), df_1h, source="test")
+        mc._store_cached(("RELIANCE.NS", "6mo", "1h"), time.monotonic(), fresh_1h_df, source="test")
         df_2h, meta_2h = mc.get_history_meta("RELIANCE", period="6mo", interval="2h", ttl_seconds=600)
         assert meta_2h["interval"] == "2h" and not df_2h.empty
     with patch("backend.market_cache.prefetch_histories", return_value={"RELIANCE.NS": df_1h}):

@@ -228,6 +228,8 @@ def _compute_window_metrics(
             "sell_signals": 0,
             "sell_wins": 0,
             "sell_win_rate_pct": None,
+            "pnl_per_share_inr": 0.0,
+            "buy_pnl_per_share_inr": 0.0,
         }
 
     ret_key = f"dir_ret_{horizon}d_pct"
@@ -261,6 +263,8 @@ def _compute_window_metrics(
             "sell_signals": 0,
             "sell_wins": 0,
             "sell_win_rate_pct": None,
+            "pnl_per_share_inr": 0.0,
+            "buy_pnl_per_share_inr": 0.0,
         }
 
     rets = np.asarray([float(t[ret_key]) for t in in_win], dtype=np.float64)
@@ -282,6 +286,14 @@ def _compute_window_metrics(
     sells = [float(t[ret_key]) for t in in_win if t["signal"] == "SELL"]
     buy_wins = sum(1 for r in buys if r > 0.0)
     sell_wins = sum(1 for r in sells if r > 0.0)
+    pnl_per_share = round(
+        float(sum((float(t[ret_key]) / 100.0) * float(t["entry_price"]) for t in in_win)),
+        2,
+    )
+    buy_pnl_per_share = round(
+        float(sum((float(t[ret_key]) / 100.0) * float(t["entry_price"]) for t in in_win if t["signal"] == "BUY")),
+        2,
+    )
 
     return {
         "available": True,
@@ -298,6 +310,8 @@ def _compute_window_metrics(
         "best_pct": round(float(np.max(rets)), 2),
         "worst_pct": round(float(np.min(rets)), 2),
         "profit_factor": pf,
+        "pnl_per_share_inr": pnl_per_share,
+        "buy_pnl_per_share_inr": buy_pnl_per_share,
         "buy_signals": len(buys),
         "buy_wins": buy_wins,
         "buy_win_rate_pct": round(buy_wins / len(buys) * 100.0, 1) if buys else None,
@@ -1348,7 +1362,7 @@ def audit_universe_signal_accuracy(
     eff_universe = canonicalize_universe_slug(universe, base_universes=UNIVERSES, default_key="nifty100")
 
     cache_key = (eff_universe, eff_horizon, eff_mode)
-    disk_key = f"symbol_audit:univ:{eff_universe}:{eff_horizon}:{eff_mode}"
+    disk_key = f"symbol_audit:univ:v2:{eff_universe}:{eff_horizon}:{eff_mode}"
     now_mono = time.monotonic()
 
     if not force_refresh:
@@ -1480,7 +1494,78 @@ def audit_universe_signal_accuracy(
                     "wins": wm["wins"],
                     "signals": wm["signals"],
                     "avg_return_pct": wm["avg_return_pct"],
+                    "profit_factor": wm.get("profit_factor"),
+                    "pnl_per_share_inr": wm.get("pnl_per_share_inr"),
+                    "buy_pnl_per_share_inr": wm.get("buy_pnl_per_share_inr"),
                 }
+
+        strategies_map: dict[str, dict[str, Any]] = {}
+        for s in today_sigs:
+            win_summary: dict[str, dict[str, Any]] = {}
+            for wk in ("1y", "2y", "3y", "5y"):
+                wm = s["windows"][wk]
+                win_summary[wk] = {
+                    "available": bool(wm.get("available")),
+                    "win_rate_pct": wm.get("win_rate_pct"),
+                    "wins": int(wm.get("wins") or 0),
+                    "signals": int(wm.get("signals") or 0),
+                    "avg_return_pct": wm.get("avg_return_pct"),
+                    "profit_factor": wm.get("profit_factor"),
+                    "pnl_per_share_inr": wm.get("pnl_per_share_inr"),
+                    "buy_pnl_per_share_inr": wm.get("buy_pnl_per_share_inr"),
+                    "buy_signals": int(wm.get("buy_signals") or 0),
+                    "buy_wins": int(wm.get("buy_wins") or 0),
+                    "buy_win_rate_pct": wm.get("buy_win_rate_pct"),
+                }
+            strategies_map[s["strategy_id"]] = {
+                "strategy_id": s["strategy_id"],
+                "short_name": s["short_name"],
+                "today_signal": s["today_signal"],
+                "windows": win_summary,
+            }
+
+        all_models_windows: dict[str, dict[str, Any]] = {}
+        for wk in ("1y", "2y", "3y", "5y"):
+            avail_strats = [
+                st["windows"][wk]
+                for st in strategies_map.values()
+                if st["windows"][wk]["available"] and st["windows"][wk]["signals"] > 0
+            ]
+            tot_sig = sum(w["signals"] for w in avail_strats)
+            tot_wins = sum(w["wins"] for w in avail_strats)
+            prof_models = sum(
+                1
+                for w in avail_strats
+                if float(w.get("pnl_per_share_inr") or 0.0) > 0.0 and w["signals"] >= 2
+            )
+            comb_pnl = round(sum(float(w.get("pnl_per_share_inr") or 0.0) for w in avail_strats), 2)
+            comb_buy_pnl = round(sum(float(w.get("buy_pnl_per_share_inr") or 0.0) for w in avail_strats), 2)
+            avg_ret = (
+                round(
+                    sum(
+                        float(w["avg_return_pct"]) * w["signals"]
+                        for w in avail_strats
+                        if w.get("avg_return_pct") is not None
+                    )
+                    / tot_sig,
+                    2,
+                )
+                if tot_sig > 0
+                else None
+            )
+            pfs = [float(w["profit_factor"]) for w in avail_strats if w.get("profit_factor") is not None]
+            avg_pf = round(sum(pfs) / len(pfs), 2) if pfs else None
+            all_models_windows[wk] = {
+                "win_rate_pct": round(tot_wins / tot_sig * 100.0, 1) if tot_sig > 0 else None,
+                "wins": tot_wins,
+                "signals": tot_sig,
+                "avg_return_pct": avg_ret,
+                "profit_factor": avg_pf,
+                "pnl_per_share_inr": comb_pnl,
+                "buy_pnl_per_share_inr": comb_buy_pnl,
+                "profitable_models": prof_models,
+                "total_models": len(avail_strats),
+            }
 
         return {
             "symbol": res["symbol"],
@@ -1495,6 +1580,8 @@ def audit_universe_signal_accuracy(
             "focus_strategy_id": ref_strat["strategy_id"] if ref_strat else None,
             "focus_strategy_name": ref_strat["short_name"] if ref_strat else None,
             "focus_windows": ref_windows,
+            "all_models_windows": all_models_windows,
+            "strategies": strategies_map,
             "best_by_window": best_by_win,
         }
 

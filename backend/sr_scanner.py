@@ -12,16 +12,21 @@ from datetime import datetime, timezone
 import math
 import os
 import threading
+import time
 from typing import Any, Optional
 
 import numpy as np
 
 from backend.concentration import get_sector_for_ticker
-from backend.market_cache import get_history, is_nse_open, normalize_yf_symbol, prefetch_histories
+from backend.market_cache import get_history, is_nse_open, normalize_yf_symbol, prefetch_cached_histories, prefetch_histories
 from backend.orderblocks import compute_volume_profile_metrics, locate_actionable_order_block
 from backend.scanner import UNIVERSES
 from backend.signal_primitives import compute_atr14, wilder_rsi
-from backend.sr_engine import canonical_daily_pivots, compute_support_resistance_zones
+from backend.sr_engine import (
+    canonical_daily_pivots,
+    compute_support_resistance_zones,
+    evaluate_bottom_support_setup,
+)
 from backend.stock_list import NSE_STOCKS
 from backend.universe_store import canonicalize_universe_slug, resolve_universe_tickers
 from tradingagents.utils.market_calendar import IST
@@ -31,10 +36,33 @@ _PERIOD_BARS = {
     "3mo": 65,
     "6mo": 130,
     "1y": 252,
+    "2y": 504,
 }
 
 _SR_SCAN_LOCKS_GUARD = threading.Lock()
 _SR_SCAN_LOCKS: dict[str, threading.Lock] = {}
+_SR_SCAN_MEM_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_SR_SCAN_MEM_LOCK = threading.Lock()
+
+
+def _mem_get_sr_scan(cache_key: str) -> Optional[dict[str, Any]]:
+    now_m = time.monotonic()
+    with _SR_SCAN_MEM_LOCK:
+        hit = _SR_SCAN_MEM_CACHE.get(cache_key)
+        if hit and now_m < hit[0]:
+            return hit[1]
+        if hit:
+            _SR_SCAN_MEM_CACHE.pop(cache_key, None)
+    return None
+
+
+def _mem_set_sr_scan(cache_key: str, payload: dict[str, Any], ttl_seconds: float) -> None:
+    exp = time.monotonic() + ttl_seconds
+    with _SR_SCAN_MEM_LOCK:
+        _SR_SCAN_MEM_CACHE[cache_key] = (exp, payload)
+        if len(_SR_SCAN_MEM_CACHE) > 48:
+            oldest_key = min(_SR_SCAN_MEM_CACHE, key=lambda k: _SR_SCAN_MEM_CACHE[k][0])
+            _SR_SCAN_MEM_CACHE.pop(oldest_key, None)
 
 
 def _get_sr_scan_lock(key: str) -> threading.Lock:
@@ -87,8 +115,9 @@ def _analyze_sr_buy_symbol(
         if hist_full is None:
             hist_full = prefetched_map.get(clean)
     else:
+        fetch_period = "2y" if period == "2y" else "1y"
         try:
-            hist_full = get_history(symbol, period="1y" if real_mc else period)
+            hist_full = get_history(symbol, period=fetch_period if real_mc else period)
         except Exception:
             return None
 
@@ -168,6 +197,17 @@ def _analyze_sr_buy_symbol(
         order_blocks=ob_zones,
         vp_metrics=vp_metrics,
     )
+    sr_full = (
+        sr
+        if len(hist_full) == len(hist)
+        else compute_support_resistance_zones(
+            hist_full,
+            n_levels=3,
+            pivots=pivots,
+            order_blocks=ob_zones,
+            vp_metrics=vp_metrics,
+        )
+    )
     supports = sr.get("supports") or []
     resistances = sr.get("resistances") or []
     s1 = supports[0] if supports else None
@@ -193,6 +233,16 @@ def _analyze_sr_buy_symbol(
         else round(price + 2.8 * risk, 2)
     )
     rr_ratio = round(max(0.0, (target_1 - price) / risk), 2) if risk > 0 else 0.0
+    bottom_info = evaluate_bottom_support_setup(
+        hist_full,
+        sr_full=sr_full,
+        price=price,
+        atr14=atr14,
+        rsi14=rsi14,
+        rr_ratio=rr_ratio,
+        vol_ratio=vol_ratio,
+        best_bull_ob=best_bull_ob,
+    )
 
     # --- Buy Suitability Score (0-100, strictly for purchasing near Support) ---
     prox_pts = 0.0
@@ -326,6 +376,14 @@ def _analyze_sr_buy_symbol(
     elif rr_ratio < 1.0:
         caution_notes.append(f"Low Risk-to-Reward (1:{rr_ratio:.1f}) at current price — waiting for a dip closer to Support improves safety.")
 
+    if bottom_info["is_bottom_support"] and bottom_info["bottom_support"] is not None:
+        causes.insert(
+            0,
+            f"True Bottom Floor at ₹{bottom_info['bottom_support']:,.2f} ({bottom_info['range_pos_1y_pct']:.0f}% of 1Y range, -{bottom_info['drawdown_1y_high_pct']:.0f}% off 1Y high) — bottom demand zone, not mid-range/sideways noise.",
+        )
+    elif bottom_info["bottom_exclusion_reason"]:
+        caution_notes.append(f"Bottom Filter: {bottom_info['bottom_exclusion_reason']}.")
+
     if verdict == "BUY_NOW":
         headline = f"Buy Opportunity — {dist_s1_pct:.1f}% above Support ₹{s1_level:,.2f} with +{upside_r1_pct or 0:.1f}% upside to Resistance ₹{target_1:,.2f}."
     elif verdict == "NEAR_SUPPORT":
@@ -351,6 +409,18 @@ def _analyze_sr_buy_symbol(
         "prev_close": round(prev_close, 2),
         "chg_pct": chg_pct,
         "buy_score": buy_score,
+        "bottom_score": bottom_info["bottom_score"],
+        "is_bottom_support": bottom_info["is_bottom_support"],
+        "bottom_grade": bottom_info["bottom_grade"],
+        "bottom_support": bottom_info["bottom_support"],
+        "dist_bottom_pct": bottom_info["dist_bottom_pct"],
+        "range_pos_1y_pct": bottom_info["range_pos_1y_pct"],
+        "dist_1y_low_pct": bottom_info["dist_1y_low_pct"],
+        "drawdown_1y_high_pct": bottom_info["drawdown_1y_high_pct"],
+        "low_1y": bottom_info["low_1y"],
+        "high_1y": bottom_info["high_1y"],
+        "is_sideways_or_midrange": bottom_info["is_sideways_or_midrange"],
+        "bottom_exclusion_reason": bottom_info["bottom_exclusion_reason"],
         "verdict": verdict,
         "verdict_label": verdict_label,
         "support_s1": s1_level,
@@ -416,6 +486,12 @@ def _sort_items(items: list[dict[str, Any]], sort_by: str, order: str) -> list[d
     missing_val = float("-inf") if desc else float("inf")
 
     def _key(x: dict[str, Any]):
+        if sb == "bottom_score":
+            return (1 if x.get("is_bottom_support") else 0, _num(x.get("bottom_score"), missing_val), -_num(x.get("dist_bottom_pct"), 999.0))
+        if sb == "dist_bottom":
+            return (_num(x.get("dist_bottom_pct"), missing_val), -_num(x.get("bottom_score"), 0.0))
+        if sb == "dist_1y_low":
+            return (_num(x.get("dist_1y_low_pct"), missing_val), -_num(x.get("bottom_score"), 0.0))
         if sb == "dist_support":
             return (_num(x.get("dist_s1_pct"), missing_val), -_num(x.get("buy_score"), 0.0))
         if sb == "upside_r1":
@@ -438,9 +514,11 @@ def _sort_items(items: list[dict[str, Any]], sort_by: str, order: str) -> list[d
 
 def scan_universe_support_resistance(
     universe: str = "nifty100_plus_csv",
-    period: str = "3mo",
+    period: str = "2y",
     budget: float = 50000.0,
     max_price: Optional[float] = None,
+    max_dist_pct: Optional[float] = None,
+    bottom_only: bool = False,
     sort_by: str = "buy_score",
     order: str = "desc",
     verdict_filter: str = "ALL",
@@ -448,41 +526,71 @@ def scan_universe_support_resistance(
     force_refresh: bool = False,
 ) -> dict[str, Any]:
     """Scan a universe for Support & Resistance buy setups with full sorting & plain-English reports."""
-    p = (period or "3mo").strip().lower()
+    p = (period or "2y").strip().lower()
     if p not in _PERIOD_BARS:
-        p = "3mo"
+        p = "2y"
+    fetch_period = "2y" if p == "2y" else "1y"
 
     universe = canonicalize_universe_slug(universe, base_universes=UNIVERSES, default_key="nifty100")
     real_mc = getattr(get_history, "__module__", "") == "backend.market_cache"
     use_cache = real_mc and not os.environ.get("PYTEST_CURRENT_TEST")
-    cache_key = f"sr_scan:v1:{universe}:{p}"
+    cache_key = f"sr_scan:v2:{universe}:{p}"
 
     raw_items: list[dict[str, Any]] = []
-    cached = None
-    if use_cache and not force_refresh:
+    cached = _mem_get_sr_scan(cache_key) if (use_cache and not force_refresh) else None
+    if not isinstance(cached, dict) and use_cache and not force_refresh:
         from backend.fast_store import fast_get
 
         cached = fast_get(cache_key)
+        if isinstance(cached, dict) and isinstance(cached.get("items"), list):
+            _mem_set_sr_scan(cache_key, cached, ttl_seconds=(180.0 if is_nse_open() else 1800.0))
 
     if not (isinstance(cached, dict) and isinstance(cached.get("items"), list)):
         with _get_sr_scan_lock(cache_key):
             if use_cache and not force_refresh:
-                from backend.fast_store import fast_get
+                cached = _mem_get_sr_scan(cache_key)
+                if not isinstance(cached, dict):
+                    from backend.fast_store import fast_get
 
-                cached = fast_get(cache_key)
+                    cached = fast_get(cache_key)
+                    if isinstance(cached, dict) and isinstance(cached.get("items"), list):
+                        _mem_set_sr_scan(cache_key, cached, ttl_seconds=(180.0 if is_nse_open() else 1800.0))
 
             if not (isinstance(cached, dict) and isinstance(cached.get("items"), list)):
                 tickers = resolve_universe_tickers(universe, base_universes=UNIVERSES, default_key="nifty100")
                 prefetched_map: Optional[dict[str, Any]] = None
                 if real_mc:
                     try:
-                        prefetched_map = prefetch_histories(
-                            tickers,
-                            period="1y",
-                            interval="1d",
-                            max_workers=8,
-                            force_refresh=force_refresh,
-                        )
+                        if force_refresh:
+                            prefetched_map = prefetch_histories(
+                                tickers,
+                                period=fetch_period,
+                                interval="1d",
+                                max_workers=8,
+                                force_refresh=True,
+                            )
+                        else:
+                            # Fast cache-first batch load; only fetch genuinely uncached tickers over network
+                            prefetched_map = prefetch_cached_histories(
+                                tickers,
+                                period=fetch_period,
+                                interval="1d",
+                            )
+                            missing_tickers = [
+                                t
+                                for t in tickers
+                                if normalize_yf_symbol(f"{_clean_ticker(t)}.NS") not in prefetched_map
+                                and f"{_clean_ticker(t)}.NS" not in prefetched_map
+                            ]
+                            if missing_tickers:
+                                fetched_missing = prefetch_histories(
+                                    missing_tickers,
+                                    period=fetch_period,
+                                    interval="1d",
+                                    max_workers=8,
+                                    force_refresh=False,
+                                )
+                                prefetched_map.update(fetched_missing)
                     except Exception:
                         prefetched_map = None
 
@@ -501,14 +609,13 @@ def scan_universe_support_resistance(
                             continue
 
                 if use_cache and raw_items:
+                    ttl_s = 180 if is_nse_open() else 1800
+                    payload_cached = {"items": raw_items}
+                    _mem_set_sr_scan(cache_key, payload_cached, ttl_seconds=float(ttl_s))
                     try:
                         from backend.fast_store import fast_set
 
-                        fast_set(
-                            cache_key,
-                            {"items": raw_items},
-                            ttl_seconds=(120 if is_nse_open() else 900),
-                        )
+                        fast_set(cache_key, payload_cached, ttl_seconds=ttl_s)
                     except Exception:
                         pass
             else:
@@ -523,6 +630,7 @@ def scan_universe_support_resistance(
     sectors_set = sorted({str(it.get("sector") or "Other") for it in raw_items})
     counts = {
         "total": len(raw_items),
+        "true_bottom": sum(1 for it in raw_items if it.get("is_bottom_support")),
         "buy_now": sum(1 for it in raw_items if it.get("verdict") == "BUY_NOW"),
         "near_support": sum(1 for it in raw_items if it.get("verdict") == "NEAR_SUPPORT"),
         "wait_pullback": sum(1 for it in raw_items if it.get("verdict") == "WAIT_PULLBACK"),
@@ -535,8 +643,14 @@ def scan_universe_support_resistance(
             continue
         if sector_f.upper() != "ALL" and str(it.get("sector") or "").lower() != sector_f.lower():
             continue
-        if verdict_f != "ALL" and str(it.get("verdict") or "") != verdict_f:
+        if (bottom_only or verdict_f == "BOTTOM_BUY") and not it.get("is_bottom_support"):
             continue
+        if verdict_f not in ("ALL", "BOTTOM_BUY") and str(it.get("verdict") or "") != verdict_f:
+            continue
+        if max_dist_pct is not None and max_dist_pct > 0:
+            dist_check = it.get("dist_bottom_pct") if (bottom_only or verdict_f == "BOTTOM_BUY") else it.get("dist_s1_pct")
+            if dist_check is None or float(dist_check) > max_dist_pct or float(dist_check) < -0.5:
+                continue
 
         shares = int(budget_val // price) if (budget_val > 0 and price > 0) else 0
         tp = it.get("trade_plan") or {}

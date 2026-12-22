@@ -115,22 +115,34 @@ def compute_support_resistance_zones(
         if "Volume" in hist.columns
         else np.zeros_like(closes)
     )
-    dates = [_fmt_date(idx) for idx in hist.index]
+    dates_idx = hist.index
     n = len(closes)
     current_price = float(closes[-1])
     atr14 = max(compute_atr14(highs, lows, closes, period=14), current_price * 0.005)
     cluster_tol = max(0.45 * atr14, current_price * 0.006)
     avg_vol = float(np.mean(volumes[volumes > 0])) if np.any(volumes > 0) else 0.0
 
+    # Precompute 20-bar forward max once (O(N) in C instead of O(clusters * N) in Python)
+    if n > 0:
+        pad_h = np.concatenate([highs, np.full(20, -np.inf)])
+        fwd_max_20 = np.lib.stride_tricks.sliding_window_view(pad_h, 21).max(axis=1)
+    else:
+        fwd_max_20 = highs
+
     # Collect multi-scale fractal swing highs/lows (structural w=5 + tactical recent w=2)
     raw_candidates: list[tuple[float, str]] = []
     if n >= 11:
         w_struct = min(5, max(2, n // 15))
-        for i in range(w_struct, n - w_struct):
-            if highs[i] >= float(np.max(highs[i - w_struct : i + w_struct + 1])):
-                raw_candidates.append((float(highs[i]), "R"))
-            if lows[i] <= float(np.min(lows[i - w_struct : i + w_struct + 1])):
-                raw_candidates.append((float(lows[i]), "S"))
+        win = 2 * w_struct + 1
+        if n >= win:
+            center_h = highs[w_struct : n - w_struct]
+            center_l = lows[w_struct : n - w_struct]
+            max_w = np.lib.stride_tricks.sliding_window_view(highs, win).max(axis=1)
+            min_w = np.lib.stride_tricks.sliding_window_view(lows, win).min(axis=1)
+            for v in center_h[center_h >= max_w]:
+                raw_candidates.append((float(v), "R_STRUCT"))
+            for v in center_l[center_l <= min_w]:
+                raw_candidates.append((float(v), "S_STRUCT"))
 
     # Tactical recent window up to n-2 so recent swings aren't excluded
     recent_start = max(2, n - 35)
@@ -138,13 +150,13 @@ def compute_support_resistance_zones(
         lo_i = max(0, i - 2)
         hi_i = min(n, i + 3)
         if highs[i] >= float(np.max(highs[lo_i:hi_i])):
-            raw_candidates.append((float(highs[i]), "R"))
+            raw_candidates.append((float(highs[i]), "R_TACTICAL"))
         if lows[i] <= float(np.min(lows[lo_i:hi_i])):
-            raw_candidates.append((float(lows[i]), "S"))
+            raw_candidates.append((float(lows[i]), "S_TACTICAL"))
 
     # Include period extremes (from closed bars if possible, plus overall max/min)
-    raw_candidates.append((float(np.max(highs)), "R"))
-    raw_candidates.append((float(np.min(lows)), "S"))
+    raw_candidates.append((float(np.max(highs)), "R_EXTREME"))
+    raw_candidates.append((float(np.min(lows)), "S_EXTREME"))
 
     # Add Volume Profile HVN/POC/VAH/VAL & OB zones as structural candidates
     if vp_metrics:
@@ -182,6 +194,9 @@ def compute_support_resistance_zones(
     sma50 = float(np.mean(closes[-50:])) if n >= 50 else None
     sma200 = float(np.mean(closes[-200:])) if n >= 200 else None
     confl_tol = max(cluster_tol * 0.9, current_price * 0.008)
+    period_max = round(float(np.max(highs)), 2)
+    period_min = round(float(np.min(lows)), 2)
+    period_span = max(period_max - period_min, 1e-9)
 
     scored_zones: list[dict[str, Any]] = []
     for c in clusters:
@@ -190,44 +205,39 @@ def compute_support_resistance_zones(
         zone_low = round(min(min(pts), lvl - 0.25 * atr14), 2)
         zone_high = round(max(max(pts), lvl + 0.25 * atr14), 2)
 
-        # Evaluate actual price touches across the history with volume & recency weighting
-        touches = 0
-        weighted_score = 0.0
-        vol_confirmed_touches = 0
-        last_touch_idx = -1
-        prior_res_touches = 0
-        prior_sup_touches = 0
-
-        for idx in range(n):
-            bh = highs[idx]
-            bl = lows[idx]
-            bc = closes[idx]
-            # Bar interacted with the zone [zone_low - tol*0.3, zone_high + tol*0.3]
-            pad = cluster_tol * 0.35
-            if bl <= zone_high + pad and bh >= zone_low - pad:
-                # Require rejection or test near the zone, not a clean pass-through body
-                near_hi = abs(bh - lvl) <= cluster_tol
-                near_lo = abs(bl - lvl) <= cluster_tol
-                if near_hi or near_lo:
-                    touches += 1
-                    last_touch_idx = idx
-                    age = (n - 1) - idx
-                    recency_w = math.exp(-age / 65.0)
-                    vol_w = 1.0
-                    if avg_vol > 0 and volumes[idx] > 0:
-                        vr = volumes[idx] / avg_vol
-                        if vr >= 1.4:
-                            vol_confirmed_touches += 1
-                        vol_w = 1.0 + 0.45 * min(3.0, vr)
-                    weighted_score += recency_w * vol_w
-                    if bc < lvl and bh >= lvl - cluster_tol:
-                        prior_res_touches += 1
-                    elif bc > lvl and bl <= lvl + cluster_tol:
-                        prior_sup_touches += 1
-
-        if touches == 0:
+        # Evaluate actual price touches across the history with volume & recency weighting (vectorized)
+        pad = cluster_tol * 0.35
+        hit_mask = (
+            (lows <= zone_high + pad)
+            & (highs >= zone_low - pad)
+            & ((np.abs(highs - lvl) <= cluster_tol) | (np.abs(lows - lvl) <= cluster_tol))
+        )
+        hit_idxs = np.flatnonzero(hit_mask)
+        if hit_idxs.size > 0:
+            touches = int(hit_idxs.size)
+            last_touch_idx = int(hit_idxs[-1])
+            ages = (n - 1) - hit_idxs
+            recency_w = np.exp(-ages / 65.0)
+            if avg_vol > 0:
+                h_vols = volumes[hit_idxs]
+                vr = h_vols / avg_vol
+                vol_confirmed_touches = int(np.sum((h_vols > 0) & (vr >= 1.4)))
+                vol_w = np.where(h_vols > 0, 1.0 + 0.45 * np.minimum(3.0, vr), 1.0)
+            else:
+                vol_confirmed_touches = 0
+                vol_w = np.ones_like(recency_w)
+            weighted_score = float(np.sum(recency_w * vol_w))
+            max_bounce_pct = max(0.0, float((np.max(fwd_max_20[hit_idxs]) - lvl) / lvl * 100.0)) if lvl > 0 else 0.0
+            prior_res_touches = int(np.sum((closes[hit_idxs] < lvl) & (highs[hit_idxs] >= lvl - cluster_tol)))
+            prior_sup_touches = int(np.sum((closes[hit_idxs] > lvl) & (lows[hit_idxs] <= lvl + cluster_tol)))
+        else:
             touches = len(pts)
             weighted_score = float(len(pts)) * 0.5
+            vol_confirmed_touches = 0
+            last_touch_idx = -1
+            prior_res_touches = 0
+            prior_sup_touches = 0
+            max_bounce_pct = 0.0
 
         confluences: list[str] = []
         if pivots:
@@ -261,6 +271,18 @@ def compute_support_resistance_zones(
 
         total_score = round(weighted_score + len(confluences) * 0.9 + (0.6 if role_flipped else 0.0), 2)
         dist_pct = round(abs(lvl - current_price) / current_price * 100.0, 2) if current_price > 0 else 0.0
+        range_position_pct = round(max(0.0, min(100.0, (lvl - period_min) / period_span * 100.0)), 1)
+        has_structural_swing = bool(
+            ("S_STRUCT" in c["kinds"]) or ("S_EXTREME" in c["kinds"]) or ("OB" in c["kinds"])
+        )
+        min_bounce_req = max(3.0, (2.0 * atr14 / lvl * 100.0) if lvl > 0 else 3.0)
+        is_sideways_noise = (not has_structural_swing) or (max_bounce_pct < min_bounce_req)
+        is_bottom_floor = bool(
+            (not is_resistance)
+            and (range_position_pct <= 30.0)
+            and (not is_sideways_noise)
+            and (touches >= 1)
+        )
 
         scored_zones.append({
             "level": round(lvl, 2),
@@ -269,16 +291,18 @@ def compute_support_resistance_zones(
             "strength": touches,
             "score": total_score,
             "distance_pct": dist_pct,
-            "last_touch_date": dates[last_touch_idx] if last_touch_idx >= 0 else None,
+            "last_touch_date": _fmt_date(dates_idx[last_touch_idx]) if last_touch_idx >= 0 else None,
             "volume_confirmed": vol_confirmed_touches > 0,
             "role_flipped": role_flipped,
             "confluence": list(dict.fromkeys(confluences)),
             "side": "resistance" if is_resistance else "support",
+            "range_position_pct": range_position_pct,
+            "max_bounce_pct": round(max_bounce_pct, 2),
+            "is_sideways_noise": is_sideways_noise,
+            "is_bottom_floor": is_bottom_floor,
         })
 
     # Filter trivial single-touch noise unless backed by confluence or period extreme, then pick NEAREST first
-    period_max = round(float(np.max(highs)), 2)
-    period_min = round(float(np.min(lows)), 2)
 
     def _keep_zone(z: dict[str, Any]) -> bool:
         if z["strength"] >= 2 or z["confluence"] or z["volume_confirmed"]:
@@ -311,11 +335,164 @@ def compute_support_resistance_zones(
 
     resistances = _select_spaced(res_candidates, n_levels)
     supports = _select_spaced(sup_candidates, n_levels)
+    bottom_candidates = [z for z in scored_zones if z["is_bottom_floor"]]
+    bottom_candidates.sort(key=lambda x: -x["level"])
+    bottom_supports = _select_spaced(bottom_candidates, n_levels)
 
     return {
         "current_price": round(current_price, 2),
         "atr_14": round(atr14, 2),
         "zone_width": round(cluster_tol, 2),
+        "period_low": period_min,
+        "period_high": period_max,
         "resistances": resistances,
         "supports": supports,
+        "bottom_supports": bottom_supports,
+    }
+
+
+def evaluate_bottom_support_setup(
+    hist_full: Any,
+    *,
+    sr_full: Optional[dict[str, Any]] = None,
+    price: float,
+    atr14: float,
+    rsi14: Optional[float] = None,
+    rr_ratio: float = 0.0,
+    vol_ratio: float = 1.0,
+    best_bull_ob: Optional[dict[str, Any]] = None,
+    pivots: Optional[dict[str, float]] = None,
+    order_blocks: Optional[list[dict[str, Any]]] = None,
+    vp_metrics: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
+    """Identify true multi-month bottom support floors, rejecting mid-range shelves & sideways noise."""
+    highs_f = np.asarray(hist_full["High"], dtype=float)
+    lows_f = np.asarray(hist_full["Low"], dtype=float)
+    low_1y = float(np.min(lows_f))
+    high_1y = float(np.max(highs_f))
+    span_1y = max(high_1y - low_1y, 1e-9)
+    total_span_pct = round((high_1y - low_1y) / low_1y * 100.0, 2) if low_1y > 0 else 0.0
+    range_pos_1y_pct = round(max(0.0, min(100.0, (price - low_1y) / span_1y * 100.0)), 1)
+    dist_1y_low_pct = round((price - low_1y) / price * 100.0, 2) if price > 0 else 0.0
+    drawdown_1y_high_pct = round((high_1y - price) / high_1y * 100.0, 2) if high_1y > 0 else 0.0
+
+    full_sr = sr_full or compute_support_resistance_zones(
+        hist_full,
+        n_levels=3,
+        pivots=pivots,
+        order_blocks=order_blocks,
+        vp_metrics=vp_metrics,
+    )
+    bottom_candidates = list(full_sr.get("bottom_supports") or [])
+    # Fallback to bottom-quartile support zone if strict spacing pruned one
+    if not bottom_candidates:
+        bottom_candidates = [
+            z for z in (full_sr.get("supports") or [])
+            if z.get("is_bottom_floor") or (float(z.get("range_position_pct", 100.0)) <= 30.0 and not z.get("is_sideways_noise"))
+        ]
+
+    # Pick the highest-scoring / nearest structural floor strictly in the bottom 30% of 1Y range
+    bottom_floor = bottom_candidates[0] if bottom_candidates else None
+    floor_lvl = float(bottom_floor["level"]) if bottom_floor else None
+    dist_bottom_pct = round((price - floor_lvl) / price * 100.0, 2) if (floor_lvl and price > 0) else None
+    floor_range_pos_pct = float(bottom_floor["range_position_pct"]) if bottom_floor else None
+
+    is_sideways_flat = total_span_pct < 10.0 or drawdown_1y_high_pct < 8.0
+    in_bottom_zone = range_pos_1y_pct <= 35.0
+    floor_held = dist_bottom_pct is not None and dist_bottom_pct >= -0.5
+
+    is_bottom_support = bool(
+        (not is_sideways_flat)
+        and in_bottom_zone
+        and bottom_floor is not None
+        and floor_held
+        and dist_bottom_pct is not None
+        and dist_bottom_pct <= 3.5
+        and (floor_range_pos_pct is not None and floor_range_pos_pct <= 30.0)
+    )
+
+    exclusion_reason: Optional[str] = None
+    if is_bottom_support:
+        bottom_grade = "TRUE_BOTTOM"
+    elif is_sideways_flat:
+        bottom_grade = "SIDEWAYS"
+        exclusion_reason = f"Sideways / narrow range ({total_span_pct:.1f}% 1Y band, {drawdown_1y_high_pct:.1f}% off high)"
+    elif not in_bottom_zone:
+        bottom_grade = "MID_RANGE"
+        exclusion_reason = f"Mid/upper range ({range_pos_1y_pct:.0f}% of 1Y range) — not at the bottom"
+    elif bottom_floor is None:
+        bottom_grade = "SIDEWAYS"
+        exclusion_reason = "No structural bottom support with real bounce history (sideways noise)"
+    elif not floor_held:
+        bottom_grade = "BROKEN_SUPPORT"
+        exclusion_reason = f"Below bottom support ₹{floor_lvl:,.2f} — wait for reclaim"
+    elif dist_bottom_pct is not None and dist_bottom_pct <= 6.0:
+        bottom_grade = "NEAR_BOTTOM"
+        exclusion_reason = f"{dist_bottom_pct:.1f}% above bottom floor ₹{floor_lvl:,.2f} — approaching buy zone"
+    else:
+        bottom_grade = "MID_RANGE"
+        exclusion_reason = f"{dist_bottom_pct:.1f}% above bottom floor ₹{floor_lvl:,.2f} — extended"
+
+    # Dedicated Bottom-Buy Score (0-100): rewards tight floor proximity + bottom-quartile location + strong bounce history
+    b_score = 0.0
+    if not is_sideways_flat and bottom_floor is not None and dist_bottom_pct is not None and floor_held:
+        if dist_bottom_pct <= 1.2:
+            b_score += 35.0
+        elif dist_bottom_pct <= 2.5:
+            b_score += 29.0
+        elif dist_bottom_pct <= 3.5:
+            b_score += 22.0
+        elif dist_bottom_pct <= 6.0:
+            b_score += 12.0
+
+        # Location in 1Y range (0% = exact 1Y bottom gets full 20 pts)
+        if range_pos_1y_pct <= 12.0:
+            b_score += 20.0
+        elif range_pos_1y_pct <= 22.0:
+            b_score += 15.0
+        elif range_pos_1y_pct <= 35.0:
+            b_score += 9.0
+
+        # Floor quality (touches, prior bounce strength, Bull OB, volume)
+        touches = int(bottom_floor.get("strength") or 1)
+        b_score += min(10.0, touches * 2.5)
+        bounce_hist = float(bottom_floor.get("max_bounce_pct") or 0.0)
+        if bounce_hist >= 8.0:
+            b_score += 7.0
+        elif bounce_hist >= 4.0:
+            b_score += 4.0
+        if best_bull_ob and not best_bull_ob.get("invalidated") and float(best_bull_ob.get("dist_pct") or 99.0) <= 3.0:
+            b_score += 5.0
+        if vol_ratio >= 1.25:
+            b_score += 3.0
+
+        # RSI bounce zone + R:R
+        if rsi14 is not None:
+            if 24.0 <= rsi14 <= 42.0:
+                b_score += 10.0
+            elif 42.0 < rsi14 <= 52.0:
+                b_score += 5.0
+            elif rsi14 < 24.0:
+                b_score += 6.0
+        if rr_ratio >= 2.0:
+            b_score += 10.0
+        elif rr_ratio >= 1.4:
+            b_score += 6.0
+
+    bottom_score = round(max(0.0, min(100.0, b_score)), 1)
+
+    return {
+        "is_bottom_support": is_bottom_support,
+        "bottom_grade": bottom_grade,
+        "bottom_score": bottom_score,
+        "bottom_support": round(floor_lvl, 2) if floor_lvl is not None else None,
+        "bottom_zone": bottom_floor,
+        "dist_bottom_pct": dist_bottom_pct,
+        "range_pos_1y_pct": range_pos_1y_pct,
+        "dist_1y_low_pct": dist_1y_low_pct,
+        "drawdown_1y_high_pct": drawdown_1y_high_pct,
+        "low_1y": round(low_1y, 2),
+        "high_1y": round(high_1y, 2),
+        "is_sideways_or_midrange": bottom_grade in ("SIDEWAYS", "MID_RANGE"),
+        "bottom_exclusion_reason": exclusion_reason,
     }

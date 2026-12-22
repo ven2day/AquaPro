@@ -7,6 +7,7 @@ import { MarketOverview } from "@/components/dashboard/MarketOverview";
 import { Watchlist } from "@/components/dashboard/Watchlist";
 import { RecentAnalyses } from "@/components/dashboard/RecentAnalyses";
 import { TodayPicks } from "@/components/dashboard/TodayPicks";
+import { BottomSupportPicks } from "@/components/dashboard/BottomSupportPicks";
 import { SectorHeatmap } from "@/components/dashboard/SectorHeatmap";
 import { FIIDIIBanner } from "@/components/dashboard/FIIDIIBanner";
 import { CalendarBanner } from "@/components/dashboard/CalendarBanner";
@@ -176,6 +177,7 @@ export default function DashboardPage() {
             <TabsContent value="desk" className="space-y-2.5 mt-0">
               <DailyVerdict universe={workflow.universe} />
               <TodayPicks universe={workflow.universe} />
+              <BottomSupportPicks universe={workflow.universe} />
             </TabsContent>
 
             <TabsContent value="nextday" className="space-y-2.5 mt-0">

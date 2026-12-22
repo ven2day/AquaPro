@@ -167,11 +167,107 @@ const PERIOD_TABS: { key: WindowKey; label: string; days: number }[] = [
 ];
 
 type ModelSortKey = "weight" | "1y" | "2y" | "3y" | "5y" | "name";
-type LedgerSortKey = "date" | "ret" | "price";
+type LedgerSortKey = "date" | "signal" | "price" | "exit" | "ret" | "pnl" | "outcome";
+type ZigZagSortKey = "date" | "call" | "bought" | "sold" | "pnl" | "ret" | "match";
 
 function fmtPct(v?: number | null): string {
   if (v == null || Number.isNaN(v)) return "—";
   return `${v > 0 ? "+" : ""}${v.toFixed(1)}%`;
+}
+
+function fmtSignedInr(v: number): string {
+  const abs = Math.abs(v).toLocaleString("en-IN", { maximumFractionDigits: 0 });
+  return `${v > 0 ? "+" : v < 0 ? "-" : ""}₹${abs}`;
+}
+
+function fmtRate(v?: number | null): string {
+  if (v == null || !Number.isFinite(v)) return "—";
+  return `₹${v.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+type ZigZagTradeEval = {
+  actionLabel: "BUY" | "BUY DIP" | "AVOID" | "WAIT";
+  biasLabel: string;
+  isBuy: boolean;
+  isAvoid: boolean;
+  boughtRate: number | null;
+  soldRate: number | null;
+  exitNote: string;
+  pnlInr: number | null;
+  retPct: number | null;
+  savedInr: number | null;
+};
+
+function evaluateZigZagRow(
+  row: {
+    price: number;
+    bias: string;
+    pred_top: number;
+    pred_bottom: number;
+    actual_high_20d: number;
+    actual_close_20d: number;
+    actual_ret_20d_pct: number;
+    first_hit: "TOP_FIRST" | "BOTTOM_FIRST" | "NEITHER";
+    first_hit_days: number | null;
+  },
+  shares: number,
+): ZigZagTradeEval {
+  const entry = Number(row.price || 0);
+  const close20 = Number(row.actual_close_20d || entry * (1 + Number(row.actual_ret_20d_pct || 0) / 100));
+  const isUpSwing = row.bias === "BULLISH_UP_SWING";
+  const isBounce = row.bias === "BOUNCE_ZONE";
+  const isPullback = row.bias === "PULLBACK_RISK";
+
+  if (isUpSwing || isBounce) {
+    const hitTargetFirst = row.first_hit === "TOP_FIRST" && row.pred_top > entry && row.actual_high_20d >= row.pred_top;
+    const sold = hitTargetFirst ? Number(row.pred_top) : close20;
+    const retPct = entry > 0 ? ((sold - entry) / entry) * 100 : 0;
+    const pnlInr = (sold - entry) * shares;
+    return {
+      actionLabel: isUpSwing ? "BUY" : "BUY DIP",
+      biasLabel: isUpSwing ? "Up Swing" : "Bounce Zone",
+      isBuy: true,
+      isAvoid: false,
+      boughtRate: entry,
+      soldRate: sold,
+      exitNote: hitTargetFirst
+        ? `Target (${row.first_hit_days ?? "≤20"}d)`
+        : "20D Close",
+      pnlInr,
+      retPct,
+      savedInr: null,
+    };
+  }
+
+  if (isPullback) {
+    // Cash equity: PULLBACK_RISK warns NOT to buy at this price
+    const dropDiff = (entry - close20) * shares;
+    return {
+      actionLabel: "AVOID",
+      biasLabel: "Pullback Risk",
+      isBuy: false,
+      isAvoid: true,
+      boughtRate: null,
+      soldRate: close20,
+      exitNote: "20D Close (in cash)",
+      pnlInr: null,
+      retPct: row.actual_ret_20d_pct,
+      savedInr: dropDiff,
+    };
+  }
+
+  return {
+    actionLabel: "WAIT",
+    biasLabel: "Range Bound",
+    isBuy: false,
+    isAvoid: false,
+    boughtRate: null,
+    soldRate: close20,
+    exitNote: "20D Close (in cash)",
+    pnlInr: null,
+    retPct: row.actual_ret_20d_pct,
+    savedInr: null,
+  };
 }
 
 function accTone(rate?: number | null): string {
@@ -213,6 +309,16 @@ export function UnifiedQuantBrain({
   const [ledgerSort, setLedgerSort] = useState<LedgerSortKey>("date");
   const [ledgerSortDesc, setLedgerSortDesc] = useState(true);
   const [ledgerLimit, setLedgerLimit] = useState(40);
+  const [zzCallFilter, setZzCallFilter] = useState<"ALL" | "BUY" | "AVOID" | "WAIT">("ALL");
+  const [zzMatchFilter, setZzMatchFilter] = useState<"ALL" | "HIT" | "MISS">("ALL");
+  const [zzSort, setZzSort] = useState<ZigZagSortKey>("date");
+  const [zzSortDesc, setZzSortDesc] = useState(true);
+  const [zzLimit, setZzLimit] = useState(40);
+  const [sharesText, setSharesText] = useState("100");
+  const simShares = useMemo(() => {
+    const n = Number(sharesText);
+    return Number.isFinite(n) && n > 0 ? Math.round(n) : 1;
+  }, [sharesText]);
 
   // AI Verdict + Trade Calculator
   const [aiLoading, setAiLoading] = useState(false);
@@ -313,17 +419,32 @@ export function UnifiedQuantBrain({
     return [...list].sort((a, b) => {
       let cmp = 0;
       if (ledgerSort === "date") cmp = a.date.localeCompare(b.date);
+      else if (ledgerSort === "signal") cmp = a.signal.localeCompare(b.signal);
       else if (ledgerSort === "price") cmp = a.entry_price - b.entry_price;
+      else if (ledgerSort === "exit") cmp = (a[exitKey] ?? -999) - (b[exitKey] ?? -999);
+      else if (ledgerSort === "pnl") {
+        const ap = a[retKey] != null ? (a[retKey]! / 100) * a.entry_price * simShares : -1e12;
+        const bp = b[retKey] != null ? (b[retKey]! / 100) * b.entry_price * simShares : -1e12;
+        cmp = ap - bp;
+      } else if (ledgerSort === "outcome") cmp = a.outcome.localeCompare(b.outcome);
       else cmp = (a[retKey] ?? -999) - (b[retKey] ?? -999);
       return ledgerSortDesc ? -cmp : cmp;
     });
-  }, [modelSignalsInPeriod, ledgerSide, ledgerOutcome, ledgerSearch, ledgerSort, ledgerSortDesc, retKey]);
+  }, [modelSignalsInPeriod, ledgerSide, ledgerOutcome, ledgerSearch, ledgerSort, ledgerSortDesc, retKey, exitKey, simShares]);
 
   const toggleLedgerSort = (k: LedgerSortKey) => {
     if (ledgerSort === k) setLedgerSortDesc((v) => !v);
     else {
       setLedgerSort(k);
-      setLedgerSortDesc(true);
+      setLedgerSortDesc(k !== "signal" && k !== "outcome");
+    }
+  };
+
+  const toggleZzSort = (k: ZigZagSortKey) => {
+    if (zzSort === k) setZzSortDesc((v) => !v);
+    else {
+      setZzSort(k);
+      setZzSortDesc(k !== "call");
     }
   };
 
@@ -334,6 +455,72 @@ export function UnifiedQuantBrain({
   const zzExt = zzHorizon?.period_extremes;
   const zzProj = zzHorizon?.next_swing_projection;
   const zzWf = zzHorizon?.walkforward_backtest;
+
+  const zzSummary = useMemo(() => {
+    const rows = zzWf?.rows || [];
+    let buyCount = 0;
+    let buyWins = 0;
+    let buyPnl = 0;
+    let avoidCount = 0;
+    let avoidSaved = 0;
+    for (const r of rows) {
+      const ev = evaluateZigZagRow(r, simShares);
+      if (ev.isBuy && ev.pnlInr != null) {
+        buyCount += 1;
+        if (ev.pnlInr > 0) buyWins += 1;
+        buyPnl += ev.pnlInr;
+      } else if (ev.isAvoid && ev.savedInr != null) {
+        avoidCount += 1;
+        avoidSaved += ev.savedInr;
+      }
+    }
+    return { buyCount, buyWins, buyPnl, avoidCount, avoidSaved };
+  }, [zzWf, simShares]);
+
+  const filteredSortedZigZag = useMemo(() => {
+    const rows = (zzWf?.rows || []).map((row) => ({
+      row,
+      ev: evaluateZigZagRow(row, simShares),
+    }));
+    const filtered = rows.filter(({ row, ev }) => {
+      if (zzCallFilter === "BUY" && !ev.isBuy) return false;
+      if (zzCallFilter === "AVOID" && !ev.isAvoid) return false;
+      if (zzCallFilter === "WAIT" && (ev.isBuy || ev.isAvoid)) return false;
+      if (zzMatchFilter === "HIT" && !row.bias_matched) return false;
+      if (zzMatchFilter === "MISS" && row.bias_matched) return false;
+      return true;
+    });
+    return filtered.sort((a, b) => {
+      let cmp = 0;
+      switch (zzSort) {
+        case "call":
+          cmp = a.ev.actionLabel.localeCompare(b.ev.actionLabel);
+          break;
+        case "bought":
+          cmp = (a.ev.boughtRate ?? a.row.price) - (b.ev.boughtRate ?? b.row.price);
+          break;
+        case "sold":
+          cmp = (a.ev.soldRate ?? 0) - (b.ev.soldRate ?? 0);
+          break;
+        case "pnl": {
+          const ap = a.ev.isBuy ? (a.ev.pnlInr ?? -1e12) : a.ev.isAvoid ? (a.ev.savedInr ?? -1e12) : -1e11;
+          const bp = b.ev.isBuy ? (b.ev.pnlInr ?? -1e12) : b.ev.isAvoid ? (b.ev.savedInr ?? -1e12) : -1e11;
+          cmp = ap - bp;
+          break;
+        }
+        case "ret":
+          cmp = a.row.actual_ret_20d_pct - b.row.actual_ret_20d_pct;
+          break;
+        case "match":
+          cmp = Number(a.row.bias_matched) - Number(b.row.bias_matched);
+          break;
+        default:
+          cmp = a.row.date.localeCompare(b.row.date);
+      }
+      if (cmp !== 0) return zzSortDesc ? -cmp : cmp;
+      return b.row.date.localeCompare(a.row.date);
+    });
+  }, [zzWf, simShares, zzCallFilter, zzMatchFilter, zzSort, zzSortDesc]);
 
   const tech = data.technicals_guard?.technicals;
   const tradePlan = tech?.trade_plan;
@@ -911,7 +1098,7 @@ export function UnifiedQuantBrain({
         <Card className="xl:col-span-8">
           <CardHeader className="px-3.5 pt-3 pb-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <Button
                 type="button"
                 size="sm"
@@ -932,6 +1119,21 @@ export function UnifiedQuantBrain({
                   ZigZag 20D Checkpoints ({zzWf.rows.length})
                 </Button>
               )}
+
+              <div className="inline-flex items-center gap-1.5 rounded-md border bg-muted/40 px-2 py-0.5 text-xs">
+                <label htmlFor="sim-shares-input" className="text-[11px] font-medium text-muted-foreground">
+                  Shares:
+                </label>
+                <Input
+                  id="sim-shares-input"
+                  type="number"
+                  min={1}
+                  step={10}
+                  value={sharesText}
+                  onChange={(e) => setSharesText(e.target.value)}
+                  className="h-6 w-20 px-1.5 text-xs font-mono text-right bg-background"
+                />
+              </div>
             </div>
 
             {ledgerTab === "signals" && (
@@ -981,6 +1183,38 @@ export function UnifiedQuantBrain({
                 </select>
               </div>
             )}
+
+            {ledgerTab === "zigzag_wf" && (
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <select
+                  aria-label="Filter call type"
+                  value={zzCallFilter}
+                  onChange={(e) => {
+                    setZzCallFilter(e.target.value as "ALL" | "BUY" | "AVOID" | "WAIT");
+                    setZzLimit(40);
+                  }}
+                  className="h-7 rounded border bg-background px-2 text-xs"
+                >
+                  <option value="ALL">All Calls</option>
+                  <option value="BUY">BUY / BUY DIP Only</option>
+                  <option value="AVOID">AVOID Only</option>
+                  <option value="WAIT">WAIT Only</option>
+                </select>
+                <select
+                  aria-label="Filter bias match"
+                  value={zzMatchFilter}
+                  onChange={(e) => {
+                    setZzMatchFilter(e.target.value as "ALL" | "HIT" | "MISS");
+                    setZzLimit(40);
+                  }}
+                  className="h-7 rounded border bg-background px-2 text-xs"
+                >
+                  <option value="ALL">All Results</option>
+                  <option value="HIT">HIT Only</option>
+                  <option value="MISS">MISS Only</option>
+                </select>
+              </div>
+            )}
           </div>
         </CardHeader>
 
@@ -991,28 +1225,51 @@ export function UnifiedQuantBrain({
                 <TableHeader>
                   <TableRow>
                     <TableHead>
-                      <button type="button" onClick={() => toggleLedgerSort("date")} className="inline-flex items-center gap-1">
-                        Date <ArrowDownUp className="h-3 w-3" />
+                      <button type="button" onClick={() => toggleLedgerSort("date")} className="inline-flex items-center gap-1 hover:text-foreground">
+                        Date <ArrowDownUp className={`h-3 w-3 ${ledgerSort === "date" ? "text-primary" : "opacity-50"}`} />
                       </button>
                     </TableHead>
-                    <TableHead>Signal</TableHead>
+                    <TableHead>
+                      <button type="button" onClick={() => toggleLedgerSort("signal")} className="inline-flex items-center gap-1 hover:text-foreground">
+                        Signal <ArrowDownUp className={`h-3 w-3 ${ledgerSort === "signal" ? "text-primary" : "opacity-50"}`} />
+                      </button>
+                    </TableHead>
                     <TableHead className="text-right">
-                      <button type="button" onClick={() => toggleLedgerSort("price")} className="inline-flex items-center gap-1">
-                        Price Then <ArrowDownUp className="h-3 w-3" />
+                      <button type="button" onClick={() => toggleLedgerSort("price")} className="inline-flex items-center gap-1 hover:text-foreground">
+                        Price Then <ArrowDownUp className={`h-3 w-3 ${ledgerSort === "price" ? "text-primary" : "opacity-50"}`} />
                       </button>
                     </TableHead>
-                    <TableHead className="text-right">Price {horizon}D Later</TableHead>
                     <TableHead className="text-right">
-                      <button type="button" onClick={() => toggleLedgerSort("ret")} className="inline-flex items-center gap-1">
-                        Move <ArrowDownUp className="h-3 w-3" />
+                      <button type="button" onClick={() => toggleLedgerSort("exit")} className="inline-flex items-center gap-1 hover:text-foreground">
+                        Price {horizon}D Later <ArrowDownUp className={`h-3 w-3 ${ledgerSort === "exit" ? "text-primary" : "opacity-50"}`} />
                       </button>
                     </TableHead>
-                    <TableHead className="text-right">Outcome</TableHead>
+                    <TableHead className="text-right">
+                      <button type="button" onClick={() => toggleLedgerSort("ret")} className="inline-flex items-center gap-1 hover:text-foreground">
+                        Move <ArrowDownUp className={`h-3 w-3 ${ledgerSort === "ret" ? "text-primary" : "opacity-50"}`} />
+                      </button>
+                    </TableHead>
+                    <TableHead className="text-right">
+                      <button type="button" onClick={() => toggleLedgerSort("pnl")} className="inline-flex items-center gap-1 hover:text-foreground">
+                        P&amp;L ({simShares} sh) <ArrowDownUp className={`h-3 w-3 ${ledgerSort === "pnl" ? "text-primary" : "opacity-50"}`} />
+                      </button>
+                    </TableHead>
+                    <TableHead className="text-right">
+                      <button type="button" onClick={() => toggleLedgerSort("outcome")} className="inline-flex items-center gap-1 hover:text-foreground">
+                        Outcome <ArrowDownUp className={`h-3 w-3 ${ledgerSort === "outcome" ? "text-primary" : "opacity-50"}`} />
+                      </button>
+                    </TableHead>
                     <TableHead>Why Triggered (Causal)</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {filteredLedger.slice(0, ledgerLimit).map((r, i) => (
+                  {filteredLedger.slice(0, ledgerLimit).map((r, i) => {
+                    const retPct = r[retKey];
+                    const pnlInr =
+                      retPct != null && Number.isFinite(retPct)
+                        ? (retPct / 100) * r.entry_price * simShares
+                        : null;
+                    return (
                     <TableRow key={`${r.date}-${i}`}>
                       <TableCell className="font-mono text-xs whitespace-nowrap">{r.date}</TableCell>
                       <TableCell>
@@ -1031,14 +1288,25 @@ export function UnifiedQuantBrain({
                       </TableCell>
                       <TableCell
                         className={`text-right font-mono text-xs font-semibold ${
-                          (r[retKey] ?? 0) > 0
+                          (retPct ?? 0) > 0
                             ? "text-emerald-500"
-                            : (r[retKey] ?? 0) < 0
+                            : (retPct ?? 0) < 0
                               ? "text-rose-500"
                               : "text-muted-foreground"
                         }`}
                       >
-                        {fmtPct(r[retKey])}
+                        {fmtPct(retPct)}
+                      </TableCell>
+                      <TableCell
+                        className={`text-right font-mono text-xs font-semibold whitespace-nowrap ${
+                          (pnlInr ?? 0) > 0
+                            ? "text-emerald-500"
+                            : (pnlInr ?? 0) < 0
+                              ? "text-rose-500"
+                              : "text-muted-foreground"
+                        }`}
+                      >
+                        {pnlInr != null ? fmtSignedInr(pnlInr) : "—"}
                       </TableCell>
                       <TableCell className="text-right whitespace-nowrap">
                         {r.outcome === "WIN" ? (
@@ -1055,10 +1323,11 @@ export function UnifiedQuantBrain({
                       </TableCell>
                       <TableCell className="text-xs text-muted-foreground">{r.detail}</TableCell>
                     </TableRow>
-                  ))}
+                    );
+                  })}
                   {filteredLedger.length === 0 && (
                     <TableRow>
-                      <TableCell colSpan={7} className="text-center py-8 text-xs text-muted-foreground">
+                      <TableCell colSpan={8} className="text-center py-8 text-xs text-muted-foreground">
                         No past signals match these filters. Try switching models or expanding to 2Y / 5Y.
                       </TableCell>
                     </TableRow>
@@ -1075,48 +1344,158 @@ export function UnifiedQuantBrain({
               )}
             </>
           ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Date</TableHead>
-                  <TableHead className="text-right">Price Then</TableHead>
-                  <TableHead>Bias</TableHead>
-                  <TableHead className="text-right">Pred Bot – Top</TableHead>
-                  <TableHead className="text-right">Actual Low – High</TableHead>
-                  <TableHead className="text-right">20D Ret</TableHead>
-                  <TableHead className="text-right">Bias Match</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {(zzWf?.rows || []).slice(0, 40).map((row, idx) => (
-                  <TableRow key={`${row.date}-${idx}`}>
-                    <TableCell className="font-mono text-xs">{row.date}</TableCell>
-                    <TableCell className="text-right font-mono text-xs">₹{row.price}</TableCell>
-                    <TableCell className="text-xs font-mono">{row.bias}</TableCell>
-                    <TableCell className="text-right font-mono text-xs">
-                      ₹{row.pred_bottom} – ₹{row.pred_top}
-                    </TableCell>
-                    <TableCell className="text-right font-mono text-xs">
-                      ₹{row.actual_low_20d} – ₹{row.actual_high_20d}
-                    </TableCell>
-                    <TableCell
-                      className={`text-right font-mono text-xs ${
-                        row.actual_ret_20d_pct >= 0 ? "text-emerald-500" : "text-rose-500"
-                      }`}
-                    >
-                      {fmtPct(row.actual_ret_20d_pct)}
-                    </TableCell>
-                    <TableCell className="text-right font-mono text-xs">
-                      {row.bias_matched ? (
-                        <span className="text-emerald-500 font-semibold">HIT</span>
-                      ) : (
-                        <span className="text-rose-500 font-semibold">MISS</span>
-                      )}
-                    </TableCell>
+            <div className="space-y-2">
+              <div className="rounded-lg border bg-muted/30 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-3">
+                  <span>
+                    <strong className="text-foreground">BUY Calls ({zzSummary.buyCount}):</strong>{" "}
+                    <span className="font-mono">{zzSummary.buyWins}/{zzSummary.buyCount} profitable</span>{" "}
+                    <span className={`font-mono font-bold ${zzSummary.buyPnl >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
+                      ({fmtSignedInr(zzSummary.buyPnl)} for {simShares} sh)
+                    </span>
+                  </span>
+                  <span className="text-muted-foreground">|</span>
+                  <span>
+                    <strong className="text-foreground">AVOID Calls ({zzSummary.avoidCount}):</strong>{" "}
+                    <span className={`font-mono font-semibold ${zzSummary.avoidSaved >= 0 ? "text-emerald-500" : "text-amber-500"}`}>
+                      {zzSummary.avoidSaved >= 0
+                        ? `Saved ₹${Math.round(zzSummary.avoidSaved).toLocaleString("en-IN")} loss`
+                        : `Missed ₹${Math.round(Math.abs(zzSummary.avoidSaved)).toLocaleString("en-IN")} gain`}
+                    </span>
+                  </span>
+                </div>
+                <span className="text-[11px] text-muted-foreground">
+                  BUY enters at Date Price and sells at Pred Top (if hit first) or 20D Close. AVOID / WAIT stays in cash.
+                </span>
+              </div>
+
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>
+                      <button type="button" onClick={() => toggleZzSort("date")} className="inline-flex items-center gap-1 hover:text-foreground">
+                        Date <ArrowDownUp className={`h-3 w-3 ${zzSort === "date" ? "text-primary" : "opacity-50"}`} />
+                      </button>
+                    </TableHead>
+                    <TableHead>
+                      <button type="button" onClick={() => toggleZzSort("call")} className="inline-flex items-center gap-1 hover:text-foreground">
+                        Call <ArrowDownUp className={`h-3 w-3 ${zzSort === "call" ? "text-primary" : "opacity-50"}`} />
+                      </button>
+                    </TableHead>
+                    <TableHead className="text-right">
+                      <button type="button" onClick={() => toggleZzSort("bought")} className="inline-flex items-center gap-1 hover:text-foreground">
+                        Bought Rate <ArrowDownUp className={`h-3 w-3 ${zzSort === "bought" ? "text-primary" : "opacity-50"}`} />
+                      </button>
+                    </TableHead>
+                    <TableHead className="text-right">
+                      <button type="button" onClick={() => toggleZzSort("sold")} className="inline-flex items-center gap-1 hover:text-foreground">
+                        Sold / 20D Rate <ArrowDownUp className={`h-3 w-3 ${zzSort === "sold" ? "text-primary" : "opacity-50"}`} />
+                      </button>
+                    </TableHead>
+                    <TableHead className="text-right">
+                      <button type="button" onClick={() => toggleZzSort("pnl")} className="inline-flex items-center gap-1 hover:text-foreground">
+                        Profit / Loss ({simShares} sh) <ArrowDownUp className={`h-3 w-3 ${zzSort === "pnl" ? "text-primary" : "opacity-50"}`} />
+                      </button>
+                    </TableHead>
+                    <TableHead className="text-right">
+                      <button type="button" onClick={() => toggleZzSort("ret")} className="inline-flex items-center gap-1 hover:text-foreground">
+                        Pred vs Actual (20D Move) <ArrowDownUp className={`h-3 w-3 ${zzSort === "ret" ? "text-primary" : "opacity-50"}`} />
+                      </button>
+                    </TableHead>
+                    <TableHead className="text-right">
+                      <button type="button" onClick={() => toggleZzSort("match")} className="inline-flex items-center gap-1 hover:text-foreground">
+                        Bias Match <ArrowDownUp className={`h-3 w-3 ${zzSort === "match" ? "text-primary" : "opacity-50"}`} />
+                      </button>
+                    </TableHead>
                   </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+                </TableHeader>
+                <TableBody>
+                  {filteredSortedZigZag.slice(0, zzLimit).map(({ row, ev }, idx) => (
+                      <TableRow key={`${row.date}-${idx}`}>
+                        <TableCell className="font-mono text-xs whitespace-nowrap">{row.date}</TableCell>
+                        <TableCell className="whitespace-nowrap">
+                          <Badge
+                            variant="outline"
+                            className={`font-mono text-[10px] ${
+                              ev.isBuy
+                                ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                                : ev.isAvoid
+                                  ? "border-amber-500/50 bg-amber-500/10 text-amber-600 dark:text-amber-400"
+                                  : "border-border text-muted-foreground"
+                            }`}
+                          >
+                            {ev.actionLabel}
+                          </Badge>
+                          <div className="text-[10px] text-muted-foreground mt-0.5">{ev.biasLabel}</div>
+                        </TableCell>
+                        <TableCell className="text-right font-mono text-xs whitespace-nowrap">
+                          {ev.boughtRate != null ? (
+                            <span className="font-semibold text-foreground">{fmtRate(ev.boughtRate)}</span>
+                          ) : (
+                            <span className="text-muted-foreground">No Buy ({fmtRate(row.price)})</span>
+                          )}
+                        </TableCell>
+                        <TableCell className="text-right font-mono text-xs whitespace-nowrap">
+                          <div className={ev.isBuy ? "font-semibold text-foreground" : "text-muted-foreground"}>
+                            {fmtRate(ev.soldRate)}
+                          </div>
+                          <div className="text-[10px] text-muted-foreground">{ev.exitNote}</div>
+                        </TableCell>
+                        <TableCell className="text-right font-mono text-xs whitespace-nowrap">
+                          {ev.isBuy && ev.pnlInr != null ? (
+                            <div>
+                              <div className={`font-bold ${ev.pnlInr >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
+                                {fmtSignedInr(ev.pnlInr)}
+                              </div>
+                              <div className="text-[10px] text-muted-foreground">{fmtPct(ev.retPct)}</div>
+                            </div>
+                          ) : ev.isAvoid && ev.savedInr != null ? (
+                            <div>
+                              <div className={ev.savedInr >= 0 ? "text-emerald-600 dark:text-emerald-400 font-medium" : "text-amber-500 font-medium"}>
+                                {ev.savedInr >= 0
+                                  ? `Saved ₹${Math.round(ev.savedInr).toLocaleString("en-IN")}`
+                                  : `Missed ₹${Math.round(Math.abs(ev.savedInr)).toLocaleString("en-IN")}`}
+                              </div>
+                              <div className="text-[10px] text-muted-foreground">20D move {fmtPct(row.actual_ret_20d_pct)}</div>
+                            </div>
+                          ) : (
+                            <div>
+                              <span className="text-muted-foreground">Cash (₹0)</span>
+                              <div className="text-[10px] text-muted-foreground">20D {fmtPct(row.actual_ret_20d_pct)}</div>
+                            </div>
+                          )}
+                        </TableCell>
+                        <TableCell className="text-right font-mono text-[11px] text-muted-foreground whitespace-nowrap">
+                          <div>Pred ₹{row.pred_bottom}–₹{row.pred_top}</div>
+                          <div>Act ₹{row.actual_low_20d}–₹{row.actual_high_20d}</div>
+                        </TableCell>
+                        <TableCell className="text-right font-mono text-xs whitespace-nowrap">
+                          {row.bias_matched ? (
+                            <span className="text-emerald-500 font-semibold">HIT</span>
+                          ) : (
+                            <span className="text-rose-500 font-semibold">MISS</span>
+                          )}
+                        </TableCell>
+                      </TableRow>
+                  ))}
+                  {filteredSortedZigZag.length === 0 && (
+                    <TableRow>
+                      <TableCell colSpan={7} className="text-center py-8 text-xs text-muted-foreground">
+                        No ZigZag checkpoints match these filters.
+                      </TableCell>
+                    </TableRow>
+                  )}
+                </TableBody>
+              </Table>
+
+              {filteredSortedZigZag.length > zzLimit && (
+                <div className="pt-2 flex justify-center">
+                  <Button type="button" variant="outline" size="sm" onClick={() => setZzLimit((v) => v + 40)}>
+                    Show More ({filteredSortedZigZag.length - zzLimit} remaining)
+                  </Button>
+                </div>
+              )}
+            </div>
           )}
         </CardContent>
       </Card>

@@ -43,10 +43,13 @@ const InteractiveStockChart = dynamic(
   { ssr: false, loading: () => <div className="h-[420px] animate-pulse rounded-lg bg-muted" /> },
 );
 
-type PeriodMode = "1mo" | "3mo" | "6mo" | "1y";
-type VerdictFilter = "ALL" | "BUY_NOW" | "NEAR_SUPPORT" | "WAIT_PULLBACK";
+type PeriodMode = "1mo" | "3mo" | "6mo" | "1y" | "2y";
+export type SRVerdictFilter = "ALL" | "BOTTOM_BUY" | "BUY_NOW" | "NEAR_SUPPORT" | "WAIT_PULLBACK";
 type SortKey =
   | "buy_score"
+  | "bottom_score"
+  | "dist_bottom"
+  | "dist_1y_low"
   | "dist_support"
   | "upside_r1"
   | "rr_ratio"
@@ -79,6 +82,18 @@ interface SRScanItem {
   prev_close: number;
   chg_pct: number;
   buy_score: number;
+  bottom_score?: number;
+  is_bottom_support?: boolean;
+  bottom_grade?: "TRUE_BOTTOM" | "NEAR_BOTTOM" | "MID_RANGE" | "SIDEWAYS" | "BROKEN_SUPPORT" | string;
+  bottom_support?: number | null;
+  dist_bottom_pct?: number | null;
+  range_pos_1y_pct?: number | null;
+  dist_1y_low_pct?: number | null;
+  drawdown_1y_high_pct?: number | null;
+  low_1y?: number | null;
+  high_1y?: number | null;
+  is_sideways_or_midrange?: boolean;
+  bottom_exclusion_reason?: string | null;
   verdict: "BUY_NOW" | "NEAR_SUPPORT" | "WAIT_PULLBACK" | string;
   verdict_label: string;
   support_s1: number | null;
@@ -150,6 +165,7 @@ interface SRScanResponse {
   sectors: string[];
   counts: {
     total: number;
+    true_bottom?: number;
     buy_now: number;
     near_support: number;
     wait_pullback: number;
@@ -181,18 +197,64 @@ function describeRsi(rsi: number | null | undefined): { label: string; cls: stri
   return { label: `${rsi.toFixed(0)} (Overbought — Stretched)`, cls: "text-rose-600 dark:text-rose-400" };
 }
 
-export function SupportResistanceScreener() {
+function bottomGradeBadge(item: SRScanItem): { label: string; cls: string } {
+  if (item.is_bottom_support || item.bottom_grade === "TRUE_BOTTOM") {
+    return {
+      label: "True Bottom",
+      cls: "border-emerald-500/50 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
+    };
+  }
+  if (item.bottom_grade === "NEAR_BOTTOM") {
+    return {
+      label: "Near Bottom",
+      cls: "border-sky-500/45 bg-sky-500/10 text-sky-700 dark:text-sky-300",
+    };
+  }
+  if (item.bottom_grade === "BROKEN_SUPPORT") {
+    return {
+      label: "Broken Floor",
+      cls: "border-rose-500/45 bg-rose-500/10 text-rose-700 dark:text-rose-300",
+    };
+  }
+  if (item.bottom_grade === "SIDEWAYS") {
+    return {
+      label: "Sideways",
+      cls: "border-border bg-muted/60 text-muted-foreground",
+    };
+  }
+  return {
+    label: "Mid-Range",
+    cls: "border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300",
+  };
+}
+
+export function SupportResistanceScreener({
+  initialVerdict = "ALL",
+}: {
+  initialVerdict?: SRVerdictFilter;
+} = {}) {
   const activeUniverse = useRecommendationWorkflowStore((s) => s.universe) || "nifty100_plus_csv";
 
-  const [period, setPeriod] = useState<PeriodMode>("3mo");
+  const [period, setPeriod] = useState<PeriodMode>("2y");
   const [budgetText, setBudgetText] = useState<string>("50000");
   const [maxPriceText, setMaxPriceText] = useState<string>("");
+  const [maxDistPct, setMaxDistPct] = useState<number | null>(null);
   const [searchText, setSearchText] = useState<string>("");
-  const [verdictFilter, setVerdictFilter] = useState<VerdictFilter>("ALL");
+  const [verdictFilter, setVerdictFilter] = useState<SRVerdictFilter>(initialVerdict);
   const [sectorFilter, setSectorFilter] = useState<string>("ALL");
-  const [sortBy, setSortBy] = useState<SortKey>("buy_score");
+  const [sortBy, setSortBy] = useState<SortKey>(initialVerdict === "BOTTOM_BUY" ? "bottom_score" : "buy_score");
   const [order, setOrder] = useState<"asc" | "desc">("desc");
   const [onlyAffordable, setOnlyAffordable] = useState<boolean>(true);
+
+  useEffect(() => {
+    if (initialVerdict) {
+      setVerdictFilter(initialVerdict);
+      if (initialVerdict === "BOTTOM_BUY") {
+        setSortBy("bottom_score");
+        setOrder("desc");
+      }
+    }
+  }, [initialVerdict]);
 
   const [data, setData] = useState<SRScanResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -278,7 +340,15 @@ export function SupportResistanceScreener() {
         if (!hit) continue;
       }
       if (sectorFilter !== "ALL" && it.sector.toLowerCase() !== sectorFilter.toLowerCase()) continue;
-      if (verdictFilter !== "ALL" && it.verdict !== verdictFilter) continue;
+      if (verdictFilter === "BOTTOM_BUY") {
+        if (!it.is_bottom_support) continue;
+      } else if (verdictFilter !== "ALL" && it.verdict !== verdictFilter) {
+        continue;
+      }
+      if (maxDistPct !== null) {
+        const dVal = verdictFilter === "BOTTOM_BUY" ? it.dist_bottom_pct : it.dist_s1_pct;
+        if (dVal == null || dVal > maxDistPct || dVal < -0.5) continue;
+      }
       if (maxPriceVal !== null && it.price > maxPriceVal) continue;
 
       const shares = budgetVal > 0 && it.price > 0 ? Math.floor(budgetVal / it.price) : 0;
@@ -311,6 +381,18 @@ export function SupportResistanceScreener() {
       let av = 0;
       let bv = 0;
       switch (sortBy) {
+        case "bottom_score":
+          av = num(a.bottom_score ?? 0);
+          bv = num(b.bottom_score ?? 0);
+          break;
+        case "dist_bottom":
+          av = num(a.dist_bottom_pct);
+          bv = num(b.dist_bottom_pct);
+          break;
+        case "dist_1y_low":
+          av = num(a.dist_1y_low_pct);
+          bv = num(b.dist_1y_low_pct);
+          break;
         case "dist_support":
           av = num(a.dist_s1_pct);
           bv = num(b.dist_s1_pct);
@@ -346,7 +428,7 @@ export function SupportResistanceScreener() {
       if (av !== bv) return desc ? bv - av : av - bv;
       return b.buy_score - a.buy_score;
     });
-  }, [data?.items, searchText, sectorFilter, verdictFilter, maxPriceVal, budgetVal, onlyAffordable, sortBy, order]);
+  }, [data?.items, searchText, sectorFilter, verdictFilter, maxDistPct, maxPriceVal, budgetVal, onlyAffordable, sortBy, order]);
 
   const handleSortHeader = (key: SortKey) => {
     if (sortBy === key) {
@@ -354,7 +436,11 @@ export function SupportResistanceScreener() {
     } else {
       setSortBy(key);
       // Closest to support & lowest price default ascending; scores/upside default descending
-      setOrder(key === "dist_support" || key === "ticker" || key === "sector" ? "asc" : "desc");
+      setOrder(
+        key === "dist_support" || key === "dist_bottom" || key === "dist_1y_low" || key === "ticker" || key === "sector"
+          ? "asc"
+          : "desc",
+      );
     }
   };
 
@@ -418,7 +504,7 @@ export function SupportResistanceScreener() {
 
         <div className="flex items-center gap-2 flex-wrap">
           <div className="inline-flex rounded-lg border border-border bg-muted/40 p-0.5">
-            {(["1mo", "3mo", "6mo", "1y"] as PeriodMode[]).map((p) => (
+            {(["1mo", "3mo", "6mo", "1y", "2y"] as PeriodMode[]).map((p) => (
               <button
                 key={p}
                 type="button"
@@ -450,7 +536,7 @@ export function SupportResistanceScreener() {
 
       {/* Summary Verdict Filter Pills */}
       {data && (
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
           <button
             type="button"
             onClick={() => setVerdictFilter("ALL")}
@@ -462,6 +548,31 @@ export function SupportResistanceScreener() {
           >
             <div className="text-[11px] text-muted-foreground font-medium">All Universe Stocks</div>
             <div className="text-lg font-bold tabular-nums">{data.counts.total}</div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setVerdictFilter("BOTTOM_BUY");
+              setSortBy("bottom_score");
+              setOrder("desc");
+            }}
+            title="Only stocks holding a true multi-month bottom support (<= 35% of 1Y range, <= 3.5% above floor) — automatically rejects mid-range shelves & flat sideways candles"
+            className={`rounded-xl border p-2.5 text-left transition-all ${
+              verdictFilter === "BOTTOM_BUY"
+                ? "border-emerald-500 bg-emerald-500/15 ring-1 ring-emerald-500/50"
+                : "border-emerald-500/30 bg-emerald-500/[0.04] hover:bg-emerald-500/10"
+            }`}
+          >
+            <div className="text-[11px] text-emerald-700 dark:text-emerald-300 font-semibold flex items-center gap-1">
+              <Target className="h-3.5 w-3.5" /> True Bottom Support
+            </div>
+            <div className="flex items-baseline gap-1.5">
+              <span className="text-lg font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
+                {data.counts.true_bottom ?? 0}
+              </span>
+              <span className="text-[10px] text-muted-foreground">No mid/sideways</span>
+            </div>
           </button>
 
           <button
@@ -563,6 +674,22 @@ export function SupportResistanceScreener() {
             />
           </div>
 
+          <div className="w-[140px]">
+            <label className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground block mb-1">
+              Max % Above Sup
+            </label>
+            <select
+              value={maxDistPct == null ? "" : String(maxDistPct)}
+              onChange={(e) => setMaxDistPct(e.target.value ? Number(e.target.value) : null)}
+              className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs outline-none"
+            >
+              <option value="">Any distance</option>
+              <option value="1.5">&le; 1.5% above</option>
+              <option value="2.5">&le; 2.5% above</option>
+              <option value="4">&le; 4.0% above</option>
+            </select>
+          </div>
+
           <div className="w-[160px]">
             <label className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground block mb-1">
               Sector
@@ -591,7 +718,10 @@ export function SupportResistanceScreener() {
               className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs outline-none"
             >
               <option value="buy_score">Best Buy Score (0–100)</option>
-              <option value="dist_support">Closest to Support (%)</option>
+              <option value="bottom_score">True Bottom Score (0–100)</option>
+              <option value="dist_bottom">Closest to Bottom Floor (%)</option>
+              <option value="dist_1y_low">Closest to 1Y Low (%)</option>
+              <option value="dist_support">Closest to S1 (%)</option>
               <option value="upside_r1">Upside to Resistance (%)</option>
               <option value="rr_ratio">Best Risk:Reward (R:R)</option>
               <option value="support_strength">Strongest Support (Touches)</option>
@@ -674,6 +804,7 @@ export function SupportResistanceScreener() {
               onClick={() => {
                 setSearchText("");
                 setMaxPriceText("");
+                setMaxDistPct(null);
                 setSectorFilter("ALL");
                 setVerdictFilter("ALL");
                 setOnlyAffordable(false);
@@ -751,13 +882,19 @@ export function SupportResistanceScreener() {
                     </TableCell>
 
                     <TableCell className="py-2">
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1.5 flex-wrap">
                         <Badge variant="outline" className={`text-[10px] px-1.5 py-0 ${verdictBadgeClass(it.verdict)}`}>
                           {it.verdict_label}
                         </Badge>
-                        <span className="font-mono text-xs font-bold">{Math.round(it.buy_score)}</span>
+                        <Badge variant="outline" className={`text-[10px] px-1.5 py-0 ${bottomGradeBadge(it).cls}`}>
+                          {bottomGradeBadge(it).label}
+                        </Badge>
+                        <span className="font-mono text-xs font-bold">
+                          {Math.round(verdictFilter === "BOTTOM_BUY" && it.bottom_score != null ? it.bottom_score : it.buy_score)}
+                        </span>
                       </div>
                       <div className="text-[10px] text-muted-foreground mt-0.5">
+                        {it.range_pos_1y_pct != null ? `${it.range_pos_1y_pct.toFixed(0)}% of 1Y range · ` : ""}
                         {it.metrics.trend}
                         {it.metrics.rsi14 != null ? ` · RSI ${it.metrics.rsi14.toFixed(0)}` : ""}
                       </div>
@@ -765,10 +902,14 @@ export function SupportResistanceScreener() {
 
                     <TableCell className="py-2 text-right font-mono tabular-nums">
                       <div className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">
-                        {fmtInr(it.support_s1)}
+                        {fmtInr(verdictFilter === "BOTTOM_BUY" && it.bottom_support != null ? it.bottom_support : it.support_s1)}
                       </div>
                       <div className="text-[10px] text-muted-foreground">
-                        {it.dist_s1_pct != null ? `${it.dist_s1_pct.toFixed(1)}% above` : "—"} · {it.support_strength}x
+                        {verdictFilter === "BOTTOM_BUY" && it.dist_bottom_pct != null
+                          ? `${it.dist_bottom_pct.toFixed(1)}% above floor`
+                          : it.dist_s1_pct != null
+                            ? `${it.dist_s1_pct.toFixed(1)}% above · ${it.support_strength}x`
+                            : "—"}
                       </div>
                     </TableCell>
 
@@ -886,9 +1027,15 @@ export function SupportResistanceScreener() {
                   defaultInterval="1d"
                   defaultPeriod={period}
                   supportResistance={{
-                    support: selectedItem.support_s1 ?? undefined,
+                    support: selectedItem.bottom_support ?? selectedItem.support_s1 ?? undefined,
                     resistance: selectedItem.resistance_r1 ?? undefined,
-                    supports: selectedItem.supports.map((s, i) => ({ level: s.level, label: `S${i + 1}` })),
+                    supports: [
+                      ...(selectedItem.bottom_support != null &&
+                      !selectedItem.supports.some((s) => Math.abs(s.level - selectedItem.bottom_support!) < 0.05)
+                        ? [{ level: selectedItem.bottom_support, label: "Bottom Floor" }]
+                        : []),
+                      ...selectedItem.supports.map((s, i) => ({ level: s.level, label: `S${i + 1}` })),
+                    ],
                     resistances: selectedItem.resistances.map((r, i) => ({ level: r.level, label: `R${i + 1}` })),
                     pivot: selectedItem.pivot_points?.pivot,
                   }}
@@ -993,6 +1140,14 @@ export function SupportResistanceScreener() {
                       <span className="text-muted-foreground">Volume vs Avg:</span>
                       <span className="font-mono">{selectedItem.metrics.volume_ratio.toFixed(1)}×</span>
                     </div>
+                    {selectedItem.range_pos_1y_pct != null && (
+                      <div className="flex justify-between">
+                        <span className="text-muted-foreground">1Y Range Position:</span>
+                        <span className="font-mono font-semibold">
+                          {selectedItem.range_pos_1y_pct.toFixed(0)}% ({fmtInr(selectedItem.low_1y, 0)}–{fmtInr(selectedItem.high_1y, 0)})
+                        </span>
+                      </div>
+                    )}
                     {selectedItem.best_bull_ob && (
                       <div className="flex justify-between">
                         <span className="text-muted-foreground">Bullish Order Block:</span>

@@ -19,6 +19,24 @@ import {
 } from "lucide-react";
 
 type WindowKey = "1y" | "2y" | "3y" | "5y";
+type ModelFilterKey = "ALL_MODELS" | "composite" | "logistic_v1" | "lgbm_v2" | "order_block" | "support_rsi";
+type ProfitFilterKey = "PROFITABLE" | "STRONG_PF" | "MULTI_MODEL" | "ALL";
+
+type StrategyWindowCell = {
+  available?: boolean;
+  win_rate_pct?: number | null;
+  wins: number;
+  signals: number;
+  avg_return_pct?: number | null;
+  profit_factor?: number | null;
+  pnl_per_share_inr?: number | null;
+  buy_pnl_per_share_inr?: number | null;
+  buy_signals?: number;
+  buy_wins?: number;
+  buy_win_rate_pct?: number | null;
+  profitable_models?: number;
+  total_models?: number;
+};
 
 type UniverseSymbolRow = {
   symbol: string;
@@ -32,9 +50,16 @@ type UniverseSymbolRow = {
   today_triggers: Array<{ strategy_id: string; short_name: string; signal: "BUY" | "SELL" }>;
   focus_strategy_id?: string | null;
   focus_strategy_name?: string | null;
-  focus_windows: Record<
-    WindowKey,
-    { win_rate_pct?: number | null; wins: number; signals: number; avg_return_pct?: number | null }
+  focus_windows: Record<WindowKey, StrategyWindowCell>;
+  all_models_windows?: Record<WindowKey, StrategyWindowCell>;
+  strategies?: Record<
+    string,
+    {
+      strategy_id: string;
+      short_name: string;
+      today_signal: "BUY" | "SELL" | "WAIT";
+      windows: Record<WindowKey, StrategyWindowCell>;
+    }
   >;
 };
 
@@ -55,7 +80,16 @@ const WINDOW_LABELS: { key: WindowKey; label: string }[] = [
   { key: "5y", label: "5Y" },
 ];
 
-type SortKey = "accuracy" | "avg_ret" | "1y" | "2y" | "3y" | "5y" | "symbol" | "price";
+const MODEL_OPTIONS: { key: ModelFilterKey; label: string }[] = [
+  { key: "ALL_MODELS", label: "All 5 Models Combined" },
+  { key: "composite", label: "Composite Engine" },
+  { key: "logistic_v1", label: "Swing Logistic v1" },
+  { key: "lgbm_v2", label: "LightGBM v2 (OOS)" },
+  { key: "order_block", label: "Order Block + Trend" },
+  { key: "support_rsi", label: "Support / RSI Turn" },
+];
+
+type SortKey = "profit" | "pf" | "models_prof" | "avg_ret" | "1y" | "2y" | "3y" | "5y" | "symbol" | "call";
 
 function accColor(rate?: number | null): string {
   if (rate == null) return "text-muted-foreground";
@@ -67,6 +101,27 @@ function accColor(rate?: number | null): string {
 function fmtPct(v?: number | null): string {
   if (v == null || Number.isNaN(v)) return "—";
   return `${v > 0 ? "+" : ""}${v.toFixed(1)}%`;
+}
+
+function fmtSignedInr(v: number): string {
+  const abs = Math.abs(v).toLocaleString("en-IN", { maximumFractionDigits: 0 });
+  return `${v > 0 ? "+" : v < 0 ? "-" : ""}₹${abs}`;
+}
+
+function getWindowCell(
+  row: UniverseSymbolRow,
+  modelFilter: ModelFilterKey,
+  wk: WindowKey,
+): StrategyWindowCell | undefined {
+  if (modelFilter === "ALL_MODELS") {
+    return row.all_models_windows?.[wk] ?? row.focus_windows?.[wk];
+  }
+  return row.strategies?.[modelFilter]?.windows?.[wk];
+}
+
+function getRowSignal(row: UniverseSymbolRow, modelFilter: ModelFilterKey): "BUY" | "SELL" | "WAIT" {
+  if (modelFilter === "ALL_MODELS") return row.today_signal;
+  return row.strategies?.[modelFilter]?.today_signal ?? "WAIT";
 }
 
 export function UniverseAccuracyScanner({
@@ -86,12 +141,21 @@ export function UniverseAccuracyScanner({
 }) {
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState<UniverseAuditPayload | null>(null);
-  const [signalFilter, setSignalFilter] = useState<"ACTIVE" | "BUY" | "SELL" | "ALL">("ACTIVE");
+  const [modelFilter, setModelFilter] = useState<ModelFilterKey>("ALL_MODELS");
+  const [profitFilter, setProfitFilter] = useState<ProfitFilterKey>("PROFITABLE");
+  const [signalFilter, setSignalFilter] = useState<"ALL" | "ACTIVE" | "BUY" | "SELL">("ALL");
+  const [buyOnlyPnl, setBuyOnlyPnl] = useState<boolean>(true);
   const [rankWindow, setRankWindow] = useState<WindowKey>("1y");
-  const [sortBy, setSortBy] = useState<SortKey>("accuracy");
+  const [sortBy, setSortBy] = useState<SortKey>("profit");
   const [sortDesc, setSortDesc] = useState(true);
+  const [sharesText, setSharesText] = useState("100");
   const [query, setQuery] = useState("");
   const [limit, setLimit] = useState(60);
+
+  const simShares = useMemo(() => {
+    const n = Number(sharesText);
+    return Number.isFinite(n) && n > 0 ? Math.round(n) : 1;
+  }, [sharesText]);
 
   const load = useCallback(
     async (forceRefresh = false) => {
@@ -123,31 +187,69 @@ export function UniverseAccuracyScanner({
     return () => clearTimeout(t);
   }, [data?.partial, load]);
 
-  const rows = useMemo(() => {
+  const enrichedRows = useMemo(() => {
     if (!data?.rows) return [];
     const q = query.trim().toUpperCase();
-    const filtered = data.rows.filter((r) => {
-      if (signalFilter === "ACTIVE" && r.today_signal === "WAIT") return false;
-      if (signalFilter === "BUY" && r.today_signal !== "BUY") return false;
-      if (signalFilter === "SELL" && r.today_signal !== "SELL") return false;
-      if (q && !r.symbol.includes(q) && !(r.focus_strategy_name || "").toUpperCase().includes(q)) {
+
+    const mapped = data.rows.map((row) => {
+      const cell = getWindowCell(row, modelFilter, rankWindow);
+      const effSignal = getRowSignal(row, modelFilter);
+      const perSharePnl = buyOnlyPnl
+        ? Number(cell?.buy_pnl_per_share_inr ?? cell?.pnl_per_share_inr ?? 0)
+        : Number(cell?.pnl_per_share_inr ?? 0);
+      const estPnlInr = perSharePnl * simShares;
+      const winRate = cell?.win_rate_pct ?? null;
+      const pf = cell?.profit_factor ?? null;
+      const sigs = cell?.signals ?? 0;
+      const profModels = row.all_models_windows?.[rankWindow]?.profitable_models ?? 0;
+      const totModels = row.all_models_windows?.[rankWindow]?.total_models ?? 0;
+      return {
+        row,
+        cell,
+        effSignal,
+        estPnlInr,
+        winRate,
+        pf,
+        sigs,
+        profModels,
+        totModels,
+      };
+    });
+
+    const filtered = mapped.filter(({ row, effSignal, estPnlInr, winRate, pf, sigs, profModels }) => {
+      if (signalFilter === "ACTIVE" && effSignal === "WAIT") return false;
+      if (signalFilter === "BUY" && effSignal !== "BUY") return false;
+      if (signalFilter === "SELL" && effSignal !== "SELL") return false;
+      if (profitFilter === "PROFITABLE") {
+        if (!(estPnlInr > 0 && sigs >= 3 && ((winRate ?? 0) >= 50 || (pf ?? 0) >= 1.15))) return false;
+      } else if (profitFilter === "STRONG_PF") {
+        if (!(estPnlInr > 0 && sigs >= 4 && (pf ?? 0) >= 1.5)) return false;
+      } else if (profitFilter === "MULTI_MODEL") {
+        if (!(estPnlInr > 0 && profModels >= 3)) return false;
+      }
+      if (q && !row.symbol.includes(q) && !(row.focus_strategy_name || "").toUpperCase().includes(q)) {
         return false;
       }
       return true;
     });
 
-    return [...filtered].sort((a, b) => {
+    return filtered.sort((a, b) => {
       let cmp = 0;
       if (sortBy === "symbol") {
-        cmp = a.symbol.localeCompare(b.symbol);
-      } else if (sortBy === "price") {
-        cmp = a.current_price - b.current_price;
+        cmp = a.row.symbol.localeCompare(b.row.symbol);
+      } else if (sortBy === "call") {
+        cmp = a.effSignal.localeCompare(b.effSignal);
+      } else if (sortBy === "profit") {
+        cmp = a.estPnlInr - b.estPnlInr;
+      } else if (sortBy === "pf") {
+        cmp = (a.pf ?? -1) - (b.pf ?? -1);
+      } else if (sortBy === "models_prof") {
+        cmp = a.profModels - b.profModels || a.estPnlInr - b.estPnlInr;
       } else if (sortBy === "avg_ret") {
-        cmp = (a.focus_windows?.[rankWindow]?.avg_return_pct ?? -99) - (b.focus_windows?.[rankWindow]?.avg_return_pct ?? -99);
+        cmp = (a.cell?.avg_return_pct ?? -99) - (b.cell?.avg_return_pct ?? -99);
       } else {
-        const wk: WindowKey = sortBy === "accuracy" ? rankWindow : sortBy;
-        const aw = a.focus_windows?.[wk];
-        const bw = b.focus_windows?.[wk];
+        const aw = getWindowCell(a.row, modelFilter, sortBy);
+        const bw = getWindowCell(b.row, modelFilter, sortBy);
         const aQual = (aw?.signals || 0) >= 4 ? 1 : 0;
         const bQual = (bw?.signals || 0) >= 4 ? 1 : 0;
         if (aQual !== bQual && sortDesc) {
@@ -157,16 +259,17 @@ export function UniverseAccuracyScanner({
           if (cmp === 0) cmp = (aw?.signals || 0) - (bw?.signals || 0);
         }
       }
-      return sortDesc ? -cmp : cmp;
+      if (cmp !== 0) return sortDesc ? -cmp : cmp;
+      return b.estPnlInr - a.estPnlInr;
     });
-  }, [data, query, signalFilter, sortBy, sortDesc, rankWindow]);
+  }, [data, query, signalFilter, profitFilter, modelFilter, buyOnlyPnl, simShares, sortBy, sortDesc, rankWindow]);
 
   const toggleSort = (key: SortKey) => {
     if (sortBy === key) {
       setSortDesc((v) => !v);
     } else {
       setSortBy(key);
-      setSortDesc(key !== "symbol");
+      setSortDesc(key !== "symbol" && key !== "call");
     }
   };
 
@@ -185,30 +288,99 @@ export function UniverseAccuracyScanner({
       />
 
       <Card>
-        <CardHeader className="pb-2">
+        <CardHeader className="pb-2 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <CardTitle className="text-base">
-                Universe Live Signals Ranked by Proven Historical Accuracy ({horizon}D Horizon)
+                Profitable Symbols Across All 5 Models ({horizon}D Horizon · {rankWindow.toUpperCase()} Window)
               </CardTitle>
               <p className="text-xs text-muted-foreground mt-0.5">
-                Filter &amp; sort every symbol by real past win rates (`1Y–5Y`). Click any symbol row to open its full 6-model interactive workspace.
+                Filter across all 5 causal models combined or any single model, ranked by real simulated ₹ profits &amp; win rate. Click any symbol to inspect all charts &amp; checkpoints.
               </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <div className="relative w-44">
-                <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 top-2.5" />
+              <select
+                aria-label="Filter by strategy model"
+                value={modelFilter}
+                onChange={(e) => {
+                  setModelFilter(e.target.value as ModelFilterKey);
+                  setLimit(60);
+                }}
+                className="h-8 rounded-md border bg-background px-2.5 text-xs font-medium"
+              >
+                {MODEL_OPTIONS.map((opt) => (
+                  <option key={opt.key} value={opt.key}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+
+              <div className="inline-flex items-center gap-1.5 rounded-md border bg-muted/40 px-2 py-0.5 text-xs">
+                <label htmlFor="univ-shares-input" className="text-[11px] font-medium text-muted-foreground">
+                  Shares:
+                </label>
                 <Input
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Symbol or strategy..."
-                  className="h-8 pl-8 text-xs"
+                  id="univ-shares-input"
+                  type="number"
+                  min={1}
+                  step={10}
+                  value={sharesText}
+                  onChange={(e) => setSharesText(e.target.value)}
+                  className="h-6 w-20 px-1.5 text-xs font-mono text-right bg-background"
                 />
               </div>
 
+              <div className="inline-flex rounded-lg border bg-muted/40 p-0.5 text-xs font-mono">
+                {WINDOW_LABELS.map((w) => (
+                  <button
+                    key={w.key}
+                    type="button"
+                    onClick={() => setRankWindow(w.key)}
+                    className={`px-2 py-1 rounded-md transition-colors ${
+                      rankWindow === w.key
+                        ? "bg-background font-semibold shadow-xs"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    {w.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border/60">
+            <div className="flex flex-wrap items-center gap-2">
               <div className="inline-flex rounded-lg border bg-muted/40 p-0.5 text-xs">
-                {(["ACTIVE", "BUY", "SELL", "ALL"] as const).map((f) => (
+                {(
+                  [
+                    ["PROFITABLE", "Good Profits"],
+                    ["MULTI_MODEL", "3+ Models Profit"],
+                    ["STRONG_PF", "Strong (PF >= 1.5)"],
+                    ["ALL", "All Audited"],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => {
+                      setProfitFilter(key);
+                      setLimit(60);
+                    }}
+                    className={`px-2 py-1 rounded-md transition-colors ${
+                      profitFilter === key
+                        ? "bg-background font-semibold shadow-xs text-emerald-600 dark:text-emerald-400"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="inline-flex rounded-lg border bg-muted/40 p-0.5 text-xs">
+                {(["ALL", "ACTIVE", "BUY", "SELL"] as const).map((f) => (
                   <button
                     key={f}
                     type="button"
@@ -222,37 +394,40 @@ export function UniverseAccuracyScanner({
                         : "text-muted-foreground hover:text-foreground"
                     }`}
                   >
-                    {f === "ACTIVE"
-                      ? `Calls (${(data?.active_buy_count || 0) + (data?.active_sell_count || 0)})`
-                      : f === "BUY"
-                        ? `BUY (${data?.active_buy_count || 0})`
-                        : f === "SELL"
-                          ? `SELL (${data?.active_sell_count || 0})`
-                          : `All (${data?.audited_count || 0})`}
+                    {f === "ALL"
+                      ? `All (${data?.audited_count || 0})`
+                      : f === "ACTIVE"
+                        ? `Today Calls`
+                        : f}
                   </button>
                 ))}
               </div>
 
-              <div className="inline-flex rounded-lg border bg-muted/40 p-0.5 text-xs font-mono">
-                {WINDOW_LABELS.map((w) => (
-                  <button
-                    key={w.key}
-                    type="button"
-                    onClick={() => {
-                      setRankWindow(w.key);
-                      setSortBy("accuracy");
-                      setSortDesc(true);
-                    }}
-                    className={`px-2 py-1 rounded-md transition-colors ${
-                      rankWindow === w.key
-                        ? "bg-background font-semibold shadow-xs"
-                        : "text-muted-foreground hover:text-foreground"
-                    }`}
-                  >
-                    {w.label}
-                  </button>
-                ))}
+              <Button
+                type="button"
+                size="sm"
+                variant={buyOnlyPnl ? "default" : "outline"}
+                className="h-7 px-2.5 text-[11px]"
+                onClick={() => setBuyOnlyPnl((v) => !v)}
+                title="When active, ₹ Profit sums cash-equity BUY trades only. Turn off to include BUY+SELL directional calls."
+              >
+                {buyOnlyPnl ? "BUY Trades P&L (Cash)" : "BUY + SELL P&L"}
+              </Button>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <div className="relative w-44">
+                <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 top-2.5" />
+                <Input
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Filter symbol..."
+                  className="h-8 pl-8 text-xs"
+                />
               </div>
+              <span className="text-xs font-mono text-muted-foreground">
+                Showing <strong className="text-foreground">{enrichedRows.length}</strong>
+              </span>
             </div>
           </div>
         </CardHeader>
@@ -261,7 +436,7 @@ export function UniverseAccuracyScanner({
           {loading && !data ? (
             <div className="py-12 flex items-center justify-center gap-2 text-xs sm:text-sm text-muted-foreground">
               <Loader2 className="h-4 w-4 animate-spin text-primary" />
-              Scanning universe historical accuracy...
+              Scanning universe historical accuracy &amp; ₹ profits...
             </div>
           ) : (
             <>
@@ -270,32 +445,49 @@ export function UniverseAccuracyScanner({
                   <TableRow>
                     <TableHead>
                       <button type="button" onClick={() => toggleSort("symbol")} className="inline-flex items-center gap-1 hover:text-foreground">
-                        Symbol <ArrowDownUp className="h-3 w-3" />
+                        Symbol <ArrowDownUp className={`h-3 w-3 ${sortBy === "symbol" ? "text-primary" : "opacity-50"}`} />
                       </button>
                     </TableHead>
-                    <TableHead>Today Call</TableHead>
-                    <TableHead>Best / Active Model</TableHead>
+                    <TableHead>
+                      <button type="button" onClick={() => toggleSort("call")} className="inline-flex items-center gap-1 hover:text-foreground">
+                        Today Call <ArrowDownUp className={`h-3 w-3 ${sortBy === "call" ? "text-primary" : "opacity-50"}`} />
+                      </button>
+                    </TableHead>
+                    <TableHead>
+                      <button type="button" onClick={() => toggleSort("models_prof")} className="inline-flex items-center gap-1 hover:text-foreground">
+                        Models Profitable <ArrowDownUp className={`h-3 w-3 ${sortBy === "models_prof" ? "text-primary" : "opacity-50"}`} />
+                      </button>
+                    </TableHead>
+                    <TableHead className="text-right">
+                      <button type="button" onClick={() => toggleSort("profit")} className="inline-flex items-center gap-1 hover:text-foreground">
+                        Profit ({simShares} sh) <ArrowDownUp className={`h-3 w-3 ${sortBy === "profit" ? "text-primary" : "opacity-50"}`} />
+                      </button>
+                    </TableHead>
+                    <TableHead className="text-right">
+                      <button type="button" onClick={() => toggleSort("pf")} className="inline-flex items-center gap-1 hover:text-foreground">
+                        PF <ArrowDownUp className={`h-3 w-3 ${sortBy === "pf" ? "text-primary" : "opacity-50"}`} />
+                      </button>
+                    </TableHead>
                     {(["1y", "2y", "3y", "5y"] as const).map((wk) => (
                       <TableHead key={wk} className="text-right">
                         <button type="button" onClick={() => toggleSort(wk)} className="inline-flex items-center gap-1 hover:text-foreground">
-                          {wk.toUpperCase()} <ArrowDownUp className="h-3 w-3" />
+                          {wk.toUpperCase()} <ArrowDownUp className={`h-3 w-3 ${sortBy === wk ? "text-primary" : "opacity-50"}`} />
                         </button>
                       </TableHead>
                     ))}
                     <TableHead className="text-right">
                       <button type="button" onClick={() => toggleSort("avg_ret")} className="inline-flex items-center gap-1 hover:text-foreground">
-                        Avg {rankWindow.toUpperCase()} <ArrowDownUp className="h-3 w-3" />
+                        Avg {rankWindow.toUpperCase()} <ArrowDownUp className={`h-3 w-3 ${sortBy === "avg_ret" ? "text-primary" : "opacity-50"}`} />
                       </button>
                     </TableHead>
                     <TableHead className="text-right">Open</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {rows.slice(0, limit).map((row) => {
+                  {enrichedRows.slice(0, limit).map(({ row, cell, effSignal, estPnlInr, pf, profModels, totModels }) => {
                     const isSel = selectedSymbol === row.symbol;
-                    const isBuy = row.today_signal === "BUY";
-                    const isSell = row.today_signal === "SELL";
-                    const rankCell = row.focus_windows?.[rankWindow];
+                    const isBuy = effSignal === "BUY";
+                    const isSell = effSignal === "SELL";
                     return (
                       <TableRow
                         key={row.symbol}
@@ -319,19 +511,52 @@ export function UniverseAccuracyScanner({
                           >
                             {isBuy && <TrendingUp className="h-3 w-3 mr-1" />}
                             {isSell && <TrendingDown className="h-3 w-3 mr-1" />}
-                            {row.today_signal}
+                            {effSignal}
                           </Badge>
                         </TableCell>
                         <TableCell className="text-xs">
-                          <div className="font-medium">{row.focus_strategy_name || "—"}</div>
-                          {row.today_triggers.length > 1 && (
-                            <div className="text-[10px] text-muted-foreground">
-                              {row.today_triggers.map((t) => t.short_name).join(", ")}
-                            </div>
+                          <div className="flex items-center gap-1.5">
+                            <Badge
+                              variant="outline"
+                              className={`font-mono text-[10px] ${
+                                profModels >= 4
+                                  ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                                  : profModels >= 3
+                                    ? "border-sky-500/40 bg-sky-500/10 text-sky-600 dark:text-sky-400"
+                                    : "text-muted-foreground"
+                              }`}
+                            >
+                              {profModels}/{totModels || 5} profit
+                            </Badge>
+                            {row.focus_strategy_name && (
+                              <span className="text-[11px] text-muted-foreground truncate max-w-[115px]">
+                                Best: {row.focus_strategy_name}
+                              </span>
+                            )}
+                          </div>
+                        </TableCell>
+                        <TableCell
+                          className={`text-right font-mono text-xs font-bold whitespace-nowrap ${
+                            estPnlInr > 0
+                              ? "text-emerald-500"
+                              : estPnlInr < 0
+                                ? "text-rose-500"
+                                : "text-muted-foreground"
+                          }`}
+                        >
+                          {fmtSignedInr(estPnlInr)}
+                        </TableCell>
+                        <TableCell className="text-right font-mono text-xs whitespace-nowrap">
+                          {pf != null ? (
+                            <span className={pf >= 1.5 ? "text-emerald-500 font-semibold" : pf >= 1.0 ? "text-foreground" : "text-rose-500"}>
+                              {pf.toFixed(2)}
+                            </span>
+                          ) : (
+                            "—"
                           )}
                         </TableCell>
                         {(["1y", "2y", "3y", "5y"] as const).map((wk) => {
-                          const c = row.focus_windows?.[wk];
+                          const c = getWindowCell(row, modelFilter, wk);
                           return (
                             <TableCell key={wk} className="text-right font-mono text-xs whitespace-nowrap">
                               {c?.win_rate_pct != null ? (
@@ -347,14 +572,14 @@ export function UniverseAccuracyScanner({
                         })}
                         <TableCell
                           className={`text-right font-mono text-xs ${
-                            (rankCell?.avg_return_pct ?? 0) > 0
+                            (cell?.avg_return_pct ?? 0) > 0
                               ? "text-emerald-500"
-                              : (rankCell?.avg_return_pct ?? 0) < 0
+                              : (cell?.avg_return_pct ?? 0) < 0
                                 ? "text-rose-500"
                                 : "text-muted-foreground"
                           }`}
                         >
-                          {fmtPct(rankCell?.avg_return_pct)}
+                          {fmtPct(cell?.avg_return_pct)}
                         </TableCell>
                         <TableCell className="text-right">
                           <Button type="button" variant={isSel ? "default" : "outline"} size="sm" className="h-7 px-2 text-xs">
@@ -364,20 +589,20 @@ export function UniverseAccuracyScanner({
                       </TableRow>
                     );
                   })}
-                  {rows.length === 0 && (
+                  {enrichedRows.length === 0 && (
                     <TableRow>
-                      <TableCell colSpan={9} className="text-center py-8 text-xs text-muted-foreground">
-                        No symbols matched current filter.
+                      <TableCell colSpan={11} className="text-center py-8 text-xs text-muted-foreground">
+                        No symbols matched current profit/model filters. Try switching to All Audited or expanding window to 2Y / 5Y.
                       </TableCell>
                     </TableRow>
                   )}
                 </TableBody>
               </Table>
 
-              {rows.length > limit && (
+              {enrichedRows.length > limit && (
                 <div className="pt-3 flex justify-center">
                   <Button type="button" variant="outline" size="sm" onClick={() => setLimit((v) => v + 60)}>
-                    Show More ({rows.length - limit} remaining)
+                    Show More ({enrichedRows.length - limit} remaining)
                   </Button>
                 </div>
               )}

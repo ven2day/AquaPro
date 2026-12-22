@@ -38,6 +38,7 @@ async def _run_staggered_warmup(spacing_seconds: float = 6.0) -> None:
     from backend.routers.orderblocks import get_orderblock_terminal
     from backend.scanner import UNIVERSES
     from backend.sector_radar import _RADAR_CACHE, warm_sector_radar_cache
+    from backend.sr_scanner import _mem_get_sr_scan, scan_universe_support_resistance
     from backend.symbol_backtest import _UNIVERSE_AUDIT_CACHE, warm_universe_audit_cache
     from backend.universe_store import canonicalize_universe_slug
 
@@ -46,6 +47,10 @@ async def _run_staggered_warmup(spacing_seconds: float = 6.0) -> None:
 
     tasks = [
         (lambda: bool(_OPPORTUNITIES_CACHE and _SECTOR_ROTATION_CACHE), warm_cyclical_caches),
+        (
+            lambda: bool(_mem_get_sr_scan(f"sr_scan:v2:{unified_slug}:2y") or fast_get(f"sr_scan:v2:{unified_slug}:2y")),
+            lambda: scan_universe_support_resistance(universe="unified", period="2y", force_refresh=False),
+        ),
         (
             lambda: nse_delivery._LAST_SYNC_MONO > 0 and (time.monotonic() - nse_delivery._LAST_SYNC_MONO) < 14400.0,
             lambda: nse_delivery.ensure_delivery_cache_warm(min_dates=10),

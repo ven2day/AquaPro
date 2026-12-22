@@ -428,6 +428,8 @@ export const getSupportResistanceScan = (
     period?: string;
     budget?: number;
     max_price?: number | null;
+    max_dist_pct?: number | null;
+    bottom_only?: boolean;
     sort_by?: string;
     order?: "asc" | "desc";
     verdict?: string;
@@ -441,6 +443,8 @@ export const getSupportResistanceScan = (
   if (params.period) qs.set("period", params.period);
   if (params.budget != null) qs.set("budget", String(params.budget));
   if (params.max_price != null && params.max_price > 0) qs.set("max_price", String(params.max_price));
+  if (params.max_dist_pct != null && params.max_dist_pct > 0) qs.set("max_dist_pct", String(params.max_dist_pct));
+  if (params.bottom_only) qs.set("bottom_only", "true");
   if (params.sort_by) qs.set("sort_by", params.sort_by);
   if (params.order) qs.set("order", params.order);
   if (params.verdict && params.verdict !== "ALL") qs.set("verdict", params.verdict);
