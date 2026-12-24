@@ -259,14 +259,24 @@ function SignalsPageInner() {
   const [overrides, setOverrides] = useState<Record<string, number>>({});
   const [backtestRuns, setBacktestRuns] = useState<BacktestRunSummary[]>([]);
   const [councilData, setCouncilData] = useState<{ available_models?: string[]; weights?: Record<string, CouncilWeightRow> } | null>(null);
+  const [councilError, setCouncilError] = useState<string | null>(null);
+  const [perfError, setPerfError] = useState<string | null>(null);
   const [source, setSource] = useState<CalibrationSource>("blended");
   const [selectedRunId, setSelectedRunId] = useState<string>("");
   const [loading, setLoading] = useState(true);
   const [applying, setApplying] = useState(false);
   const [backfillingBt, setBackfillingBt] = useState(false);
+  const [backfillingRegimes, setBackfillingRegimes] = useState(false);
   const [windowDays, setWindowDays] = useState(365);
   const [showGuide, setShowGuide] = useState(false);
   const [signalFilter, setSignalFilter] = useState<"all" | "changes" | "ready">("all");
+
+  const loadCouncilWeights = useCallback(() => {
+    setCouncilError(null);
+    getAquaProCouncilWeights()
+      .then((res) => setCouncilData(res as { available_models?: string[]; weights?: Record<string, CouncilWeightRow> }))
+      .catch((e) => setCouncilError(errorMessage(e, "Failed to load AI Council weights")));
+  }, []);
 
   useEffect(() => {
     listRecommenderBacktests()
@@ -274,16 +284,15 @@ function SignalsPageInner() {
         if (Array.isArray(runs)) setBacktestRuns(runs as BacktestRunSummary[]);
       })
       .catch(() => {});
-    getAquaProCouncilWeights()
-      .then((res) => setCouncilData(res as { available_models?: string[]; weights?: Record<string, CouncilWeightRow> }))
-      .catch(() => {});
-  }, []);
+    loadCouncilWeights();
+  }, [loadCouncilWeights]);
 
   // Fetches data; callers that need the spinner set `loading` first.
   const fetchData = useCallback(
     () => {
       const runArg = selectedRunId || null;
       const regimeWindow = Math.max(windowDays, 180);
+      setPerfError(null);
       return (
         Promise.all([
           getSignalPerformance(windowDays, source, runArg),
@@ -300,7 +309,11 @@ function SignalsPageInner() {
           setRegimeSuggestions(regSugg);
           setActiveRegimeWeights(regActive?.by_regime || {});
         })
-        .catch((e) => toast.error(e.message || "Failed to load signal performance"))
+        .catch((e) => {
+          const msg = errorMessage(e, "Failed to load signal performance");
+          setPerfError(msg);
+          toast.error(msg);
+        })
         .finally(() => setLoading(false));
     },
     [windowDays, source, selectedRunId],
@@ -349,6 +362,7 @@ function SignalsPageInner() {
   };
 
   const backfillRegimes = async () => {
+    setBackfillingRegimes(true);
     try {
       const r = (await backfillTradeRegimes()) as BackfillRegimesResult;
       toast.success(`Tagged ${r.trades_updated} paper trade(s) with market regime`);
@@ -358,6 +372,8 @@ function SignalsPageInner() {
       await load();
     } catch (e) {
       toast.error(errorMessage(e, "Backfill failed"));
+    } finally {
+      setBackfillingRegimes(false);
     }
   };
 
@@ -480,7 +496,7 @@ function SignalsPageInner() {
       : `${data?.paper_trades_count ?? 0} live paper + ${data?.backtest_rows_count ?? 0} backtest trades`;
 
   return (
-    <div className="p-4 sm:p-6 space-y-5 max-w-6xl mx-auto">
+    <div className="p-4 sm:p-6 space-y-5 max-w-[1460px] mx-auto">
       <div className="flex items-start justify-between flex-wrap gap-3">
         <div>
           <h1 className="text-2xl font-bold flex items-center gap-2">
@@ -541,6 +557,14 @@ function SignalsPageInner() {
 
         <TabsContent value="weights" className="space-y-5 mt-4">
           {/* Top toolbar */}
+          {perfError && (
+            <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-700 dark:text-rose-300 flex flex-wrap items-center justify-between gap-2">
+              <span>{perfError}</span>
+              <Button size="sm" variant="outline" className="h-7 text-xs" onClick={load} disabled={loading}>
+                Retry
+              </Button>
+            </div>
+          )}
           <div className="flex items-center justify-between flex-wrap gap-3 bg-muted/30 border rounded-lg p-3">
             <div>
               <h2 className="text-base font-semibold">Signal Score Auto-Tuning</h2>
@@ -670,8 +694,8 @@ function SignalsPageInner() {
                 <div>
                   <p className="text-xs text-muted-foreground">Pending updates</p>
                   <p className="text-2xl font-bold flex items-center gap-2">
-                    <span className="text-green-700">{tuneUpCount}↑</span>
-                    <span className="text-red-700">{tuneDownCount}↓</span>
+                    <span className="text-green-700 dark:text-green-400">{tuneUpCount}↑</span>
+                    <span className="text-red-700 dark:text-red-400">{tuneDownCount}↓</span>
                   </p>
                   <p className="text-xs text-muted-foreground">
                     {actionableSignals.length === 0 && overrideCount > 0
@@ -704,7 +728,7 @@ function SignalsPageInner() {
                   Reset Base Weights
                 </Button>
                 {data && data.total_closed_trades < 10 && (
-                  <span className="text-xs text-amber-700 ml-auto">
+                  <span className="text-xs text-amber-700 dark:text-amber-400 ml-auto">
                     <AlertTriangle className="h-3 w-3 inline mr-1" />
                     Need at least 10 trades for reliable tuning ({data.total_closed_trades}/10)
                   </span>
@@ -813,7 +837,7 @@ function SignalsPageInner() {
                           <td className="px-2 py-2 text-right tabular-nums text-muted-foreground">
                             {s.n > 0 ? `${(s.wilson_lower_80 * 100).toFixed(0)}%` : "—"}
                           </td>
-                          <td className={`px-2 py-2 text-right tabular-nums ${s.avg_return_5d_pct > 0 ? "text-green-700" : s.avg_return_5d_pct < 0 ? "text-red-700" : ""}`}>
+                          <td className={`px-2 py-2 text-right tabular-nums ${s.avg_return_5d_pct > 0 ? "text-green-700 dark:text-green-400" : s.avg_return_5d_pct < 0 ? "text-red-700 dark:text-red-400" : ""}`}>
                             {s.n > 0 ? `${s.avg_return_5d_pct > 0 ? "+" : ""}${s.avg_return_5d_pct.toFixed(2)}%` : "—"}
                           </td>
                           <td className="px-2 py-2 text-right tabular-nums">
@@ -851,7 +875,7 @@ function SignalsPageInner() {
                                   {s.suggested_weight > 0 ? "+" : ""}{s.suggested_weight.toFixed(dec)}
                                 </span>
                               ) : (
-                                <span className={pendingDelta > 0 ? "text-green-700 font-semibold" : pendingDelta < 0 ? "text-red-700 font-semibold" : ""}>
+                                <span className={pendingDelta > 0 ? "text-green-700 dark:text-green-400 font-semibold" : pendingDelta < 0 ? "text-red-700 dark:text-red-400 font-semibold" : ""}>
                                   {s.suggested_weight > 0 ? "+" : ""}{s.suggested_weight.toFixed(dec)}
                                   {Math.abs(pendingDelta) >= 0.05 && (
                                     <span className="text-xs ml-1">
@@ -904,17 +928,18 @@ function SignalsPageInner() {
               <div>
                 <CardTitle className="text-base">Step 2: Performance by Market Condition</CardTitle>
                 <p className="text-xs text-muted-foreground mt-1">
-                  Some signals thrive in Bull or High-Volatility markets but fail in Sideways chop. Signals flagged <span className="text-amber-700 font-medium">Regime-sensitive</span> vary by &gt;20% across conditions.
+                  Some signals thrive in Bull or High-Volatility markets but fail in Sideways chop. Signals flagged <span className="text-amber-700 dark:text-amber-400 font-medium">Regime-sensitive</span> vary by &gt;20% across conditions.
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {source !== "paper" && (
-                  <Button onClick={handleBackfillBacktest} size="sm" variant="outline" disabled={backfillingBt}>
+                  <Button onClick={handleBackfillBacktest} size="sm" variant="outline" disabled={backfillingBt || backfillingRegimes}>
                     {backfillingBt && <Loader2 className="h-3 w-3 animate-spin mr-1" />}
                     Sync Backtest Regimes
                   </Button>
                 )}
-                <Button onClick={backfillRegimes} size="sm" variant="outline">
+                <Button onClick={backfillRegimes} size="sm" variant="outline" disabled={backfillingRegimes || backfillingBt}>
+                  {backfillingRegimes && <Loader2 className="h-3 w-3 animate-spin mr-1" />}
                   Tag Paper Regimes
                 </Button>
               </div>
@@ -975,7 +1000,7 @@ function SignalsPageInner() {
                             const wr = stats.win_rate ?? 0;
                             return (
                               <td key={regime} className="px-2 py-2 text-right tabular-nums">
-                                <span className={`${wr >= 0.55 ? "text-green-700 font-semibold" : wr <= 0.40 ? "text-red-700 font-semibold" : ""}`}>
+                                <span className={`${wr >= 0.55 ? "text-green-700 dark:text-green-400 font-semibold" : wr <= 0.40 ? "text-red-700 dark:text-red-400 font-semibold" : ""}`}>
                                   {(wr * 100).toFixed(0)}%
                                 </span>
                                 <span className="text-xs text-muted-foreground ml-1">
@@ -986,7 +1011,7 @@ function SignalsPageInner() {
                           })}
                           <td className="px-2 py-2 text-right tabular-nums">
                             {s.regime_spread != null ? (
-                              <span className={s.is_regime_dependent ? "text-amber-700 font-semibold" : "text-muted-foreground"}>
+                              <span className={s.is_regime_dependent ? "text-amber-700 dark:text-amber-400 font-semibold" : "text-muted-foreground"}>
                                 {(s.regime_spread * 100).toFixed(0)}%
                               </span>
                             ) : (
@@ -1084,7 +1109,7 @@ function SignalsPageInner() {
                                     <span className="tabular-nums whitespace-nowrap">
                                       <span className="text-muted-foreground">{info.current.toFixed(dec)}</span>
                                       {" → "}
-                                      <span className={info.delta > 0 ? "text-green-700 font-semibold" : "text-red-700 font-semibold"}>
+                                      <span className={info.delta > 0 ? "text-green-700 dark:text-green-400 font-semibold" : "text-red-700 dark:text-red-400 font-semibold"}>
                                         {info.suggested.toFixed(dec)}
                                       </span>
                                     </span>
@@ -1128,7 +1153,7 @@ function SignalsPageInner() {
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <Card>
               <CardHeader className="pb-3">
-                <CardTitle className="text-base flex items-center justify-between gap-2">
+                <CardTitle className="text-base flex flex-wrap items-center justify-between gap-2">
                   <span className="flex items-center gap-2">
                     <Cpu className="h-4 w-4 text-purple-500" />
                     Self-Learning AI Council Weights
@@ -1142,10 +1167,17 @@ function SignalsPageInner() {
                 <p className="text-xs text-muted-foreground">
                   Council members vote on single-stock 8-Layer Capital Guard evaluations and automatically adapt weights based on win rate.
                 </p>
-                {councilData?.weights ? (
+                {councilError ? (
+                  <div className="rounded-md border border-rose-500/40 bg-rose-500/10 p-3 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-700 dark:text-rose-300">
+                    <span>{councilError}</span>
+                    <Button size="sm" variant="outline" className="h-7 text-xs" onClick={loadCouncilWeights}>
+                      Retry
+                    </Button>
+                  </div>
+                ) : councilData?.weights ? (
                   <div className="space-y-2">
                     {Object.values(councilData.weights).map((w) => (
-                      <div key={w.model_id} className="flex items-center justify-between rounded-md border px-3 py-2 text-xs">
+                      <div key={w.model_id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs">
                         <div className="flex items-center gap-2">
                           <span className="font-semibold">{w.model_id}</span>
                           <Badge
@@ -1160,7 +1192,7 @@ function SignalsPageInner() {
                           </Badge>
                         </div>
                         <span className="font-mono">
-                          weight <b>{w.weight.toFixed(2)}</b> · WR {w.win_rate_pct ?? "—"}%
+                          weight <b>{w.weight.toFixed(2)}</b> · WR {w.win_rate_pct != null ? `${w.win_rate_pct}%` : "—"}
                         </span>
                       </div>
                     ))}

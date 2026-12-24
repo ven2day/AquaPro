@@ -27,6 +27,7 @@ import {
 } from "@/components/simulation/SimulationAdvisorDeck";
 import { GlobalUniverseBar } from "@/components/GlobalUniverseBar";
 import { HelpSection } from "@/components/HelpSection";
+import { useVisibleInterval } from "@/hooks/useVisibleInterval";
 import { useRecommendationWorkflowStore } from "@/lib/store";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -104,8 +105,8 @@ function SimulationPageInner() {
     }
   }, [activeUniverse, activeRunId]);
 
-  const loadPaperData = async () => {
-    setLoading(true);
+  const loadPaperData = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const [tradesRes, statsRes] = (await Promise.all([
         listPaperTrades(),
@@ -114,11 +115,11 @@ function SimulationPageInner() {
       setTrades(tradesRes.trades || []);
       setStats(statsRes);
     } catch {
-      toast.error("Failed to load paper trades");
+      if (!silent) toast.error("Failed to load paper trades");
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
-  };
+  }, []);
 
   const loadBacktestHistory = async () => {
     try {
@@ -131,11 +132,25 @@ function SimulationPageInner() {
   };
 
   useEffect(() => {
-    void loadPaperData();
+    void loadPaperData(false);
     void loadBacktestHistory();
     void loadDecisionSummary();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Keep paper trades, MTM P&L, and summary live automatically (zero manual Sync LTP)
+  useVisibleInterval(() => {
+    void loadPaperData(true);
+  }, 10_000);
+
+  useEffect(() => {
+    const onRefreshed = () => {
+      void loadPaperData(true);
+      void loadDecisionSummary();
+    };
+    window.addEventListener("aquapro:data-refreshed", onRefreshed);
+    return () => window.removeEventListener("aquapro:data-refreshed", onRefreshed);
+  }, [loadPaperData, loadDecisionSummary]);
 
   return (
     <div className="p-2.5 sm:p-3.5 space-y-2.5 max-w-[1720px] mx-auto">

@@ -275,7 +275,7 @@ def refresh_stored_positions_prices(
         list(set(ticker_map.values())),
         period="5d",
         interval="1d",
-        ttl_seconds=(60 if force else None),
+        ttl_seconds=(10 if force else None),
         max_workers=6,
         force_refresh=force,
     )

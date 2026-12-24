@@ -70,7 +70,8 @@ def _build_deterministic_fallback(
     ens = unified.get("ensemble") or {}
     sf = unified.get("swing_forecast") or {}
     tg = unified.get("technicals_guard") or {}
-    plan = tg.get("trade_plan") or {}
+    tg_tech = (tg.get("technicals") or {}) if isinstance(tg.get("technicals"), dict) else {}
+    plan = tg_tech.get("trade_plan") or tg.get("trade_plan") or {}
     price = float(unified.get("price") or 0.0)
     action = str(ens.get("action") or "WAIT")
     conf = int(round(float(ens.get("confidence_pct") or 50.0)))
@@ -204,7 +205,11 @@ def _compute_ensemble_from_parts(
     wf_hist = h_pref.get("walkforward_backtest") or {}
     if proj:
         bias = str(proj.get("bias") or "BALANCED").upper()
-        zz_sig = "BUY" if "UPSIDE" in bias or "BULL" in bias else ("SELL" if "PULLBACK" in bias or "DIP" in bias or "BEAR" in bias else "WAIT")
+        zz_sig = (
+            "BUY"
+            if ("UPSIDE" in bias or "BULL" in bias or "BOUNCE_ZONE" in bias)
+            else ("SELL" if ("PULLBACK" in bias or "DIP" in bias or "BEAR" in bias) else "WAIT")
+        )
         wf_acc = wf_hist.get("bias_accuracy_pct")
         wf_n = int(wf_hist.get("total_checkpoints") or 0)
         wf_wins = int(round((float(wf_acc) / 100.0) * wf_n)) if (wf_acc is not None and wf_n > 0) else 0
@@ -244,24 +249,76 @@ def _compute_ensemble_from_parts(
     sell_votes = sum(1 for m in models_out if m["today_signal"] == "SELL")
     wait_votes = sum(1 for m in models_out if m["today_signal"] == "WAIT")
 
-    total_dir_w = bull_w + bear_w
-    net = bull_w - bear_w
-    denom = max(1e-6, total_dir_w + neutral_w * 0.5)
-    norm_edge = net / denom  # in [-1, 1]
+    # Group into 3 independent signal families & down-weight weak (<45% WR) models
+    family_map = {
+        "lgbm_v2": "ml",
+        "swing_logistic_v1": "ml",
+        "zigzag_projection": "ml",
+        "order_block_trend": "structure",
+        "support_rsi_turn": "structure",
+        "composite_engine": "composite",
+    }
+    fam_bull: dict[str, float] = {"ml": 0.0, "structure": 0.0, "composite": 0.0}
+    fam_bear: dict[str, float] = {"ml": 0.0, "structure": 0.0, "composite": 0.0}
+    bull_w_adj = 0.0
+    bear_w_adj = 0.0
+    bull_wrs: list[float] = []
+    bear_wrs: list[float] = []
 
-    if net >= 0.6 and buy_votes >= max(2, sell_votes + 1):
-        action = "BUY"
-    elif net <= -0.6 and sell_votes >= max(2, buy_votes + 1):
+    for m in models_out:
+        wr_val = m.get("win_rate_pct")
+        n_sig = int(m.get("signals") or 0)
+        eff_w = float(m.get("model_weight") or 0.35)
+        if wr_val is not None and n_sig >= 5 and float(wr_val) < 45.0:
+            eff_w = min(eff_w, 0.10)
+        m["model_weight"] = round(eff_w, 2)
+        fam = family_map.get(str(m.get("id") or ""), "ml")
+        if m["today_signal"] == "BUY":
+            fam_bull[fam] += eff_w
+            bull_w_adj += eff_w
+            if wr_val is not None and n_sig >= 3:
+                bull_wrs.append(float(wr_val))
+        elif m["today_signal"] == "SELL":
+            fam_bear[fam] += eff_w
+            bear_w_adj += eff_w
+            if wr_val is not None and n_sig >= 3:
+                bear_wrs.append(float(wr_val))
+
+    bull_w = bull_w_adj
+    bear_w = bear_w_adj
+    net = bull_w - bear_w
+    bull_fams = sum(1 for k in fam_bull if fam_bull[k] > 0.25 and fam_bull[k] > fam_bear[k])
+    bear_fams = sum(1 for k in fam_bear if fam_bear[k] > 0.25 and fam_bear[k] > fam_bull[k])
+    has_conflict = bull_fams >= 1 and bear_fams >= 1
+    guard_act = str(guard_dec.get("action") or "").upper()
+    guard_blocks_buy = guard_act in ("BLOCK", "EXIT", "HALT")
+
+    active_n = max(1, len(models_out))
+    if guard_blocks_buy and bear_fams >= 2 and bull_fams == 0:
         action = "SELL"
-    elif buy_votes > sell_votes and bull_w > bear_w * 1.3:
+    elif has_conflict:
+        action = "WAIT"
+    elif not guard_blocks_buy and bull_fams >= 2 and bear_fams == 0 and buy_votes >= 2 and net >= 0.5:
         action = "BUY"
-    elif sell_votes > buy_votes and bear_w > bull_w * 1.3:
+    elif bear_fams >= 2 and bull_fams == 0 and sell_votes >= 2 and net <= -0.5:
         action = "SELL"
     else:
         action = "WAIT"
 
-    raw_conf = 50.0 + abs(norm_edge) * 38.0
-    conf = int(round(max(20.0, min(92.0, raw_conf))))
+    if action == "BUY":
+        part = buy_votes / active_n
+        wr_avg = (sum(bull_wrs) / len(bull_wrs)) if bull_wrs else 50.0
+        conf = int(round(max(50.0, min(89.0, 48.0 + part * 28.0 + (wr_avg - 50.0) * 0.5))))
+    elif action == "SELL":
+        part = sell_votes / active_n
+        wr_avg = (sum(bear_wrs) / len(bear_wrs)) if bear_wrs else 50.0
+        conf = int(round(max(50.0, min(89.0, 48.0 + part * 28.0 + (wr_avg - 50.0) * 0.5))))
+    else:
+        if has_conflict:
+            conf = int(round(max(20.0, min(42.0, 38.0 - abs(buy_votes - sell_votes) * 2.0))))
+        else:
+            max_side = max(buy_votes, sell_votes)
+            conf = int(round(max(25.0, min(52.0, 28.0 + (max_side / active_n) * 35.0))))
 
     best_model_info = None
     if best_overall:
@@ -274,16 +331,21 @@ def _compute_ensemble_from_parts(
             "avg_return_pct": best_overall.get("avg_return_pct"),
         }
 
-    agreement_label = f"{buy_votes} BUY · {sell_votes} SELL · {wait_votes} WAIT across {len(models_out)} models"
+    agreement_label = (
+        f"{buy_votes} BUY · {sell_votes} SELL · {wait_votes} WAIT ({bull_fams}/3 bull · {bear_fams}/3 bear families)"
+    )
     if action == "BUY":
-        headline = f"Accuracy-weighted BUY consensus ({buy_votes}/{len(models_out)} models bullish)."
+        headline = f"Family-aligned BUY ({bull_fams}/3 families · {buy_votes}/{len(models_out)} models bullish; 0 bearish families)."
     elif action == "SELL":
-        headline = f"Accuracy-weighted SELL / Caution consensus ({sell_votes}/{len(models_out)} models bearish)."
+        headline = f"Family-aligned SELL / Exit warning ({bear_fams}/3 families · {sell_votes}/{len(models_out)} models bearish)."
+    elif has_conflict:
+        headline = f"CONFLICT — WAIT ({agreement_label}). Independent engines disagree; stay aside."
     else:
-        headline = f"Mixed / No clear consensus ({agreement_label}) — wait for stronger alignment."
+        headline = f"No clear alignment — WAIT ({agreement_label}). Needs ≥2/3 families aligned."
 
-    if guard_dec.get("action") in ("BLOCK", "EXIT", "TRIM"):
-        headline += f" Guard flag: {guard_dec.get('layer_label') or guard_dec.get('action')}."
+    if guard_dec.get("action") in ("BLOCK", "EXIT", "TRIM", "HALT"):
+        layer_txt = guard_dec.get("layer_label") or str(guard_dec.get("layer") or guard_dec.get("action")).replace("_", " ").title()
+        headline += f" Guard flag: {layer_txt}."
 
     return {
         "action": action,
@@ -291,6 +353,9 @@ def _compute_ensemble_from_parts(
         "buy_votes": buy_votes,
         "sell_votes": sell_votes,
         "wait_votes": wait_votes,
+        "bull_families": bull_fams,
+        "bear_families": bear_fams,
+        "has_conflict": has_conflict,
         "bull_weight": round(bull_w, 2),
         "bear_weight": round(bear_w, 2),
         "net_score": round(net, 2),
@@ -320,7 +385,7 @@ def get_unified_quant_symbol(
 
     norm_sym = normalize_ticker(symbol)
     base_sym = _clean_sym(norm_sym)
-    cache_key = f"unified_quant:v1:{norm_sym}:{int(horizon)}:{mode}"
+    cache_key = f"unified_quant:v2:{norm_sym}:{int(horizon)}:{mode}"
     real_engines = (
         getattr(predict_symbol_move, "__module__", "") == "backend.swing_predictor"
         and getattr(audit_symbol_signal_accuracy, "__module__", "") == "backend.symbol_backtest"

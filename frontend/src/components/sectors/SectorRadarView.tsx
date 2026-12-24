@@ -1,8 +1,8 @@
 "use client";
 
-import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { getSectorRadar, getSectorRadarDrilldown } from "@/lib/api";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -17,6 +17,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { toast } from "sonner";
+import { useVisibleInterval } from "@/hooks/useVisibleInterval";
 import { errorMessage } from "@/lib/utils";
 import {
   AlertTriangle,
@@ -223,6 +224,7 @@ function RRGChart({
   onSelectSector: (slug: string) => void;
   onHoverSlug: (slug: string | null) => void;
 }) {
+  const router = useRouter();
   const [viewMode, setViewMode] = useState<"SECTORS" | "STOCKS">("SECTORS");
   const [quadFilter, setQuadFilter] = useState<"ALL" | Quadrant>("ALL");
   const [autoZoom, setAutoZoom] = useState(true);
@@ -357,9 +359,13 @@ function RRGChart({
     for (let i = 1; i < raw.length; i++) {
       for (let j = 0; j < i; j++) {
         if (Math.abs(raw[i].lx - raw[j].lx) < 72 && Math.abs(raw[i].ly - raw[j].ly) < 12) {
-          raw[i].ly = raw[j].ly + 12;
+          raw[i].ly = Math.min(H - padB - 10, raw[j].ly + 12);
         }
       }
+      raw[i].ly = Math.max(padT + 14, Math.min(H - padB - 10, raw[i].ly));
+    }
+    if (raw[0]) {
+      raw[0].ly = Math.max(padT + 14, Math.min(H - padB - 10, raw[0].ly));
     }
     return raw;
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -422,7 +428,7 @@ function RRGChart({
 
       {/* SVG Canvas */}
       <div className="w-full overflow-x-auto">
-        <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-auto max-h-[430px] select-none rounded-lg border bg-background">
+        <svg viewBox={`0 0 ${W} ${H}`} className="w-full min-w-[540px] h-auto max-h-[430px] select-none rounded-lg border bg-background">
           <defs>
             {(
               [
@@ -560,7 +566,7 @@ function RRGChart({
                   if (viewMode === "SECTORS") {
                     onSelectSector(node.id);
                   } else if (node.href) {
-                    window.location.href = node.href;
+                    router.push(node.href);
                   }
                 }}
               >
@@ -655,41 +661,58 @@ function SectorRadarContent() {
   const [rightTab, setRightTab] = useState<"PICKS" | "ALL_STOCKS">("PICKS");
   const [stockFilter, setStockFilter] = useState<"ALL" | "UP" | "DOWN">("ALL");
   const [stockSearch, setStockSearch] = useState("");
+  const [secSortKey, setSecSortKey] = useState<"name" | "score" | "d1" | "d5" | "b20">("score");
+  const [secSortDesc, setSecSortDesc] = useState(true);
+  const [stSortKey, setStSortKey] = useState<"symbol" | "price" | "d1" | "d5" | "rs" | "deliv" | "up">("up");
+  const [stSortDesc, setStSortDesc] = useState(true);
+  const [overviewError, setOverviewError] = useState<string | null>(null);
+  const drillSeqRef = useRef(0);
 
   const loadDrilldown = useCallback(async (slug: string, force = false) => {
     if (!slug) return;
+    const seq = ++drillSeqRef.current;
     setDrillLoading(true);
     try {
       const res = (await getSectorRadarDrilldown(slug, force)) as { sector?: SectorRadarItem; error?: string };
+      if (seq !== drillSeqRef.current) return;
       if (res.sector) {
         setDrillSector(res.sector);
       }
     } catch (e) {
+      if (seq !== drillSeqRef.current) return;
       toast.error(errorMessage(e, "Failed to load sector stocks"));
     } finally {
-      setDrillLoading(false);
+      if (seq === drillSeqRef.current) setDrillLoading(false);
     }
   }, []);
 
   const loadOverview = useCallback(
-    async (force = false) => {
-      if (force) setRefreshing(true);
-      else setLoading(true);
+    async (force = false, silent = false) => {
+      if (!silent) {
+        if (force) setRefreshing(true);
+        else setLoading(true);
+        setOverviewError(null);
+      }
       try {
         const data = (await getSectorRadar(force)) as SectorRadarOverview;
         setOverview(data);
+        setOverviewError(null);
         const firstSlug = data.sectors?.[0]?.slug || "";
         const target =
           selectedSlug && data.sectors?.some((s) => s.slug === selectedSlug) ? selectedSlug : firstSlug;
         setSelectedSlug(target);
         if (target) {
-          void loadDrilldown(target, force);
+          void loadDrilldown(target, false);
         }
       } catch (e) {
-        toast.error(errorMessage(e, "Failed to compute Sector Radar"));
+        const msg = errorMessage(e, "Failed to compute Sector Radar");
+        setOverviewError(msg);
+        if (!silent) toast.error(msg);
       } finally {
-        setLoading(false);
-        setRefreshing(false);
+        if (!silent) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     },
     [selectedSlug, loadDrilldown],
@@ -700,9 +723,25 @@ function SectorRadarContent() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  useVisibleInterval(() => {
+    void loadOverview(false, true);
+  }, 30_000);
+
+  useEffect(() => {
+    const onRefreshed = () => void loadOverview(false, true);
+    window.addEventListener("aquapro:data-refreshed", onRefreshed);
+    return () => window.removeEventListener("aquapro:data-refreshed", onRefreshed);
+  }, [loadOverview]);
+
   const handleSelectSector = useCallback(
     (slug: string) => {
       setSelectedSlug(slug);
+      setDrillSector((prev) => (prev?.slug === slug ? prev : null));
+      if (typeof window !== "undefined") {
+        const u = new URL(window.location.href);
+        u.searchParams.set("sector", slug);
+        window.history.replaceState(null, "", `${u.pathname}${u.search}`);
+      }
       void loadDrilldown(slug, false);
     },
     [loadDrilldown],
@@ -714,6 +753,43 @@ function SectorRadarContent() {
     if (horizonFilter === "AVOID") return all.filter((s) => s.horizon === "COOLING" || s.horizon === "AVOID");
     return all.filter((s) => s.horizon === horizonFilter);
   }, [overview?.sectors, horizonFilter]);
+
+  const sortedVisibleSectors = useMemo(() => {
+    const cmpNum = (a: number | null | undefined, b: number | null | undefined, desc: boolean) => {
+      const av = a != null && Number.isFinite(a) ? a : null;
+      const bv = b != null && Number.isFinite(b) ? b : null;
+      if (av === null && bv === null) return 0;
+      if (av === null) return 1;
+      if (bv === null) return -1;
+      return desc ? bv - av : av - bv;
+    };
+    return [...visibleSectors].sort((a, b) => {
+      if (secSortKey === "name") {
+        const c = a.short_name.localeCompare(b.short_name);
+        return secSortDesc ? -c : c;
+      }
+      if (secSortKey === "d1") return cmpNum(a.ret_1d_pct, b.ret_1d_pct, secSortDesc);
+      if (secSortKey === "d5") return cmpNum(a.ret_5d_pct, b.ret_5d_pct, secSortDesc);
+      if (secSortKey === "b20") return cmpNum(a.pct_above_20dma, b.pct_above_20dma, secSortDesc);
+      return cmpNum(a.potential_score, b.potential_score, secSortDesc);
+    });
+  }, [visibleSectors, secSortKey, secSortDesc]);
+
+  const toggleSecSort = (key: "name" | "score" | "d1" | "d5" | "b20") => {
+    if (secSortKey === key) setSecSortDesc((v) => !v);
+    else {
+      setSecSortKey(key);
+      setSecSortDesc(key !== "name");
+    }
+  };
+
+  const toggleStSort = (key: "symbol" | "price" | "d1" | "d5" | "rs" | "deliv" | "up") => {
+    if (stSortKey === key) setStSortDesc((v) => !v);
+    else {
+      setStSortKey(key);
+      setStSortDesc(key !== "symbol");
+    }
+  };
 
   const handleHorizonChange = (next: "ALL" | "TODAY" | "TOMORROW" | "FEW_DAYS" | "AVOID") => {
     setHorizonFilter(next);
@@ -732,13 +808,33 @@ function SectorRadarContent() {
   const activeStocks = useMemo(() => {
     const list = drillSector?.stocks || drillSector?.top_up_stocks || [];
     const q = stockSearch.trim().toUpperCase();
-    return list.filter((s) => {
+    const filtered = list.filter((s) => {
       if (stockFilter === "UP" && s.outlook !== "STRONG_UP" && s.outlook !== "EARLY_UP") return false;
       if (stockFilter === "DOWN" && s.outlook !== "RISK_DOWN") return false;
       if (q && !s.symbol.includes(q) && !s.setup_type.toUpperCase().includes(q)) return false;
       return true;
     });
-  }, [drillSector, stockFilter, stockSearch]);
+    const cmpNum = (a: number | null | undefined, b: number | null | undefined, desc: boolean) => {
+      const av = a != null && Number.isFinite(a) ? a : null;
+      const bv = b != null && Number.isFinite(b) ? b : null;
+      if (av === null && bv === null) return 0;
+      if (av === null) return 1;
+      if (bv === null) return -1;
+      return desc ? bv - av : av - bv;
+    };
+    return [...filtered].sort((a, b) => {
+      if (stSortKey === "symbol") {
+        const c = a.symbol.localeCompare(b.symbol);
+        return stSortDesc ? -c : c;
+      }
+      if (stSortKey === "price") return cmpNum(a.last_price, b.last_price, stSortDesc);
+      if (stSortKey === "d1") return cmpNum(a.day_change_pct, b.day_change_pct, stSortDesc);
+      if (stSortKey === "d5") return cmpNum(a.ret_5d_pct, b.ret_5d_pct, stSortDesc);
+      if (stSortKey === "rs") return cmpNum(a.mansfield_rs_pct, b.mansfield_rs_pct, stSortDesc);
+      if (stSortKey === "deliv") return cmpNum(a.deliv_zscore, b.deliv_zscore, stSortDesc);
+      return cmpNum(a.up_score, b.up_score, stSortDesc);
+    });
+  }, [drillSector, stockFilter, stockSearch, stSortKey, stSortDesc]);
 
   if (loading && !overview) {
     return (
@@ -749,6 +845,24 @@ function SectorRadarContent() {
             Scanning 15 NSE Sectors (619 stocks) for RRG rotation, breadth &amp; delivery accumulation...
           </p>
         </div>
+      </div>
+    );
+  }
+
+  if (!overview && overviewError) {
+    return (
+      <div className="p-6 max-w-[1440px] mx-auto">
+        <Card className="border-rose-500/40 bg-rose-500/[0.04]">
+          <CardContent className="py-12 text-center space-y-3">
+            <AlertTriangle className="h-7 w-7 text-rose-500 mx-auto" />
+            <div className="text-sm font-semibold">Failed to load Sector Radar</div>
+            <p className="text-xs text-muted-foreground max-w-md mx-auto">{overviewError}</p>
+            <Button size="sm" onClick={() => void loadOverview(false)} className="gap-1.5">
+              <RefreshCw className="h-3.5 w-3.5" />
+              Retry
+            </Button>
+          </CardContent>
+        </Card>
       </div>
     );
   }
@@ -790,6 +904,18 @@ function SectorRadarContent() {
           </Button>
         </div>
       </div>
+
+      {overview && overviewError && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-700 dark:text-rose-300">
+          <span className="flex items-center gap-1.5">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+            {overviewError} (showing last loaded snapshot)
+          </span>
+          <Button size="sm" variant="outline" className="h-6 px-2 text-[11px]" onClick={() => void loadOverview(true)}>
+            Retry
+          </Button>
+        </div>
+      )}
 
       {/* Compact Horizontal Horizon Filter + Clickable Sector Strip */}
       <Card>
@@ -882,7 +1008,7 @@ function SectorRadarContent() {
         {/* LEFT PANEL */}
         <Card className="xl:col-span-5">
           <CardHeader className="py-2.5 pb-2">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <CardTitle className="text-sm">
                 {leftView === "RRG" ? "Rotation Map (RRG vs NIFTY 50)" : "Sector Comparison Table"}
               </CardTitle>
@@ -920,19 +1046,35 @@ function SectorRadarContent() {
               />
             ) : (
               <div className="max-h-[540px] overflow-auto rounded-md border">
-                <Table>
-                  <TableHeader>
+                <Table className="min-w-[420px]">
+                  <TableHeader className="sticky top-0 z-10 bg-card">
                     <TableRow>
-                      <TableHead className="text-xs">Sector</TableHead>
+                      <TableHead className="text-xs cursor-pointer select-none" onClick={() => toggleSecSort("name")}>
+                        Sector{secSortKey === "name" ? (secSortDesc ? " ↓" : " ↑") : ""}
+                      </TableHead>
                       <TableHead className="text-xs">Quad</TableHead>
-                      <TableHead className="text-xs text-right">Score</TableHead>
-                      <TableHead className="text-xs text-right">1D</TableHead>
-                      <TableHead className="text-xs text-right">5D</TableHead>
-                      <TableHead className="text-xs text-right">&gt;20D</TableHead>
+                      <TableHead className="text-xs text-right cursor-pointer select-none" onClick={() => toggleSecSort("score")}>
+                        Score{secSortKey === "score" ? (secSortDesc ? " ↓" : " ↑") : ""}
+                      </TableHead>
+                      <TableHead className="text-xs text-right cursor-pointer select-none" onClick={() => toggleSecSort("d1")}>
+                        1D{secSortKey === "d1" ? (secSortDesc ? " ↓" : " ↑") : ""}
+                      </TableHead>
+                      <TableHead className="text-xs text-right cursor-pointer select-none" onClick={() => toggleSecSort("d5")}>
+                        5D{secSortKey === "d5" ? (secSortDesc ? " ↓" : " ↑") : ""}
+                      </TableHead>
+                      <TableHead className="text-xs text-right cursor-pointer select-none" onClick={() => toggleSecSort("b20")}>
+                        &gt;20D{secSortKey === "b20" ? (secSortDesc ? " ↓" : " ↑") : ""}
+                      </TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {visibleSectors.map((sec) => {
+                    {sortedVisibleSectors.length === 0 ? (
+                      <TableRow>
+                        <TableCell colSpan={6} className="text-center py-6 text-xs text-muted-foreground">
+                          No sectors match this timing filter.
+                        </TableCell>
+                      </TableRow>
+                    ) : sortedVisibleSectors.map((sec) => {
                       const isSel = sec.slug === selectedSlug;
                       return (
                         <TableRow
@@ -946,14 +1088,16 @@ function SectorRadarContent() {
                           <TableCell className="text-xs">
                             <Badge className={`text-[10px] ${quadrantBadgeClass(sec.quadrant)}`}>{sec.quadrant.slice(0, 4)}</Badge>
                           </TableCell>
-                          <TableCell className="text-xs text-right font-mono font-bold">{sec.potential_score}</TableCell>
-                          <TableCell className={`text-xs text-right font-mono ${pnlClass(sec.ret_1d_pct)}`}>
-                            {sec.ret_1d_pct >= 0 ? "+" : ""}{sec.ret_1d_pct.toFixed(1)}%
+                          <TableCell className="text-xs text-right font-mono font-bold tabular-nums">{sec.potential_score}</TableCell>
+                          <TableCell className={`text-xs text-right font-mono tabular-nums ${pnlClass(sec.ret_1d_pct)}`}>
+                            {Number.isFinite(sec.ret_1d_pct) ? `${sec.ret_1d_pct >= 0 ? "+" : ""}${sec.ret_1d_pct.toFixed(1)}%` : "—"}
                           </TableCell>
-                          <TableCell className={`text-xs text-right font-mono ${pnlClass(sec.ret_5d_pct)}`}>
-                            {sec.ret_5d_pct >= 0 ? "+" : ""}{sec.ret_5d_pct.toFixed(1)}%
+                          <TableCell className={`text-xs text-right font-mono tabular-nums ${pnlClass(sec.ret_5d_pct)}`}>
+                            {Number.isFinite(sec.ret_5d_pct) ? `${sec.ret_5d_pct >= 0 ? "+" : ""}${sec.ret_5d_pct.toFixed(1)}%` : "—"}
                           </TableCell>
-                          <TableCell className="text-xs text-right font-mono">{sec.pct_above_20dma.toFixed(0)}%</TableCell>
+                          <TableCell className="text-xs text-right font-mono tabular-nums">
+                            {Number.isFinite(sec.pct_above_20dma) ? `${sec.pct_above_20dma.toFixed(0)}%` : "—"}
+                          </TableCell>
                         </TableRow>
                       );
                     })}
@@ -1098,31 +1242,51 @@ function SectorRadarContent() {
                       ))}
                     </div>
                     <div className="relative">
-                      <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2 top-1.5" />
+                      <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2 top-1/2 -translate-y-1/2" />
                       <Input
                         value={stockSearch}
                         onChange={(e) => setStockSearch(e.target.value)}
                         placeholder="Search stock..."
-                        className="h-6 pl-7 text-xs w-36"
+                        className="h-8 pl-7 text-xs w-40"
                       />
                     </div>
                   </div>
                   <div className="max-h-[470px] overflow-auto rounded-md border">
-                    <Table>
-                      <TableHeader>
+                    <Table className="min-w-[560px]">
+                      <TableHeader className="sticky top-0 z-10 bg-card">
                         <TableRow>
-                          <TableHead className="text-xs">Symbol</TableHead>
+                          <TableHead className="text-xs cursor-pointer select-none" onClick={() => toggleStSort("symbol")}>
+                            Symbol{stSortKey === "symbol" ? (stSortDesc ? " ↓" : " ↑") : ""}
+                          </TableHead>
                           <TableHead className="text-xs">Setup</TableHead>
-                          <TableHead className="text-xs text-right">LTP</TableHead>
-                          <TableHead className="text-xs text-right">1D</TableHead>
-                          <TableHead className="text-xs text-right">5D</TableHead>
-                          <TableHead className="text-xs text-right">RS</TableHead>
-                          <TableHead className="text-xs text-right">Deliv Z</TableHead>
-                          <TableHead className="text-xs text-right">Up/Dn</TableHead>
+                          <TableHead className="text-xs text-right cursor-pointer select-none" onClick={() => toggleStSort("price")}>
+                            LTP{stSortKey === "price" ? (stSortDesc ? " ↓" : " ↑") : ""}
+                          </TableHead>
+                          <TableHead className="text-xs text-right cursor-pointer select-none" onClick={() => toggleStSort("d1")}>
+                            1D{stSortKey === "d1" ? (stSortDesc ? " ↓" : " ↑") : ""}
+                          </TableHead>
+                          <TableHead className="text-xs text-right cursor-pointer select-none" onClick={() => toggleStSort("d5")}>
+                            5D{stSortKey === "d5" ? (stSortDesc ? " ↓" : " ↑") : ""}
+                          </TableHead>
+                          <TableHead className="text-xs text-right cursor-pointer select-none" onClick={() => toggleStSort("rs")}>
+                            RS{stSortKey === "rs" ? (stSortDesc ? " ↓" : " ↑") : ""}
+                          </TableHead>
+                          <TableHead className="text-xs text-right cursor-pointer select-none" onClick={() => toggleStSort("deliv")}>
+                            Deliv Z{stSortKey === "deliv" ? (stSortDesc ? " ↓" : " ↑") : ""}
+                          </TableHead>
+                          <TableHead className="text-xs text-right cursor-pointer select-none" onClick={() => toggleStSort("up")}>
+                            Up/Dn{stSortKey === "up" ? (stSortDesc ? " ↓" : " ↑") : ""}
+                          </TableHead>
                         </TableRow>
                       </TableHeader>
                       <TableBody>
-                        {activeStocks.map((st) => (
+                        {activeStocks.length === 0 ? (
+                          <TableRow>
+                            <TableCell colSpan={8} className="text-center py-6 text-xs text-muted-foreground">
+                              No stocks match the current filter.
+                            </TableCell>
+                          </TableRow>
+                        ) : activeStocks.map((st) => (
                           <TableRow key={st.symbol}>
                             <TableCell className="text-xs font-mono font-semibold">
                               <Link href={`/technicals?symbol=${encodeURIComponent(st.symbol)}`} className="hover:underline">
@@ -1132,20 +1296,22 @@ function SectorRadarContent() {
                             <TableCell className="text-xs">
                               <Badge className={`text-[10px] ${outlookBadgeClass(st.outlook)}`}>{st.setup_type}</Badge>
                             </TableCell>
-                            <TableCell className="text-xs text-right font-mono">₹{st.last_price.toFixed(1)}</TableCell>
-                            <TableCell className={`text-xs text-right font-mono ${pnlClass(st.day_change_pct)}`}>
-                              {st.day_change_pct >= 0 ? "+" : ""}{st.day_change_pct.toFixed(1)}%
+                            <TableCell className="text-xs text-right font-mono tabular-nums">
+                              {Number.isFinite(st.last_price) ? `₹${st.last_price.toFixed(1)}` : "—"}
                             </TableCell>
-                            <TableCell className={`text-xs text-right font-mono ${pnlClass(st.ret_5d_pct)}`}>
-                              {st.ret_5d_pct >= 0 ? "+" : ""}{st.ret_5d_pct.toFixed(1)}%
+                            <TableCell className={`text-xs text-right font-mono tabular-nums ${pnlClass(st.day_change_pct)}`}>
+                              {Number.isFinite(st.day_change_pct) ? `${st.day_change_pct >= 0 ? "+" : ""}${st.day_change_pct.toFixed(1)}%` : "—"}
                             </TableCell>
-                            <TableCell className={`text-xs text-right font-mono ${pnlClass(st.mansfield_rs_pct)}`}>
-                              {st.mansfield_rs_pct != null ? `${st.mansfield_rs_pct >= 0 ? "+" : ""}${st.mansfield_rs_pct}%` : "—"}
+                            <TableCell className={`text-xs text-right font-mono tabular-nums ${pnlClass(st.ret_5d_pct)}`}>
+                              {Number.isFinite(st.ret_5d_pct) ? `${st.ret_5d_pct >= 0 ? "+" : ""}${st.ret_5d_pct.toFixed(1)}%` : "—"}
                             </TableCell>
-                            <TableCell className="text-xs text-right font-mono">
-                              {st.deliv_zscore != null ? `${st.deliv_zscore >= 0 ? "+" : ""}${st.deliv_zscore}σ` : "—"}
+                            <TableCell className={`text-xs text-right font-mono tabular-nums ${pnlClass(st.mansfield_rs_pct)}`}>
+                              {st.mansfield_rs_pct != null && Number.isFinite(st.mansfield_rs_pct) ? `${st.mansfield_rs_pct >= 0 ? "+" : ""}${st.mansfield_rs_pct}%` : "—"}
                             </TableCell>
-                            <TableCell className="text-xs text-right font-mono whitespace-nowrap">
+                            <TableCell className="text-xs text-right font-mono tabular-nums">
+                              {st.deliv_zscore != null && Number.isFinite(st.deliv_zscore) ? `${st.deliv_zscore >= 0 ? "+" : ""}${st.deliv_zscore}σ` : "—"}
+                            </TableCell>
+                            <TableCell className="text-xs text-right font-mono tabular-nums whitespace-nowrap">
                               <span className="text-emerald-600 dark:text-emerald-400 font-semibold">{st.up_score}</span>/
                               <span className="text-rose-600 dark:text-rose-400">{st.down_score}</span>
                             </TableCell>

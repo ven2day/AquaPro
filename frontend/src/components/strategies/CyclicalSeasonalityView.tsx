@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getMonthlySeasonality, getDayOfWeek, getSectorRotation, getSeasonalOpportunities, backtestSeasonal } from "@/lib/api";
 import { useRecommendationWorkflowStore } from "@/lib/store";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -15,7 +15,7 @@ import { Loader2, BarChart3, TrendingUp, TrendingDown, Target, ArrowLeft, AlertC
 import Link from "next/link";
 import { toast } from "sonner";
 import { statusColors, splitStatusColor } from "@/lib/status-colors";
-import { errorMessage } from "@/lib/utils";
+import { errorMessage, getISTDateInputValue } from "@/lib/utils";
 
 // Response shapes from backend/cyclical.py. The stock endpoints return
 // `{ error }` alone when yfinance has too little history.
@@ -204,6 +204,14 @@ type StockHorizon = "ytd" | "1y" | "3y" | "5y";
 type SectorHorizon = "ytd" | "1m" | "3m" | "6m" | "1y";
 type OppFilter = "buy_and_pre" | "buy_now" | "pre_rally" | "avoid" | "all";
 
+function getIstTodayParts(): { year: number; month: number } {
+  const parts = getISTDateInputValue().split("-");
+  return {
+    year: Number(parts[0]) || new Date().getFullYear(),
+    month: Number(parts[1]) || new Date().getMonth() + 1,
+  };
+}
+
 // "+1.2%" for a gain, "-0.4%" for a loss
 function signedPct(n: number): string {
   return `${n >= 0 ? "+" : ""}${n}%`;
@@ -256,7 +264,7 @@ function generateInsight(data: MonthlySeasonality): string {
   if (current) {
     const cyPart =
       current.current_year_return_pct !== undefined && current.current_year_return_pct !== null && data.scope !== "ytd"
-        ? ` (${data.current_year_num || new Date().getFullYear()} actual so far: ${signedPct(current.current_year_return_pct)}).`
+        ? ` (${data.current_year_num || getIstTodayParts().year} actual so far: ${signedPct(current.current_year_return_pct)}).`
         : ".";
     if (current.signal === "BULLISH") {
       lines.push(`Current month (${currentMonthName}): BULLISH — averages ${signedPct(current.avg_return_pct)} with ${current.win_rate}% win rate${cyPart}`);
@@ -321,7 +329,7 @@ function generateEntryExitWindows(data: MonthlySeasonality): { windows: EntryExi
   if (!data || !data.months || data.months.length === 0) return null;
 
   const months = data.months;
-  const currentMonth = new Date().getMonth() + 1;
+  const currentMonth = getIstTodayParts().month;
   const currentMonthData = months.find((m) => m.month === currentMonth);
 
   const strongBull = months.filter((m) => m.signal === "BULLISH");
@@ -358,7 +366,7 @@ function generateEntryExitWindows(data: MonthlySeasonality): { windows: EntryExi
       title: "BOOK PROFITS Window",
       months: exitMonthNames,
       reasoning: data.scope === "ytd"
-        ? `Strongest gain months in ${data.current_year_num || new Date().getFullYear()} YTD.`
+        ? `Strongest gain months in ${data.current_year_num || getIstTodayParts().year} YTD.`
         : `Book profits during or at the end of these months. Historically the strongest months — prices tend to peak here before pulling back.`,
       confidence: strongBull.length >= 2 ? "High" : "Medium",
       expectedReturn: lowReturn === highReturn
@@ -488,8 +496,7 @@ const cyclicalHelp = [
 const QUICK_CYCLICAL_TICKERS = ["RELIANCE", "TCS", "HDFCBANK", "INFY", "ICICIBANK", "SBIN"];
 
 export function CyclicalSeasonalityView() {
-  const currentYear = new Date().getFullYear();
-  const currentMonthNum = new Date().getMonth() + 1;
+  const { year: currentYear, month: currentMonthNum } = getIstTodayParts();
   const workflowUniverse = useRecommendationWorkflowStore((s) => s.universe);
 
   const [activeTab, setActiveTab] = useState<"screener" | "stock" | "sectors">("screener");
@@ -518,14 +525,20 @@ export function CyclicalSeasonalityView() {
   const [sectorError, setSectorError] = useState<string | null>(null);
   const [sectorLoading, setSectorLoading] = useState(false);
   const [backtestResult, setBacktestResult] = useState<SeasonalBacktest | null>(null);
+  const [backtestBusy, setBacktestBusy] = useState(false);
   const [buyMonths, setBuyMonths] = useState("");
   const [sellMonths, setSellMonths] = useState("");
+  const oppSeqRef = useRef(0);
+  const analyzeSeqRef = useRef(0);
+  const sectorSeqRef = useRef(0);
 
   const runOpportunitiesScan = useCallback(async (univ: string, yrs: number, m: number) => {
+    const seq = ++oppSeqRef.current;
     setOppLoading(true);
     setOppError(null);
     try {
       const res = (await getSeasonalOpportunities(univ, yrs, m)) as SeasonalOpportunitiesResponse;
+      if (seq !== oppSeqRef.current) return;
       if (res?.error) {
         setOppData(null);
         setOppError(res.error);
@@ -533,17 +546,20 @@ export function CyclicalSeasonalityView() {
         setOppData(res);
       }
     } catch (e) {
+      if (seq !== oppSeqRef.current) return;
       const msg = errorMessage(e, "Failed to scan seasonal buy opportunities");
+      setOppData(null);
       setOppError(msg);
       toast.error(msg);
     } finally {
-      setOppLoading(false);
+      if (seq === oppSeqRef.current) setOppLoading(false);
     }
   }, []);
 
   const runAnalyze = useCallback(async (targetTicker: string, horizon: StockHorizon) => {
     const clean = targetTicker.trim();
     if (!clean) return;
+    const seq = ++analyzeSeqRef.current;
     setLoading(true);
     setMonthlyError(null);
     setDowError(null);
@@ -557,6 +573,7 @@ export function CyclicalSeasonalityView() {
       getMonthlySeasonality(clean, yearsParam, isYtd),
       getDayOfWeek(clean, dowMonths, isYtd),
     ]);
+    if (seq !== analyzeSeqRef.current) return;
 
     if (monthlyRes.status === "fulfilled") {
       const monthly = monthlyRes.value as MonthlySeasonality;
@@ -607,6 +624,7 @@ export function CyclicalSeasonalityView() {
   };
 
   const handleSectorScan = useCallback(async (horizon: SectorHorizon) => {
+    const seq = ++sectorSeqRef.current;
     setSectorHorizon(horizon);
     setSectorLoading(true);
     setSectorError(null);
@@ -614,13 +632,15 @@ export function CyclicalSeasonalityView() {
     const months = horizon === "1m" ? 1 : horizon === "6m" ? 6 : horizon === "1y" ? 12 : 3;
     try {
       const data = (await getSectorRotation(months, isYtd)) as SectorRotation;
+      if (seq !== sectorSeqRef.current) return;
       setSectorData(data);
     } catch (e) {
+      if (seq !== sectorSeqRef.current) return;
       const msg = errorMessage(e, "Failed to load sectors");
       setSectorError(msg);
       toast.error(msg);
     } finally {
-      setSectorLoading(false);
+      if (seq === sectorSeqRef.current) setSectorLoading(false);
     }
   }, []);
 
@@ -678,15 +698,23 @@ export function CyclicalSeasonalityView() {
   }, [oppData, oppFilter, oppAboveSma50, oppSearch]);
 
   const handleBacktest = async () => {
-    if (!ticker.trim() || !buyMonths || !sellMonths) {
+    if (!ticker.trim() || !buyMonths.trim() || !sellMonths.trim()) {
       toast.error("Enter ticker, buy months, and sell months");
       return;
     }
+    setBacktestBusy(true);
     try {
-      const result = (await backtestSeasonal(ticker.trim(), buyMonths, sellMonths, 5)) as SeasonalBacktest;
-      setBacktestResult(result);
+      const result = (await backtestSeasonal(ticker.trim(), buyMonths.trim(), sellMonths.trim(), 5)) as SeasonalBacktest;
+      if (result?.error) {
+        setBacktestResult(result);
+        toast.error(result.error);
+      } else {
+        setBacktestResult(result);
+      }
     } catch (e) {
       toast.error(errorMessage(e, "Backtest failed"));
+    } finally {
+      setBacktestBusy(false);
     }
   };
 
@@ -709,7 +737,7 @@ export function CyclicalSeasonalityView() {
       </div>
 
       <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as "screener" | "stock" | "sectors")}>
-        <TabsList>
+        <TabsList className="flex-wrap h-auto">
           <TabsTrigger value="screener" className="gap-1.5">
             <Sparkles className="h-3.5 w-3.5 text-emerald-500" />
             What to Buy Now
@@ -805,9 +833,14 @@ export function CyclicalSeasonalityView() {
           </Card>
 
           {oppError && (
-            <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-700 dark:text-red-300 flex items-center gap-2">
-              <AlertCircle className="h-4 w-4 shrink-0" />
-              <span>{oppError}</span>
+            <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-700 dark:text-red-300 flex flex-wrap items-center justify-between gap-2">
+              <span className="flex items-center gap-2">
+                <AlertCircle className="h-4 w-4 shrink-0" />
+                <span>{oppError}</span>
+              </span>
+              <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => void runOpportunitiesScan(oppUniverse, oppYears, oppMonth)} disabled={oppLoading}>
+                Retry
+              </Button>
             </div>
           )}
 
@@ -908,12 +941,12 @@ export function CyclicalSeasonalityView() {
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
                       <div className="relative">
-                        <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 top-2.5" />
+                        <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2" />
                         <Input
                           value={oppSearch}
                           onChange={(e) => setOppSearch(e.target.value)}
                           placeholder="Filter symbol..."
-                          className="h-8 w-40 pl-8 text-xs"
+                          className="h-8 w-full sm:w-40 pl-8 text-xs"
                         />
                       </div>
                       <button
@@ -960,8 +993,9 @@ export function CyclicalSeasonalityView() {
                       No symbols match the current filter. Try switching to &quot;All Ranked&quot; or disabling &quot;Above 50 SMA Only&quot;.
                     </div>
                   ) : (
-                    <Table>
-                      <TableHeader>
+                    <div className="overflow-x-auto max-h-[68vh]">
+                      <Table className="min-w-[820px]">
+                        <TableHeader className="sticky top-0 z-10 bg-card">
                         <TableRow>
                           <TableHead>Symbol</TableHead>
                           <TableHead>Action</TableHead>
@@ -998,7 +1032,7 @@ export function CyclicalSeasonalityView() {
                                 <div className="flex flex-col">
                                   <span>{item.symbol}</span>
                                   {item.ytd_return_pct != null && (
-                                    <span className={`text-[11px] font-normal ${item.ytd_return_pct >= 0 ? "text-green-600" : "text-red-600"}`}>
+                                    <span className={`text-[11px] font-normal ${item.ytd_return_pct >= 0 ? "text-green-600 dark:text-green-400" : "text-red-600 dark:text-red-400"}`}>
                                       {oppData.current_year} YTD: {signedPct(item.ytd_return_pct)}
                                     </span>
                                   )}
@@ -1016,7 +1050,7 @@ export function CyclicalSeasonalityView() {
                                   {item.above_sma200 ? " · >200" : ""}
                                 </div>
                               </TableCell>
-                              <TableCell className={`text-right tabular-nums font-bold ${item.avg_return_pct >= 0 ? "text-green-600" : "text-red-600"}`}>
+                              <TableCell className={`text-right tabular-nums font-bold ${item.avg_return_pct >= 0 ? "text-green-600 dark:text-green-400" : "text-red-600 dark:text-red-400"}`}>
                                 {signedPct(item.avg_return_pct)}
                               </TableCell>
                               <TableCell className="text-right tabular-nums">
@@ -1033,7 +1067,7 @@ export function CyclicalSeasonalityView() {
                                     className={`text-right tabular-nums text-xs ${
                                       yr === oppData.current_year ? "bg-emerald-500/5 font-medium" : ""
                                     } ${
-                                      val == null ? "text-muted-foreground" : val >= 0 ? "text-green-600" : "text-red-600"
+                                      val == null ? "text-muted-foreground" : val >= 0 ? "text-green-600 dark:text-green-400" : "text-red-600 dark:text-red-400"
                                     }`}
                                   >
                                     {val != null ? signedPct(val) : "—"}
@@ -1041,14 +1075,14 @@ export function CyclicalSeasonalityView() {
                                 );
                               })}
                               <TableCell className="text-right tabular-nums border-l border-border">
-                                <div className={`font-medium ${item.next_month_avg_pct >= 0 ? "text-green-600" : "text-red-600"}`}>
+                                <div className={`font-medium ${item.next_month_avg_pct >= 0 ? "text-green-600 dark:text-green-400" : "text-red-600 dark:text-red-400"}`}>
                                   {signedPct(item.next_month_avg_pct)}
                                 </div>
                                 <div className="text-[11px] text-muted-foreground">
                                   {item.next_month_win_rate}% win
                                 </div>
                               </TableCell>
-                              <TableCell className={`text-right tabular-nums font-semibold ${item.outlook_3m_pct >= 0 ? "text-green-600" : "text-red-600"}`}>
+                              <TableCell className={`text-right tabular-nums font-semibold ${item.outlook_3m_pct >= 0 ? "text-green-600 dark:text-green-400" : "text-red-600 dark:text-red-400"}`}>
                                 {signedPct(item.outlook_3m_pct)}
                               </TableCell>
                               <TableCell className="text-right" onClick={(e) => e.stopPropagation()}>
@@ -1075,6 +1109,7 @@ export function CyclicalSeasonalityView() {
                         })}
                       </TableBody>
                     </Table>
+                    </div>
                   )}
                 </CardContent>
               </Card>
@@ -1148,9 +1183,14 @@ export function CyclicalSeasonalityView() {
           </Card>
 
           {monthlyError && (
-            <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-700 dark:text-red-300 flex items-center gap-2">
-              <AlertCircle className="h-4 w-4 shrink-0" />
-              <span>Monthly Seasonality: {monthlyError}</span>
+            <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-700 dark:text-red-300 flex flex-wrap items-center justify-between gap-2">
+              <span className="flex items-center gap-2">
+                <AlertCircle className="h-4 w-4 shrink-0" />
+                <span>Monthly Seasonality: {monthlyError}</span>
+              </span>
+              <Button size="sm" variant="outline" className="h-7 text-xs" onClick={handleAnalyze} disabled={loading}>
+                Retry
+              </Button>
             </div>
           )}
 
@@ -1187,7 +1227,7 @@ export function CyclicalSeasonalityView() {
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                   <div className="p-2.5 rounded-lg bg-background/80 border border-border">
                     <p className="text-[11px] text-muted-foreground">{cy.year} YTD Return</p>
-                    <p className={`text-lg font-bold ${cy.ytd_return_pct >= 0 ? "text-green-600" : "text-red-600"}`}>
+                    <p className={`text-lg font-bold ${cy.ytd_return_pct >= 0 ? "text-green-600 dark:text-green-400" : "text-red-600 dark:text-red-400"}`}>
                       {signedPct(cy.ytd_return_pct)}
                     </p>
                     <p className="text-[11px] text-muted-foreground">₹{cy.start_price} → ₹{cy.latest_price}</p>
@@ -1195,15 +1235,15 @@ export function CyclicalSeasonalityView() {
                   <div className="p-2.5 rounded-lg bg-background/80 border border-border">
                     <p className="text-[11px] text-muted-foreground">Green vs Red Months</p>
                     <p className="text-lg font-bold">
-                      <span className="text-green-600">{cy.positive_months}</span>
+                      <span className="text-green-600 dark:text-green-400">{cy.positive_months}</span>
                       <span className="text-muted-foreground mx-1">/</span>
-                      <span className="text-red-600">{cy.negative_months}</span>
+                      <span className="text-red-600 dark:text-red-400">{cy.negative_months}</span>
                     </p>
                     <p className="text-[11px] text-muted-foreground">in {cy.year}</p>
                   </div>
                   <div className="p-2.5 rounded-lg bg-background/80 border border-border">
                     <p className="text-[11px] text-muted-foreground">Best Month ({cy.year})</p>
-                    <p className="text-lg font-bold text-green-600">
+                    <p className="text-lg font-bold text-green-600 dark:text-green-400">
                       {cy.best_month ? `${cy.best_month.month_name} ${signedPct(cy.best_month.return_pct)}` : "—"}
                     </p>
                     <p className="text-[11px] text-muted-foreground">
@@ -1212,7 +1252,7 @@ export function CyclicalSeasonalityView() {
                   </div>
                   <div className="p-2.5 rounded-lg bg-background/80 border border-border">
                     <p className="text-[11px] text-muted-foreground">Worst Month ({cy.year})</p>
-                    <p className="text-lg font-bold text-red-600">
+                    <p className="text-lg font-bold text-red-600 dark:text-red-400">
                       {cy.worst_month ? `${cy.worst_month.month_name} ${signedPct(cy.worst_month.return_pct)}` : "—"}
                     </p>
                     <p className="text-[11px] text-muted-foreground">
@@ -1226,7 +1266,7 @@ export function CyclicalSeasonalityView() {
                   <div className="grid grid-cols-3 sm:grid-cols-6 lg:grid-cols-12 gap-1.5">
                     {cy.months.map((cm) => {
                       const pos = cm.return_pct >= 0;
-                      const isCurMonth = cm.month === new Date().getMonth() + 1;
+                      const isCurMonth = cm.month === currentMonthNum;
                       return (
                         <div
                           key={cm.month}
@@ -1241,7 +1281,7 @@ export function CyclicalSeasonalityView() {
                             <span>{cm.month_name}</span>
                             {isCurMonth && <span className="h-1.5 w-1.5 rounded-full bg-blue-500" />}
                           </div>
-                          <div className={`text-xs font-bold ${pos ? "text-green-600" : "text-red-600"}`}>
+                          <div className={`text-xs font-bold ${pos ? "text-green-600 dark:text-green-400" : "text-red-600 dark:text-red-400"}`}>
                             {signedPct(cm.return_pct)}
                           </div>
                         </div>
@@ -1275,30 +1315,37 @@ export function CyclicalSeasonalityView() {
                 </CardTitle>
               </CardHeader>
               <CardContent className="space-y-4">
-                {/* Bar chart style visualization */}
-                <div className="grid grid-cols-12 gap-1 mb-2">
-                  {(monthlyData.months || []).map((m) => {
-                    const maxAbs = Math.max(...monthlyData.months.map((x) => Math.abs(x.avg_return_pct)), 1);
-                    const height = Math.max(20, (Math.abs(m.avg_return_pct) / maxAbs) * 80);
-                    const isPositive = m.avg_return_pct >= 0;
-                    return (
-                      <div key={m.month} className="flex flex-col items-center">
-                        <div className="h-24 flex items-end justify-center w-full">
-                          <div
-                            className={`w-full rounded-t ${isPositive ? "bg-green-400" : "bg-red-400"}`}
-                            style={{ height: `${height}%` }}
-                            title={`${m.month_name}: ${signedPct(m.avg_return_pct)} avg, ${m.win_rate}% win rate${
-                              m.current_year_return_pct != null ? ` · ${cy?.year || currentYear}: ${signedPct(m.current_year_return_pct)}` : ""
-                            }`}
-                          />
+                {/* Diverging zero-baseline bar chart */}
+                <div className="overflow-x-auto pb-1">
+                  <div className="grid grid-cols-12 gap-1 min-w-[560px]">
+                    {(monthlyData.months || []).map((m) => {
+                      const maxAbs = Math.max(...monthlyData.months.map((x) => Math.abs(x.avg_return_pct)), 1);
+                      const barPct = Math.max(8, (Math.abs(m.avg_return_pct) / maxAbs) * 100);
+                      const isPositive = m.avg_return_pct >= 0;
+                      const tip = `${m.month_name}: ${signedPct(m.avg_return_pct)} avg, ${m.win_rate}% win rate${
+                        m.current_year_return_pct != null ? ` · ${cy?.year || currentYear}: ${signedPct(m.current_year_return_pct)}` : ""
+                      }`;
+                      return (
+                        <div key={m.month} className="flex flex-col items-center" title={tip}>
+                          <div className="h-14 flex items-end justify-center w-full">
+                            {isPositive && (
+                              <div className="w-full max-w-[36px] rounded-t bg-emerald-500/80 dark:bg-emerald-400/80" style={{ height: `${barPct}%` }} />
+                            )}
+                          </div>
+                          <div className="w-full border-t border-border/80" />
+                          <div className="h-14 flex items-start justify-center w-full">
+                            {!isPositive && (
+                              <div className="w-full max-w-[36px] rounded-b bg-rose-500/80 dark:bg-rose-400/80" style={{ height: `${barPct}%` }} />
+                            )}
+                          </div>
+                          <span className="text-[11px] mt-1 font-medium">{m.month_name}</span>
+                          <span className={`text-[11px] tabular-nums ${isPositive ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                            {signedPct(m.avg_return_pct)}
+                          </span>
                         </div>
-                        <span className="text-xs mt-1 font-medium">{m.month_name}</span>
-                        <span className={`text-xs ${isPositive ? "text-green-600" : "text-red-600"}`}>
-                          {signedPct(m.avg_return_pct)}
-                        </span>
-                      </div>
-                    );
-                  })}
+                      );
+                    })}
+                  </div>
                 </div>
 
                 {/* Insight */}
@@ -1413,8 +1460,9 @@ export function CyclicalSeasonalityView() {
                       ? monthlyData.years_list
                       : [cyYear];
                   return (
-                    <Table>
-                      <TableHeader>
+                    <div className="overflow-x-auto">
+                      <Table className="min-w-[680px]">
+                        <TableHeader className="sticky top-0 z-10 bg-card">
                         <TableRow>
                           <TableHead>Month</TableHead>
                           {tableYears.map((yr) => {
@@ -1444,10 +1492,10 @@ export function CyclicalSeasonalityView() {
                       </TableHeader>
                       <TableBody>
                         {(monthlyData.months || []).map((m) => (
-                          <TableRow key={m.month} className={m.month === new Date().getMonth() + 1 ? "bg-blue-50 dark:bg-blue-950/20" : ""}>
+                          <TableRow key={m.month} className={m.month === currentMonthNum ? "bg-blue-50 dark:bg-blue-950/20" : ""}>
                             <TableCell className="font-medium">
                               {m.month_name}
-                              {m.month === new Date().getMonth() + 1 && (
+                              {m.month === currentMonthNum && (
                                 <Badge className="ml-2 bg-blue-100 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300 text-xs">
                                   Current
                                 </Badge>
@@ -1467,8 +1515,8 @@ export function CyclicalSeasonalityView() {
                                     val == null
                                       ? "text-muted-foreground"
                                       : val >= 0
-                                        ? "text-green-600"
-                                        : "text-red-600"
+                                        ? "text-green-600 dark:text-green-400"
+                                        : "text-red-600 dark:text-red-400"
                                   }`}
                                 >
                                   {val != null ? signedPct(val) : "—"}
@@ -1478,7 +1526,7 @@ export function CyclicalSeasonalityView() {
                             {!isYtdScope && (
                               <TableCell
                                 className={`text-right tabular-nums font-semibold border-l border-border bg-muted/20 ${
-                                  m.avg_return_pct >= 0 ? "text-green-600" : "text-red-600"
+                                  m.avg_return_pct >= 0 ? "text-green-600 dark:text-green-400" : "text-red-600 dark:text-red-400"
                                 }`}
                               >
                                 {signedPct(m.avg_return_pct)}
@@ -1498,8 +1546,8 @@ export function CyclicalSeasonalityView() {
                               </TableCell>
                             )}
                             <TableCell className="text-right tabular-nums">{m.win_rate}%</TableCell>
-                            <TableCell className="text-right tabular-nums text-green-600">{signedPct(m.best_return)}</TableCell>
-                            <TableCell className="text-right tabular-nums text-red-600">{signedPct(m.worst_return)}</TableCell>
+                            <TableCell className="text-right tabular-nums text-green-600 dark:text-green-400">{signedPct(m.best_return)}</TableCell>
+                            <TableCell className="text-right tabular-nums text-red-600 dark:text-red-400">{signedPct(m.worst_return)}</TableCell>
                             <TableCell>
                               <Badge variant="outline" className={signalColors[m.signal] || ""}>{m.signal}</Badge>
                             </TableCell>
@@ -1507,6 +1555,7 @@ export function CyclicalSeasonalityView() {
                         ))}
                       </TableBody>
                     </Table>
+                    </div>
                   );
                 })()}
               </CardContent>
@@ -1532,7 +1581,7 @@ export function CyclicalSeasonalityView() {
                     <Card key={d.day} className={d.avg_return_pct >= 0 ? "border-green-200 bg-green-50/50 dark:border-green-800 dark:bg-green-950/20" : "border-red-200 bg-red-50/50 dark:border-red-800 dark:bg-red-950/20"}>
                       <CardContent className="p-3 text-center">
                         <p className="font-medium text-sm">{d.day_name}</p>
-                        <p className={`text-lg font-bold ${d.avg_return_pct >= 0 ? "text-green-600" : "text-red-600"}`}>
+                        <p className={`text-lg font-bold ${d.avg_return_pct >= 0 ? "text-green-600 dark:text-green-400" : "text-red-600 dark:text-red-400"}`}>
                           {d.avg_return_pct >= 0 ? "+" : ""}{d.avg_return_pct}%
                         </p>
                         <p className="text-xs text-muted-foreground">Win: {d.win_rate}% ({d.sample_size} days)</p>
@@ -1568,15 +1617,24 @@ export function CyclicalSeasonalityView() {
                     <label className="text-xs text-muted-foreground mb-1 block">Sell Months</label>
                     <Input value={sellMonths} onChange={(e) => setSellMonths(e.target.value)} placeholder="e.g., 3,12" className="w-40" />
                   </div>
-                  <Button onClick={handleBacktest} variant="outline">Backtest Strategy</Button>
+                  <Button onClick={handleBacktest} variant="outline" disabled={backtestBusy}>
+                    {backtestBusy && <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" />}
+                    Backtest Strategy
+                  </Button>
                 </div>
+
+                {backtestResult?.error && (
+                  <div className="rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-700 dark:text-rose-300">
+                    {backtestResult.error}
+                  </div>
+                )}
 
                 {backtestResult && !backtestResult.error && (
                   <div className="space-y-3">
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                       <div className="p-3 rounded-lg bg-muted/50 text-center">
                         <p className="text-xs text-muted-foreground">Total Return</p>
-                        <p className={`text-xl font-bold ${backtestResult.total_return_pct >= 0 ? "text-green-600" : "text-red-600"}`}>
+                        <p className={`text-xl font-bold ${backtestResult.total_return_pct >= 0 ? "text-green-600 dark:text-green-400" : "text-red-600 dark:text-red-400"}`}>
                           {backtestResult.total_return_pct >= 0 ? "+" : ""}{backtestResult.total_return_pct}%
                         </p>
                       </div>
@@ -1590,16 +1648,17 @@ export function CyclicalSeasonalityView() {
                       </div>
                       <div className="p-3 rounded-lg bg-muted/50 text-center">
                         <p className="text-xs text-muted-foreground">Avg Per Trade</p>
-                        <p className={`text-xl font-bold ${backtestResult.avg_return_per_trade >= 0 ? "text-green-600" : "text-red-600"}`}>
+                        <p className={`text-xl font-bold ${backtestResult.avg_return_per_trade >= 0 ? "text-green-600 dark:text-green-400" : "text-red-600 dark:text-red-400"}`}>
                           {backtestResult.avg_return_per_trade >= 0 ? "+" : ""}{backtestResult.avg_return_per_trade}%
                         </p>
                       </div>
                     </div>
-                    <Table>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead>Entry</TableHead>
-                          <TableHead>Exit</TableHead>
+                    <div className="overflow-x-auto">
+                      <Table className="min-w-[540px]">
+                        <TableHeader className="sticky top-0 z-10 bg-card">
+                          <TableRow>
+                            <TableHead>Entry</TableHead>
+                            <TableHead>Exit</TableHead>
                           <TableHead className="text-right">Entry Price</TableHead>
                           <TableHead className="text-right">Exit Price</TableHead>
                           <TableHead className="text-right">P&amp;L</TableHead>
@@ -1613,7 +1672,7 @@ export function CyclicalSeasonalityView() {
                             <TableCell>{t.exit_date}</TableCell>
                             <TableCell className="text-right">₹{t.entry_price}</TableCell>
                             <TableCell className="text-right">₹{t.exit_price}</TableCell>
-                            <TableCell className={`text-right ${t.pnl_pct >= 0 ? "text-green-600" : "text-red-600"}`}>
+                            <TableCell className={`text-right ${t.pnl_pct >= 0 ? "text-green-600 dark:text-green-400" : "text-red-600 dark:text-red-400"}`}>
                               {t.pnl_pct >= 0 ? "+" : ""}{t.pnl_pct}%
                             </TableCell>
                             <TableCell>
@@ -1625,6 +1684,7 @@ export function CyclicalSeasonalityView() {
                         ))}
                       </TableBody>
                     </Table>
+                    </div>
                   </div>
                 )}
               </CardContent>
@@ -1677,22 +1737,27 @@ export function CyclicalSeasonalityView() {
           </Card>
 
           {sectorError && (
-            <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-700 dark:text-red-300 flex items-center gap-2">
-              <AlertCircle className="h-4 w-4 shrink-0" />
-              <span>{sectorError}</span>
+            <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-700 dark:text-red-300 flex flex-wrap items-center justify-between gap-2">
+              <span className="flex items-center gap-2">
+                <AlertCircle className="h-4 w-4 shrink-0" />
+                <span>{sectorError}</span>
+              </span>
+              <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => void handleSectorScan(sectorHorizon)} disabled={sectorLoading}>
+                Retry
+              </Button>
             </div>
           )}
 
           {sectorData && (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
               {(sectorData.sectors || []).map((s, i: number) => (
-                <Card key={s.sector} className={i < 3 ? "border-green-200" : i >= sectorData.sectors.length - 3 ? "border-red-200" : ""}>
+                <Card key={s.sector} className={i < 3 ? "border-emerald-300 dark:border-emerald-800" : i >= sectorData.sectors.length - 3 ? "border-rose-300 dark:border-rose-800" : ""}>
                   <CardContent className="p-4">
                     <div className="flex items-center justify-between mb-2">
                       <h3 className="font-semibold">{s.sector}</h3>
                       <Badge variant="outline" className={signalColors[s.signal] || ""}>{s.signal}</Badge>
                     </div>
-                    <p className={`text-2xl font-bold ${s.avg_return_pct >= 0 ? "text-green-600" : "text-red-600"}`}>
+                    <p className={`text-2xl font-bold ${s.avg_return_pct >= 0 ? "text-green-600 dark:text-green-400" : "text-red-600 dark:text-red-400"}`}>
                       {s.avg_return_pct >= 0 ? "+" : ""}{s.avg_return_pct}%
                     </p>
                     <p className="text-xs text-muted-foreground mt-1">

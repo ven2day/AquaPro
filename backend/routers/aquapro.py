@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import threading
+import time
+
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
@@ -12,6 +15,9 @@ from backend.db import list_positions
 from backend.quant_risk import compute_risk_position_size
 
 router = APIRouter(prefix="/api/aquapro", tags=["aquapro"])
+
+_PORT_PROT_LOCK = threading.Lock()
+_PORT_PROT_CACHE: dict[tuple, tuple[float, dict]] = {}
 
 
 class ProtectionEvalRequest(BaseModel):
@@ -118,10 +124,23 @@ def eval_protection(req: ProtectionEvalRequest):
 @router.get("/protection/portfolio")
 def evaluate_portfolio_protection(enforce_hard_stop: bool = False, hard_stop_loss_pct: float = 15.0):
     positions = list_positions()
+    active_positions = [p for p in positions if float(p.get("quantity", 0) or 0) > 0]
+    pos_sig = tuple(
+        sorted(
+            (str(p.get("tradingsymbol")), round(float(p.get("quantity") or 0), 4), round(float(p.get("average_price") or 0), 2), round(float(p.get("last_price") or 0), 2))
+            for p in active_positions
+        )
+    )
+    ck = (pos_sig, bool(enforce_hard_stop), round(float(hard_stop_loss_pct), 2))
+    now_m = time.monotonic()
+    with _PORT_PROT_LOCK:
+        hit = _PORT_PROT_CACHE.get(ck)
+        if hit and now_m < hit[0]:
+            return hit[1]
+
     intel = PositionIntel()
     market = _get_regime_safe()
 
-    active_positions = [p for p in positions if float(p.get("quantity", 0) or 0) > 0]
     if active_positions:
         try:
             from backend.market_cache import prefetch_histories
@@ -168,12 +187,18 @@ def evaluate_portfolio_protection(enforce_hard_stop: bool = False, hard_stop_los
         }
         for c in classified
     ]
-    return {
+    payload = {
         "market": market,
         "sector_health": sec_health,
         "holdings_count": len(classified),
         "evaluations": decisions,
     }
+    with _PORT_PROT_LOCK:
+        _PORT_PROT_CACHE[ck] = (time.monotonic() + 60.0, payload)
+        if len(_PORT_PROT_CACHE) > 32:
+            oldest = min(_PORT_PROT_CACHE, key=lambda k: _PORT_PROT_CACHE[k][0])
+            _PORT_PROT_CACHE.pop(oldest, None)
+    return payload
 
 
 @router.get("/council/weights")

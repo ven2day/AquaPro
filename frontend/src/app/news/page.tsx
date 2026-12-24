@@ -60,7 +60,14 @@ function NewsPageInner() {
   const [newsError, setNewsError] = useState<string | null>(null);
   const [sources, setSources] = useState<NewsSources | null>(null);
   const [sourcesError, setSourcesError] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState(urlTab === "sentiment" ? "sentiment" : urlTab === "sources" ? "sources" : "feed");
+  const [manualTab, setManualTab] = useState<string | null>(null);
+  const [trackedUrlTab, setTrackedUrlTab] = useState<string | null>(urlTab);
+  if (urlTab !== trackedUrlTab) {
+    setTrackedUrlTab(urlTab);
+    setManualTab(urlTab === "sentiment" ? "sentiment" : urlTab === "sources" ? "sources" : null);
+  }
+  const activeTab = manualTab ?? (urlTab === "sentiment" ? "sentiment" : urlTab === "sources" ? "sources" : "feed");
+  const setActiveTab = (next: string) => setManualTab(next);
   const [saving, setSaving] = useState(false);
   const [newQuery, setNewQuery] = useState("");
 
@@ -109,13 +116,27 @@ function NewsPageInner() {
   const [newFeedUrl, setNewFeedUrl] = useState("");
 
   const addRssFeed = () => {
+    if (!sources) return;
     const name = newFeedName.trim();
     const url = newFeedUrl.trim();
-    if (!name || !url) return;
-    const key = name.toLowerCase().replace(/[^a-z0-9]+/g, "_");
+    if (!name || !url) {
+      toast.error("Feed name and URL are required");
+      return;
+    }
+    if (!safeExternalUrl(url)) {
+      toast.error("Feed URL must start with http:// or https://");
+      return;
+    }
+    const baseKey = name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "") || "feed";
+    let key = baseKey;
+    let suffix = 2;
+    while (sources.rss_feeds[key]) {
+      key = `${baseKey}_${suffix}`;
+      suffix += 1;
+    }
     setSources({
-      ...sources!,
-      rss_feeds: { ...sources!.rss_feeds, [key]: { name, url, enabled: true } },
+      ...sources,
+      rss_feeds: { ...sources.rss_feeds, [key]: { name, url, enabled: true } },
     });
     setNewFeedName("");
     setNewFeedUrl("");
@@ -123,24 +144,26 @@ function NewsPageInner() {
   };
 
   const removeRssFeed = (key: string) => {
-    const updated = { ...sources!.rss_feeds };
+    if (!sources) return;
+    const updated = { ...sources.rss_feeds };
     delete updated[key];
-    setSources({ ...sources!, rss_feeds: updated });
+    setSources({ ...sources, rss_feeds: updated });
   };
 
   const addYfQuery = () => {
-    if (!newQuery.trim()) return;
+    if (!sources || !newQuery.trim()) return;
     setSources({
-      ...sources!,
-      yf_queries: [...(sources!.yf_queries || []), newQuery.trim()],
+      ...sources,
+      yf_queries: [...(sources.yf_queries || []), newQuery.trim()],
     });
     setNewQuery("");
   };
 
   const removeYfQuery = (i: number) => {
-    const updated = [...(sources!.yf_queries || [])];
+    if (!sources) return;
+    const updated = [...(sources.yf_queries || [])];
     updated.splice(i, 1);
-    setSources({ ...sources!, yf_queries: updated });
+    setSources({ ...sources, yf_queries: updated });
   };
 
   const saveSources = async () => {
@@ -149,7 +172,7 @@ function NewsPageInner() {
     try {
       await saveNewsSources({ rss_feeds: sources.rss_feeds, yf_queries: sources.yf_queries });
       toast.success("News sources saved");
-      loadNews();
+      void loadNews(true);
     } catch (e) {
       toast.error(errorMessage(e, "Failed to save"));
     } finally {
@@ -182,7 +205,7 @@ function NewsPageInner() {
       </div>
 
       <Tabs value={activeTab} onValueChange={setActiveTab}>
-        <TabsList>
+        <TabsList className="flex-wrap h-auto">
           <TabsTrigger value="feed" className="text-[11px] font-mono uppercase tracking-wide">
             Wire Feed ({articles.length})
           </TabsTrigger>
@@ -222,32 +245,37 @@ function NewsPageInner() {
             </Card>
           ) : (
             <div className="rounded-md border border-border/80 bg-card/95 divide-y divide-border/60 overflow-hidden">
-              {articles.map((a, i) => (
-                <div key={i} className="px-3 py-2 hover:bg-muted/30 transition-colors">
+              {articles.map((a, i) => {
+                const safeHref = safeExternalUrl(a.url);
+                const badgeCls =
+                  a.source_type === "rss"
+                    ? "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400 text-[9px] px-1.5 py-0"
+                    : a.source_type === "dhan"
+                      ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 text-[9px] px-1.5 py-0"
+                      : "border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-400 text-[9px] px-1.5 py-0";
+                return (
+                <div key={`${a.url || a.title}-${i}`} className="px-3 py-2 hover:bg-muted/30 transition-colors">
                   <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1">
                     <div className="flex items-center gap-2 shrink-0 font-mono">
-                      <Badge
-                        variant="outline"
-                        className={
-                          a.source_type === "rss"
-                            ? "border-amber-500/40 bg-amber-500/10 text-amber-500 text-[9px] px-1.5 py-0"
-                            : "border-sky-500/40 bg-sky-500/10 text-sky-400 text-[9px] px-1.5 py-0"
-                        }
-                      >
+                      <Badge variant="outline" className={badgeCls}>
                         <Rss className="h-2.5 w-2.5 mr-0.5" />
                         {a.source}
                       </Badge>
                     </div>
-                    <div className="flex-1 min-w-[240px]">
-                      <a
-                        href={safeExternalUrl(a.url)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="font-semibold text-xs hover:text-primary transition-colors group inline-flex items-start gap-1 leading-snug"
-                      >
-                        {a.title}
-                        <ExternalLink className="h-3 w-3 opacity-0 group-hover:opacity-100 transition-opacity shrink-0 mt-0.5" />
-                      </a>
+                    <div className="flex-1 min-w-0 sm:min-w-[240px]">
+                      {safeHref ? (
+                        <a
+                          href={safeHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="font-semibold text-xs hover:text-primary transition-colors group inline-flex items-start gap-1 leading-snug"
+                        >
+                          {a.title}
+                          <ExternalLink className="h-3 w-3 opacity-0 group-hover:opacity-100 transition-opacity shrink-0 mt-0.5" />
+                        </a>
+                      ) : (
+                        <span className="font-semibold text-xs leading-snug">{a.title}</span>
+                      )}
                       {a.summary && (
                         <p className="text-[11px] text-muted-foreground mt-0.5 line-clamp-2">{a.summary}</p>
                       )}
@@ -259,7 +287,8 @@ function NewsPageInner() {
                     )}
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </TabsContent>
@@ -280,7 +309,7 @@ function NewsPageInner() {
               {/* RSS Feeds */}
               <Card>
                 <CardHeader className="pb-3">
-                  <CardTitle className="text-base flex items-center justify-between">
+                  <CardTitle className="text-base flex flex-wrap items-center justify-between gap-2">
                     RSS Feeds
                     <Button size="sm" variant="outline" onClick={() => setAddingFeed((v) => !v)}>
                       <Plus className="h-3 w-3 mr-1" /> Add Feed

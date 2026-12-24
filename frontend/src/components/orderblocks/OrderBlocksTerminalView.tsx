@@ -5,11 +5,13 @@ import dynamic from "next/dynamic";
 import Link from "next/link";
 import {
   deleteTredyeConfig,
+  getDecisionBoard,
   getOrderBlockTerminal,
   openPaperTrade,
   saveTredyeConfig,
   testTredyeConnection,
 } from "@/lib/api";
+import type { DecisionBoardPayload } from "@/components/decision/DecisionVerdictBadge";
 import { useRecommendationWorkflowStore } from "@/lib/store";
 import {
   MosaicTile,
@@ -110,13 +112,20 @@ export function OrderBlocksTerminalView() {
   const [sizeItem, setSizeItem] = useState<OrderBlockItem | null>(null);
   const [tredyeModalOpen, setTredyeModalOpen] = useState<boolean>(false);
   const [paperBusyTicker, setPaperBusyTicker] = useState<string | null>(null);
+  const [deskMap, setDeskMap] = useState<DecisionBoardPayload["verdicts_map"]>({});
 
-  // Tredye connect form state
+  // Tredye connect form state (draft checkbox decoupled from applied query toggle)
   const [tdEmail, setTdEmail] = useState("");
   const [tdPassword, setTdPassword] = useState("");
   const [tdCookie, setTdCookie] = useState("");
-  const [tdEnabled, setTdEnabled] = useState(true);
+  const [useTredye, setUseTredye] = useState(true);
+  const [draftTdEnabled, setDraftTdEnabled] = useState(true);
   const [tdBusy, setTdBusy] = useState(false);
+
+  const openTredyeModal = () => {
+    setDraftTdEnabled(useTredye);
+    setTredyeModalOpen(true);
+  };
 
   const fetchTerminal = useCallback(
     async (forceRefresh = false) => {
@@ -141,7 +150,7 @@ export function OrderBlocksTerminalView() {
             min_quality: minQuality,
             top_n: 20,
             force_refresh: forceRefresh,
-            use_tredye: tdEnabled,
+            use_tredye: useTredye,
           },
           controller.signal,
         )) as OrderBlockTerminalResponse;
@@ -160,7 +169,7 @@ export function OrderBlocksTerminalView() {
         }
       }
     },
-    [activeUniverse, interval, sortMode, sideMode, sectorFilter, minAgree, minQuality, tdEnabled],
+    [activeUniverse, interval, sortMode, sideMode, sectorFilter, minAgree, minQuality, useTredye],
   );
 
   useEffect(() => {
@@ -171,35 +180,64 @@ export function OrderBlocksTerminalView() {
   }, [fetchTerminal]);
 
   useEffect(() => {
+    let active = true;
+    void getDecisionBoard(activeUniverse, 50000, false)
+      .then((res) => {
+        if (active) setDeskMap((res as DecisionBoardPayload)?.verdicts_map || {});
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [activeUniverse]);
+
+  useEffect(() => {
+    const onRefreshed = () => void fetchTerminal(false);
+    window.addEventListener("aquapro:data-refreshed", onRefreshed);
+    return () => window.removeEventListener("aquapro:data-refreshed", onRefreshed);
+  }, [fetchTerminal]);
+
+  useEffect(() => {
     if (!autoPoll) return;
     const id = window.setInterval(() => {
       if (document.visibilityState === "visible") {
         void fetchTerminal(false);
       }
-    }, 60_000);
+    }, 20_000);
     return () => window.clearInterval(id);
   }, [autoPoll, fetchTerminal]);
 
   const handleSaveTredye = async () => {
+    const hasEmailPass = Boolean(tdEmail.trim() && tdPassword);
+    const hasCookie = Boolean(tdCookie.trim());
+    if (draftTdEnabled && !data?.feeds?.tredye?.configured && !hasEmailPass && !hasCookie) {
+      toast.error("Enter Tredye email + password or a session cookie first.");
+      return;
+    }
     setTdBusy(true);
     try {
       await saveTredyeConfig({
         email: tdEmail.trim() || undefined,
         password: tdPassword || undefined,
         cookie: tdCookie.trim() || undefined,
-        enabled: tdEnabled,
+        enabled: draftTdEnabled,
       });
-      const tested = (await testTredyeConnection()) as {
-        ok: boolean;
-        matched_count: number;
-        tredye?: { last_error?: string };
-      };
-      if (tested.ok) {
-        toast.success(`Tredye connected (${tested.matched_count} live symbols)`);
+      setUseTredye(draftTdEnabled);
+      if (draftTdEnabled) {
+        const tested = (await testTredyeConnection()) as {
+          ok: boolean;
+          matched_count: number;
+          tredye?: { last_error?: string };
+        };
+        if (tested.ok) {
+          toast.success(`Tredye connected (${tested.matched_count} live symbols)`);
+        } else {
+          toast.info("Tredye settings saved", {
+            description: tested.tredye?.last_error || "Feed will auto-merge when reachable.",
+          });
+        }
       } else {
-        toast.info("Tredye settings saved", {
-          description: tested.tredye?.last_error || "Feed will auto-merge when reachable.",
-        });
+        toast.success("Disabled Tredye overlay");
       }
       setTdPassword("");
       setTredyeModalOpen(false);
@@ -240,7 +278,7 @@ export function OrderBlocksTerminalView() {
         source: "orderblocks_terminal",
         strategy: `OrderBlock (${interval.toUpperCase()})`,
         signal: isBull ? "BUY" : "SELL",
-        timeframe: interval === "4h" ? "4h" : "1d",
+        timeframe: interval === "1d" || interval === "4h" ? interval : "2h",
         score: Math.round(item.setup_score) / 10,
         confidence:
           item.setup_score >= 70 ? "HIGH" : item.setup_score >= 50 ? "MEDIUM" : "LOW",
@@ -483,7 +521,7 @@ export function OrderBlocksTerminalView() {
             type="button"
             variant="outline"
             size="sm"
-            onClick={() => setTredyeModalOpen(true)}
+            onClick={openTredyeModal}
             className={`h-7 px-2 text-[11px] gap-1 ${
               (data?.feeds?.tredye?.matched_symbols || 0) > 0
                 ? "border-sky-500/45 bg-sky-500/10 text-sky-700 dark:text-sky-300"
@@ -635,6 +673,19 @@ export function OrderBlocksTerminalView() {
               <code>S1</code> sits <code>0.5×ATR</code> past the far edge of the institutional OB box. Click any tile or ticket to open the Inspector Card and launch a Paper Trade or Full Chart.
             </p>
           </div>
+        </div>
+      )}
+
+      {/* Persistent Error Banner when stale data is already on screen */}
+      {data && fetchError && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs text-rose-700 dark:text-rose-300">
+          <span className="flex items-center gap-1.5">
+            <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+            {fetchError} (showing last loaded scan)
+          </span>
+          <Button type="button" size="sm" variant="outline" className="h-6 px-2 text-[11px]" onClick={() => void fetchTerminal(true)}>
+            Retry
+          </Button>
         </div>
       )}
 
@@ -1058,6 +1109,7 @@ export function OrderBlocksTerminalView() {
         rank={inspectRankInfo.rank}
         totalSide={inspectRankInfo.totalSide}
         paperBusy={inspectItem ? paperBusyTicker === inspectItem.ticker : false}
+        deskVerdict={inspectItem ? deskMap[inspectItem.ticker.toUpperCase()] ?? null : null}
         onClose={() => setInspectItem(null)}
         onOpenFullChart={(it) => setChartItem(it)}
         onOpenPaperTrade={(it) => void handleOpenPaper(it)}
@@ -1082,7 +1134,7 @@ export function OrderBlocksTerminalView() {
             if (!open) setChartItem(null);
           }}
           symbol={chartItem.ticker}
-          defaultInterval={interval === "4h" ? "4h" : interval === "1h" ? "2h" : "1d"}
+          defaultInterval={interval}
           defaultPeriod={interval === "1d" ? "6mo" : "1mo"}
           subtitle={`${chartItem.name} · ${chartItem.sector} · ${chartItem.aligned_side}`}
           tradePlanLines={{
@@ -1170,8 +1222,8 @@ export function OrderBlocksTerminalView() {
             <label className="flex items-center gap-2 pt-1 cursor-pointer">
               <input
                 type="checkbox"
-                checked={tdEnabled}
-                onChange={(e) => setTdEnabled(e.target.checked)}
+                checked={draftTdEnabled}
+                onChange={(e) => setDraftTdEnabled(e.target.checked)}
                 className="rounded border-border"
               />
               <span>Enable Tredye order-flow overlay when available</span>

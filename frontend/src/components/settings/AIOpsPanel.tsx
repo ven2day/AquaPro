@@ -6,11 +6,10 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { errorMessage, formatISTDateTime } from "@/lib/utils";
 import { toast } from "sonner";
-import { Cpu, RefreshCw, RotateCcw, ShieldAlert } from "lucide-react";
+import { AlertCircle, Cpu, Loader2, RefreshCw, RotateCcw, ShieldAlert } from "lucide-react";
 
 interface AIOpsBudget {
   limit_usd: number;
@@ -72,18 +71,25 @@ interface AIOpsSummaryResponse {
 
 export function AIOpsPanel() {
   const [summary, setSummary] = useState<AIOpsSummaryResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [limitInput, setLimitInput] = useState("30");
   const [hardStop, setHardStop] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [resetting, setResetting] = useState(false);
 
   const loadSummary = useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
     try {
       const res = (await getAIOpsSummary(100)) as AIOpsSummaryResponse;
       setSummary(res);
       setLimitInput(String(res.budget.limit_usd));
       setHardStop(res.budget.hard_stop_on_limit);
-    } catch {
-      /* ignore transient fetch failures */
+    } catch (e) {
+      setLoadError(errorMessage(e, "Failed to load AI Ops summary"));
+    } finally {
+      setLoading(false);
     }
   }, []);
 
@@ -104,7 +110,11 @@ export function AIOpsPanel() {
         hard_stop_on_limit: hardStop,
       });
       await loadSummary();
-      toast.success(`AI Ops budget updated ($${parsedLimit.toFixed(2)} USD)`);
+      toast.success(
+        parsedLimit === 0 && hardStop
+          ? "AI Ops cap set to $0.00 — all paid LLM calls will be blocked"
+          : `AI Ops budget updated ($${parsedLimit.toFixed(2)} USD)`,
+      );
     } catch (e) {
       toast.error(errorMessage(e, "Failed to save AI Ops budget"));
     } finally {
@@ -114,12 +124,15 @@ export function AIOpsPanel() {
 
   const handleReset = async () => {
     if (!window.confirm("Clear all AI Ops call history and monthly cost ledger entries?")) return;
+    setResetting(true);
     try {
       await resetAIOpsLedger();
       await loadSummary();
       toast.success("AI Ops ledger cleared");
     } catch (e) {
       toast.error(errorMessage(e, "Failed to reset AI Ops ledger"));
+    } finally {
+      setResetting(false);
     }
   };
 
@@ -136,7 +149,7 @@ export function AIOpsPanel() {
       <CardHeader className="pb-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <CardTitle className="text-base flex items-center gap-2">
+            <CardTitle className="text-base flex flex-wrap items-center gap-2">
               <Cpu className="h-4 w-4 text-primary" />
               AI Ops &amp; USD Budget Tracker
               {b && (
@@ -159,12 +172,12 @@ export function AIOpsPanel() {
             </CardDescription>
           </div>
           <div className="flex items-center gap-1.5">
-            <Button type="button" size="sm" variant="outline" className="h-7 gap-1 text-xs" onClick={() => void loadSummary()}>
-              <RefreshCw className="h-3 w-3" />
+            <Button type="button" size="sm" variant="outline" className="h-7 gap-1 text-xs" onClick={() => void loadSummary()} disabled={loading}>
+              <RefreshCw className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} />
               Refresh
             </Button>
-            <Button type="button" size="sm" variant="ghost" className="h-7 gap-1 text-xs text-muted-foreground" onClick={() => void handleReset()}>
-              <RotateCcw className="h-3 w-3" />
+            <Button type="button" size="sm" variant="ghost" className="h-7 gap-1 text-xs text-muted-foreground" onClick={() => void handleReset()} disabled={resetting || loading}>
+              {resetting ? <Loader2 className="h-3 w-3 animate-spin" /> : <RotateCcw className="h-3 w-3" />}
               Reset
             </Button>
           </div>
@@ -172,6 +185,31 @@ export function AIOpsPanel() {
       </CardHeader>
 
       <CardContent className="space-y-3">
+        {loading && !summary && (
+          <div className="py-6 flex items-center justify-center gap-2 text-xs text-muted-foreground">
+            <Loader2 className="h-4 w-4 animate-spin" />
+            Loading AI Ops ledger...
+          </div>
+        )}
+        {loadError && !summary && (
+          <div className="rounded-md border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-700 dark:text-rose-300 flex flex-wrap items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              {loadError}
+            </span>
+            <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => void loadSummary()}>
+              Retry
+            </Button>
+          </div>
+        )}
+        {loadError && summary && (
+          <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300 flex flex-wrap items-center justify-between gap-2">
+            <span>Showing stale ledger — {loadError}</span>
+            <Button size="sm" variant="outline" className="h-6 px-2 text-[11px]" onClick={() => void loadSummary()}>
+              Retry
+            </Button>
+          </div>
+        )}
         {summary && b && (
           <>
             {/* Budget Cards & Progress Bar */}
@@ -243,33 +281,40 @@ export function AIOpsPanel() {
                 {saving ? "Saving…" : "Save Cap"}
               </Button>
             </div>
+            {Number(limitInput) === 0 && hardStop && (
+              <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                Warning: $0.00 cap with hard-stop enabled will block all paid LLM calls.
+              </p>
+            )}
 
             {/* Breakdown by Model */}
             {summary.by_model.length > 0 && (
               <div>
                 <p className="text-xs font-semibold mb-1">Spend by Model</p>
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead className="h-8 text-xs">Model</TableHead>
-                      <TableHead className="h-8 text-xs text-right">Calls</TableHead>
-                      <TableHead className="h-8 text-xs text-right">Input</TableHead>
-                      <TableHead className="h-8 text-xs text-right">Output</TableHead>
-                      <TableHead className="h-8 text-xs text-right">Cost (USD)</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {summary.by_model.map((m) => (
-                      <TableRow key={m.model}>
-                        <TableCell className="py-1.5 text-xs font-mono">{m.model}</TableCell>
-                        <TableCell className="py-1.5 text-xs text-right tabular-nums">{m.calls}</TableCell>
-                        <TableCell className="py-1.5 text-xs text-right tabular-nums">{m.tokens_in.toLocaleString()}</TableCell>
-                        <TableCell className="py-1.5 text-xs text-right tabular-nums">{m.tokens_out.toLocaleString()}</TableCell>
-                        <TableCell className="py-1.5 text-xs text-right font-semibold tabular-nums">${m.cost_usd.toFixed(6)}</TableCell>
+                <div className="overflow-x-auto rounded-md border border-border">
+                  <Table className="min-w-[460px]">
+                    <TableHeader className="sticky top-0 z-10 bg-card">
+                      <TableRow>
+                        <TableHead className="h-8 text-xs">Model</TableHead>
+                        <TableHead className="h-8 text-xs text-right">Calls</TableHead>
+                        <TableHead className="h-8 text-xs text-right">Input</TableHead>
+                        <TableHead className="h-8 text-xs text-right">Output</TableHead>
+                        <TableHead className="h-8 text-xs text-right">Cost (USD)</TableHead>
                       </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
+                    </TableHeader>
+                    <TableBody>
+                      {summary.by_model.map((m) => (
+                        <TableRow key={m.model}>
+                          <TableCell className="py-1.5 text-xs font-mono">{m.model}</TableCell>
+                          <TableCell className="py-1.5 text-xs text-right tabular-nums">{m.calls}</TableCell>
+                          <TableCell className="py-1.5 text-xs text-right tabular-nums">{m.tokens_in.toLocaleString()}</TableCell>
+                          <TableCell className="py-1.5 text-xs text-right tabular-nums">{m.tokens_out.toLocaleString()}</TableCell>
+                          <TableCell className="py-1.5 text-xs text-right font-semibold tabular-nums">${m.cost_usd.toFixed(6)}</TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
               </div>
             )}
 
@@ -281,9 +326,9 @@ export function AIOpsPanel() {
             ) : (
               <div>
                 <p className="text-xs font-semibold mb-1">Recent Calls ({summary.recent_calls.length})</p>
-                <ScrollArea className="h-[220px] rounded-md border border-border">
-                  <Table>
-                    <TableHeader>
+                <div className="max-h-[260px] overflow-auto rounded-md border border-border">
+                  <Table className="min-w-[680px]">
+                    <TableHeader className="sticky top-0 z-10 bg-card">
                       <TableRow>
                         <TableHead className="h-8 text-xs">Time (IST)</TableHead>
                         <TableHead className="h-8 text-xs">Operation</TableHead>
@@ -309,7 +354,7 @@ export function AIOpsPanel() {
                             ${c.cost_usd.toFixed(6)}
                           </TableCell>
                           <TableCell className="py-1.5 text-xs text-right tabular-nums">
-                            {c.latency_ms !== null ? `${Math.round(c.latency_ms)}ms` : "-"}
+                            {c.latency_ms != null ? `${Math.round(c.latency_ms)}ms` : "-"}
                           </TableCell>
                           <TableCell className="py-1.5 text-xs">
                             <Badge variant="outline" className="text-[10px]">
@@ -320,7 +365,7 @@ export function AIOpsPanel() {
                       ))}
                     </TableBody>
                   </Table>
-                </ScrollArea>
+                </div>
               </div>
             )}
           </>

@@ -24,7 +24,7 @@ function Tabs({
 }
 
 const tabsListVariants = cva(
-  "group/tabs-list inline-flex w-fit items-center justify-center rounded-md border border-border/80 p-0.5 text-muted-foreground group-data-horizontal/tabs:min-h-7 group-data-vertical/tabs:h-fit group-data-vertical/tabs:flex-col data-[variant=line]:rounded-none data-[variant=line]:border-0",
+  "group/tabs-list inline-flex w-fit max-w-full overflow-x-auto items-center justify-start rounded-md border border-border/80 p-0.5 text-muted-foreground group-data-horizontal/tabs:min-h-7 group-data-vertical/tabs:h-fit group-data-vertical/tabs:flex-col data-[variant=line]:rounded-none data-[variant=line]:border-0",
   {
     variants: {
       variant: {

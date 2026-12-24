@@ -13,16 +13,22 @@ import { logout, getAIOpsSummary } from "@/lib/api";
 import { useVisibleInterval } from "@/hooks/useVisibleInterval";
 import { toast } from "sonner";
 import {
+  Activity,
   Briefcase,
+  ChevronDown,
   Compass,
   FlaskConical,
   Home,
+  Layers,
+  List,
   LogOut,
   Menu,
   Newspaper,
   Radar,
   Radio,
   Settings,
+  ShieldCheck,
+  Target,
   TrendingUp,
   type LucideIcon,
 } from "lucide-react";
@@ -35,50 +41,108 @@ type NavItem = {
   matchPrefixes?: string[];
 };
 
-const NAV_LINKS: NavItem[] = [
-  { href: "/", label: "Today", icon: Home, hint: "Daily verdict, top picks & next-day queue" },
+const PRIMARY_LINKS: NavItem[] = [
   {
-    href: "/recommendations",
-    label: "Signals",
-    icon: Radio,
-    hint: "Signals, Support & Resistance, Order Blocks, Movers & CAS",
-    matchPrefixes: ["/orderblocks", "/support-resistance", "/scanner"],
+    href: "/",
+    label: "Desk",
+    icon: Home,
+    hint: "Single 4-gate Decision Desk: Buy Now, Holdings Action, Conflicts & Avoid",
   },
   {
-    href: "/predictor",
-    label: "Predict",
-    icon: Radar,
-    hint: "All 6 models, 1Y–5Y accuracy proof, Technicals & AI Brain",
-    matchPrefixes: ["/technicals", "/analysis"],
-  },
-  {
-    href: "/sectors",
-    label: "Sectors",
-    icon: Compass,
-    hint: "RRG sector radar, cyclical seasonality, quant pairs & CSV lists",
-    matchPrefixes: ["/universes", "/strategies"],
+    href: "/equity-portfolio-analysis",
+    label: "Holdings",
+    icon: Briefcase,
+    hint: "Live Dhan & Kite portfolio, P&L & Auto-Sell rules",
+    matchPrefixes: ["/dhan"],
   },
   {
     href: "/simulation",
     label: "Lab",
     icon: FlaskConical,
-    hint: "Paper trades, 18-strategy auto-paper, backtests & calibration",
+    hint: "Paper trades, ML auto-paper, backtests & calibration",
   },
-  {
-    href: "/equity-portfolio-analysis",
-    label: "Brokers",
-    icon: Briefcase,
-    hint: "Portfolio holdings, live P&L, Auto-Sell (Dhan & Kite) & broker sync",
-    matchPrefixes: ["/dhan"],
-  },
-  { href: "/news", label: "News", icon: Newspaper, hint: "Market news feeds & Dhan sentiment" },
 ];
 
+const RESEARCH_GROUPS: { title: string; items: NavItem[] }[] = [
+  {
+    title: "SETUPS & PROOF",
+    items: [
+      {
+        href: "/recommendations",
+        label: "Signals",
+        icon: Radio,
+        hint: "Composite screener & intraday/swing signals",
+        matchPrefixes: ["/scanner"],
+      },
+      {
+        href: "/support-resistance",
+        label: "S/R Buy Zones",
+        icon: Target,
+        hint: "2Y Support floors, turnaround & falling-knife checks",
+      },
+      {
+        href: "/orderblocks",
+        label: "Order Blocks",
+        icon: Layers,
+        hint: "Institutional OB & volume-at-price flow terminal",
+      },
+      {
+        href: "/predictor",
+        label: "6-Model Predictor",
+        icon: Radar,
+        hint: "Actual vs predicted ZigZag, 1Y–5Y proof & AI debate",
+        matchPrefixes: ["/analysis"],
+      },
+    ],
+  },
+  {
+    title: "CONTEXT & TOOLS",
+    items: [
+      {
+        href: "/sectors",
+        label: "Sector Radar",
+        icon: Compass,
+        hint: "RRG rotation & cyclical seasonality",
+      },
+      {
+        href: "/news",
+        label: "News Wire",
+        icon: Newspaper,
+        hint: "Market news feeds & Dhan sentiment",
+      },
+      {
+        href: "/technicals",
+        label: "Technicals & Guard",
+        icon: ShieldCheck,
+        hint: "20+ indicators & 8-layer protection guard",
+      },
+      {
+        href: "/strategies/quant-lab",
+        label: "Quant Lab",
+        icon: Activity,
+        hint: "Pairs, regime & custom quant strategies",
+        matchPrefixes: ["/strategies"],
+      },
+      {
+        href: "/universes",
+        label: "CSV Lists",
+        icon: List,
+        hint: "Manage stock universes & uploaded CSV lists",
+      },
+    ],
+  },
+];
+
+const ALL_RESEARCH_ITEMS: NavItem[] = RESEARCH_GROUPS.flatMap((g) => g.items);
+
 const MOBILE_GROUPS: { title: string; items: NavItem[] }[] = [
-  { title: "WORKSPACES", items: NAV_LINKS },
+  { title: "PRIMARY", items: PRIMARY_LINKS },
+  ...RESEARCH_GROUPS,
   {
     title: "SYSTEM",
-    items: [{ href: "/settings", label: "Settings", icon: Settings, hint: "API keys, AI Ops & broker setup" }],
+    items: [
+      { href: "/settings", label: "Settings", icon: Settings, hint: "API keys, AI Ops & broker setup" },
+    ],
   },
 ];
 
@@ -114,8 +178,10 @@ export function Sidebar() {
   const universe = useRecommendationWorkflowStore((s) => s.universe) || "nifty100_plus_csv";
   const setUniverse = useRecommendationWorkflowStore((s) => s.setUniverse);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [researchOpen, setResearchOpen] = useState(false);
   const [aiBudget, setAiBudget] = useState<BudgetPill | null>(cachedAiBudget);
 
+  const dropdownRef = useRef<HTMLDivElement | null>(null);
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -123,6 +189,24 @@ export function Sidebar() {
       mountedRef.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (!researchOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
+        setResearchOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setResearchOpen(false);
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [researchOpen]);
 
   const loadBudget = useCallback(() => {
     getAIOpsSummary(5)
@@ -145,6 +229,7 @@ export function Sidebar() {
 
   const signOut = async () => {
     setMobileOpen(false);
+    setResearchOpen(false);
     try {
       await logout();
       router.replace("/login");
@@ -155,12 +240,13 @@ export function Sidebar() {
   };
 
   const settingsActive = pathname === "/settings" || pathname.startsWith("/settings/");
+  const activeResearchItem = ALL_RESEARCH_ITEMS.find((it) => isNavActive(pathname, it));
 
   return (
     <>
       <header className="fixed top-0 inset-x-0 z-50 h-12 bg-sidebar/95 backdrop-blur-md border-b border-sidebar-border">
         <div className="h-full max-w-[1720px] mx-auto px-2.5 sm:px-3.5 flex items-center justify-between gap-2 xl:gap-3">
-          {/* Left: Mobile Drawer Trigger, Brand & Flat Primary Navigation */}
+          {/* Left: Mobile Drawer Trigger, Brand & 4-Destination Clean Navigation */}
           <div className="flex items-center gap-2 xl:gap-3 min-w-0">
             <div className="flex items-center gap-2 shrink-0">
               <Button
@@ -179,9 +265,9 @@ export function Sidebar() {
 
             <nav
               aria-label="Primary navigation"
-              className="hidden lg:flex items-center gap-0.5 xl:gap-1 min-w-0 shrink-0"
+              className="hidden lg:flex items-center gap-1 min-w-0 shrink-0"
             >
-              {NAV_LINKS.map((item) => {
+              {PRIMARY_LINKS.map((item) => {
                 const active = isNavActive(pathname, item);
                 const ItemIcon = item.icon;
                 return (
@@ -190,7 +276,7 @@ export function Sidebar() {
                     href={item.href}
                     aria-current={active ? "page" : undefined}
                     title={item.hint}
-                    className={`inline-flex items-center gap-1.5 px-2 py-1 rounded text-[11px] font-mono uppercase tracking-wide whitespace-nowrap transition-smooth ${
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-mono uppercase tracking-wide whitespace-nowrap transition-smooth ${
                       active
                         ? "bg-accent text-accent-foreground border border-primary/40 font-semibold"
                         : "text-muted-foreground hover:text-foreground hover:bg-secondary/70 border border-transparent"
@@ -201,6 +287,73 @@ export function Sidebar() {
                   </Link>
                 );
               })}
+
+              {/* Consolidated Research Dropdown */}
+              <div ref={dropdownRef} className="relative">
+                <button
+                  type="button"
+                  aria-haspopup="menu"
+                  aria-expanded={researchOpen}
+                  onClick={() => setResearchOpen((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-mono uppercase tracking-wide whitespace-nowrap transition-smooth ${
+                    activeResearchItem || researchOpen
+                      ? "bg-accent text-accent-foreground border border-primary/40 font-semibold"
+                      : "text-muted-foreground hover:text-foreground hover:bg-secondary/70 border border-transparent"
+                  }`}
+                >
+                  <Radar className={`h-3.5 w-3.5 shrink-0 ${activeResearchItem ? "text-primary" : ""}`} aria-hidden="true" />
+                  <span>{activeResearchItem ? `Research · ${activeResearchItem.label}` : "Research"}</span>
+                  <ChevronDown
+                    className={`h-3 w-3 transition-transform ${researchOpen ? "rotate-180" : ""}`}
+                    aria-hidden="true"
+                  />
+                </button>
+
+                {researchOpen && (
+                  <div
+                    role="menu"
+                    className="absolute left-0 top-[calc(100%+6px)] z-50 w-[520px] rounded-lg border border-border bg-popover p-2.5 shadow-xl grid grid-cols-2 gap-3"
+                  >
+                    {RESEARCH_GROUPS.map((group) => (
+                      <div key={group.title} className="space-y-1">
+                        <p className="px-2 pt-0.5 pb-1 font-mono text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                          {group.title}
+                        </p>
+                        {group.items.map((item) => {
+                          const active = isNavActive(pathname, item);
+                          const ItemIcon = item.icon;
+                          return (
+                            <Link
+                              key={item.href}
+                              href={item.href}
+                              role="menuitem"
+                              onClick={() => setResearchOpen(false)}
+                              className={`flex items-start gap-2 rounded-md px-2 py-1.5 transition-smooth ${
+                                active
+                                  ? "bg-accent text-accent-foreground border border-primary/30"
+                                  : "hover:bg-secondary/70 border border-transparent"
+                              }`}
+                            >
+                              <ItemIcon
+                                className={`h-3.5 w-3.5 mt-0.5 shrink-0 ${active ? "text-primary" : "text-muted-foreground"}`}
+                                aria-hidden="true"
+                              />
+                              <span className="min-w-0">
+                                <span className="block text-xs font-medium leading-tight text-foreground">
+                                  {item.label}
+                                </span>
+                                <span className="block text-[10px] text-muted-foreground leading-snug mt-0.5">
+                                  {item.hint}
+                                </span>
+                              </span>
+                            </Link>
+                          );
+                        })}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </nav>
           </div>
 

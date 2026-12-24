@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -93,42 +93,62 @@ export function TechnicalsGuardPanel({
 
   const [dhanTech, setDhanTech] = useState<Record<string, unknown> | null>(null);
   const [dhanLoading, setDhanLoading] = useState(false);
+  const [evalError, setEvalError] = useState<string | null>(null);
+  const evalSeqRef = useRef(0);
+  const dhanSeqRef = useRef(0);
 
-  const runEval = async (sym = symbol) => {
+  const runEval = async (sym = symbol, ab = avgBuy, q = qty) => {
     const s = sym.trim().toUpperCase();
     if (!s) return;
+    const seq = ++evalSeqRef.current;
     setEvalBusy(true);
+    setEvalError(null);
     try {
       const res = (await evaluateAquaProProtection({
         symbol: s,
-        avg_buy: parseFloat(avgBuy) || 0,
-        quantity: parseFloat(qty) || 0,
+        avg_buy: parseFloat(ab) || 0,
+        quantity: parseFloat(q) || 0,
         use_ai_council: false,
       })) as EvalResult;
+      if (seq !== evalSeqRef.current) return;
       setEvalRes(res);
     } catch (e: unknown) {
-      toast.error((e as Error).message || "Evaluation failed");
+      if (seq !== evalSeqRef.current) return;
+      const msg = (e as Error).message || "Evaluation failed";
+      setEvalError(msg);
+      toast.error(msg);
     } finally {
-      setEvalBusy(false);
+      if (seq === evalSeqRef.current) setEvalBusy(false);
     }
   };
 
   const loadDhan24 = async (sym = symbol) => {
     const s = sym.trim().toUpperCase();
     if (!s) return;
+    const seq = ++dhanSeqRef.current;
     setDhanLoading(true);
     try {
       const res = (await getDhanTechnicals(s)) as Record<string, unknown>;
+      if (seq !== dhanSeqRef.current) return;
       setDhanTech(res);
     } catch (e: unknown) {
+      if (seq !== dhanSeqRef.current) return;
       toast.error((e as Error).message || "Dhan 24 technicals unavailable");
     } finally {
-      setDhanLoading(false);
+      if (seq === dhanSeqRef.current) setDhanLoading(false);
     }
   };
 
   useEffect(() => {
-    void runEval(symbol);
+    setAvgBuy("");
+    setQty("");
+    setDhanTech(null);
+    setEvalRes(null);
+    setEvalError(null);
+    void runEval(symbol, "", "");
+    if (subTab === "dhan24") {
+      void loadDhan24(symbol);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [symbol]);
 
@@ -140,12 +160,18 @@ export function TechnicalsGuardPanel({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <Input
+            type="number"
+            inputMode="decimal"
+            min={0}
             placeholder="Avg Buy (optional)"
             value={avgBuy}
             onChange={(e) => setAvgBuy(e.target.value)}
             className="w-32 h-8 text-xs font-mono"
           />
           <Input
+            type="number"
+            inputMode="numeric"
+            min={0}
             placeholder="Qty (optional)"
             value={qty}
             onChange={(e) => setQty(e.target.value)}
@@ -178,6 +204,14 @@ export function TechnicalsGuardPanel({
         </TabsList>
 
         <TabsContent value="indicators" className="space-y-4 mt-3">
+          {evalError && (
+            <div className="rounded border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-500 flex flex-wrap items-center justify-between gap-2">
+              <span>{evalError}</span>
+              <Button size="sm" variant="outline" className="h-6 text-[10px]" onClick={() => void runEval(symbol)}>
+                Retry
+              </Button>
+            </div>
+          )}
           {dec && (
             <Card className="border-primary/25">
               <CardHeader className="pb-2">
@@ -254,7 +288,7 @@ export function TechnicalsGuardPanel({
         <TabsContent value="dhan24" className="mt-3">
           <Card>
             <CardHeader className="pb-2">
-              <CardTitle className="text-sm flex items-center justify-between">
+              <CardTitle className="text-sm flex flex-wrap items-center justify-between gap-2">
                 <span>DhanHQ 24-Indicator Consensus ({symbol})</span>
                 <Button type="button" size="sm" variant="outline" className="h-7 text-xs" onClick={() => void loadDhan24(symbol)} disabled={dhanLoading}>
                   {dhanLoading ? "Loading..." : "Refresh Dhan"}

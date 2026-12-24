@@ -1,8 +1,12 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import dynamic from "next/dynamic";
-import { getQuantAiVerdict } from "@/lib/api";
+import { getQuantAiVerdict, getSymbolDecision } from "@/lib/api";
+import {
+  DecisionVerdictBadge,
+  type DecisionItem,
+} from "@/components/decision/DecisionVerdictBadge";
 import {
   ZigZagSwingChart,
   type HorizonStats,
@@ -86,6 +90,9 @@ export type UnifiedQuantPayload = {
     buy_votes: number;
     sell_votes: number;
     wait_votes: number;
+    bull_families?: number;
+    bear_families?: number;
+    has_conflict?: boolean;
     bull_weight: number;
     bear_weight: number;
     net_score: number;
@@ -131,6 +138,7 @@ export type UnifiedQuantPayload = {
     } | null;
     decision?: {
       action?: string;
+      layer?: string;
       layer_label?: string;
       reason?: string;
     } | null;
@@ -216,7 +224,7 @@ function evaluateZigZagRow(
   const close20 = Number(row.actual_close_20d || entry * (1 + Number(row.actual_ret_20d_pct || 0) / 100));
   const isUpSwing = row.bias === "BULLISH_UP_SWING";
   const isBounce = row.bias === "BOUNCE_ZONE";
-  const isPullback = row.bias === "PULLBACK_RISK";
+  const isPullback = row.bias === "PULLBACK_RISK" || row.bias === "BEARISH_PULLBACK";
 
   if (isUpSwing || isBounce) {
     const hitTargetFirst = row.first_hit === "TOP_FIRST" && row.pred_top > entry && row.actual_high_20d >= row.pred_top;
@@ -320,10 +328,27 @@ export function UnifiedQuantBrain({
     return Number.isFinite(n) && n > 0 ? Math.round(n) : 1;
   }, [sharesText]);
 
-  // AI Verdict + Trade Calculator
+  // AI Verdict + Trade Calculator + Canonical Desk Call
   const [aiLoading, setAiLoading] = useState(false);
   const [aiVerdict, setAiVerdict] = useState<AiVerdictPayload | null>(null);
   const [sizeOpen, setSizeOpen] = useState(false);
+  const [deskCallState, setDeskCallState] = useState<DecisionItem | null>(null);
+  const deskCall =
+    deskCallState && deskCallState.ticker.toUpperCase() === data.symbol.replace(/\.(NS|BO)$/i, "").toUpperCase()
+      ? deskCallState
+      : null;
+
+  useEffect(() => {
+    let active = true;
+    void getSymbolDecision(data.symbol)
+      .then((res) => {
+        if (active) setDeskCallState(res as DecisionItem);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [data.symbol]);
 
   const askAi = async (depth: "quick" | "deep" = "quick") => {
     setAiLoading(true);
@@ -356,20 +381,23 @@ export function UnifiedQuantBrain({
     data.models.find((m) => m.id === "composite") ||
     data.models[0];
 
-  // Sorted All-Models Rows
+  // Sorted All-Models Rows (null-last in both asc and desc)
   const sortedModels = useMemo(() => {
     return [...(data.models || [])].sort((a, b) => {
-      let cmp = 0;
       if (modelSort === "name") {
-        cmp = a.name.localeCompare(b.name);
-      } else if (modelSort === "weight") {
-        cmp = a.model_weight - b.model_weight;
-      } else {
-        const aw = a.windows?.[modelSort]?.win_rate_pct ?? (a.id === "zigzag_projection" ? a.win_rate_pct ?? -1 : -1);
-        const bw = b.windows?.[modelSort]?.win_rate_pct ?? (b.id === "zigzag_projection" ? b.win_rate_pct ?? -1 : -1);
-        cmp = aw - bw;
+        const c = a.name.localeCompare(b.name);
+        return modelSortDesc ? -c : c;
       }
-      return modelSortDesc ? -cmp : cmp;
+      if (modelSort === "weight") {
+        const c = a.model_weight - b.model_weight;
+        return modelSortDesc ? -c : c;
+      }
+      const aw = a.windows?.[modelSort]?.win_rate_pct ?? (a.id === "zigzag_projection" ? a.win_rate_pct ?? null : null);
+      const bw = b.windows?.[modelSort]?.win_rate_pct ?? (b.id === "zigzag_projection" ? b.win_rate_pct ?? null : null);
+      if (aw == null && bw == null) return 0;
+      if (aw == null) return 1;
+      if (bw == null) return -1;
+      return modelSortDesc ? bw - aw : aw - bw;
     });
   }, [data.models, modelSort, modelSortDesc]);
 
@@ -417,18 +445,34 @@ export function UnifiedQuantBrain({
       return true;
     });
     return [...list].sort((a, b) => {
-      let cmp = 0;
-      if (ledgerSort === "date") cmp = a.date.localeCompare(b.date);
-      else if (ledgerSort === "signal") cmp = a.signal.localeCompare(b.signal);
-      else if (ledgerSort === "price") cmp = a.entry_price - b.entry_price;
-      else if (ledgerSort === "exit") cmp = (a[exitKey] ?? -999) - (b[exitKey] ?? -999);
-      else if (ledgerSort === "pnl") {
-        const ap = a[retKey] != null ? (a[retKey]! / 100) * a.entry_price * simShares : -1e12;
-        const bp = b[retKey] != null ? (b[retKey]! / 100) * b.entry_price * simShares : -1e12;
-        cmp = ap - bp;
-      } else if (ledgerSort === "outcome") cmp = a.outcome.localeCompare(b.outcome);
-      else cmp = (a[retKey] ?? -999) - (b[retKey] ?? -999);
-      return ledgerSortDesc ? -cmp : cmp;
+      const cmpOpt = (av: number | null | undefined, bv: number | null | undefined) => {
+        const aOk = av != null && Number.isFinite(av);
+        const bOk = bv != null && Number.isFinite(bv);
+        if (!aOk && !bOk) return 0;
+        if (!aOk) return 1;
+        if (!bOk) return -1;
+        return ledgerSortDesc ? (bv as number) - (av as number) : (av as number) - (bv as number);
+      };
+      if (ledgerSort === "date") {
+        const c = a.date.localeCompare(b.date);
+        return ledgerSortDesc ? -c : c;
+      }
+      if (ledgerSort === "signal") {
+        const c = a.signal.localeCompare(b.signal);
+        return ledgerSortDesc ? -c : c;
+      }
+      if (ledgerSort === "outcome") {
+        const c = a.outcome.localeCompare(b.outcome);
+        return ledgerSortDesc ? -c : c;
+      }
+      if (ledgerSort === "price") return cmpOpt(a.entry_price, b.entry_price);
+      if (ledgerSort === "exit") return cmpOpt(a[exitKey], b[exitKey]);
+      if (ledgerSort === "pnl") {
+        const ap = a[retKey] != null && Number.isFinite(a[retKey]) ? (a[retKey]! / 100) * a.entry_price * simShares : null;
+        const bp = b[retKey] != null && Number.isFinite(b[retKey]) ? (b[retKey]! / 100) * b.entry_price * simShares : null;
+        return cmpOpt(ap, bp);
+      }
+      return cmpOpt(a[retKey], b[retKey]);
     });
   }, [modelSignalsInPeriod, ledgerSide, ledgerOutcome, ledgerSearch, ledgerSort, ledgerSortDesc, retKey, exitKey, simShares]);
 
@@ -491,36 +535,53 @@ export function UnifiedQuantBrain({
       return true;
     });
     return filtered.sort((a, b) => {
-      let cmp = 0;
+      const cmpOpt = (av: number | null | undefined, bv: number | null | undefined) => {
+        const aOk = av != null && Number.isFinite(av);
+        const bOk = bv != null && Number.isFinite(bv);
+        if (!aOk && !bOk) return 0;
+        if (!aOk) return 1;
+        if (!bOk) return -1;
+        return zzSortDesc ? (bv as number) - (av as number) : (av as number) - (bv as number);
+      };
+      let res = 0;
       switch (zzSort) {
-        case "call":
-          cmp = a.ev.actionLabel.localeCompare(b.ev.actionLabel);
+        case "call": {
+          const c = a.ev.actionLabel.localeCompare(b.ev.actionLabel);
+          res = zzSortDesc ? -c : c;
           break;
+        }
         case "bought":
-          cmp = (a.ev.boughtRate ?? a.row.price) - (b.ev.boughtRate ?? b.row.price);
+          res = cmpOpt(a.ev.boughtRate, b.ev.boughtRate);
           break;
         case "sold":
-          cmp = (a.ev.soldRate ?? 0) - (b.ev.soldRate ?? 0);
+          res = cmpOpt(a.ev.soldRate, b.ev.soldRate);
           break;
         case "pnl": {
-          const ap = a.ev.isBuy ? (a.ev.pnlInr ?? -1e12) : a.ev.isAvoid ? (a.ev.savedInr ?? -1e12) : -1e11;
-          const bp = b.ev.isBuy ? (b.ev.pnlInr ?? -1e12) : b.ev.isAvoid ? (b.ev.savedInr ?? -1e12) : -1e11;
-          cmp = ap - bp;
+          const ap = a.ev.isBuy ? a.ev.pnlInr : a.ev.isAvoid ? a.ev.savedInr : null;
+          const bp = b.ev.isBuy ? b.ev.pnlInr : b.ev.isAvoid ? b.ev.savedInr : null;
+          res = cmpOpt(ap, bp);
           break;
         }
         case "ret":
-          cmp = a.row.actual_ret_20d_pct - b.row.actual_ret_20d_pct;
+          res = cmpOpt(a.row.actual_ret_20d_pct, b.row.actual_ret_20d_pct);
           break;
-        case "match":
-          cmp = Number(a.row.bias_matched) - Number(b.row.bias_matched);
+        case "match": {
+          const c = Number(a.row.bias_matched) - Number(b.row.bias_matched);
+          res = zzSortDesc ? -c : c;
           break;
-        default:
-          cmp = a.row.date.localeCompare(b.row.date);
+        }
+        default: {
+          const c = a.row.date.localeCompare(b.row.date);
+          res = zzSortDesc ? -c : c;
+        }
       }
-      if (cmp !== 0) return zzSortDesc ? -cmp : cmp;
+      if (res !== 0) return res;
       return b.row.date.localeCompare(a.row.date);
     });
   }, [zzWf, simShares, zzCallFilter, zzMatchFilter, zzSort, zzSortDesc]);
+
+  const hasZzWfRows = Boolean(zzWf && zzWf.rows && zzWf.rows.length > 0);
+  const effectiveLedgerTab = ledgerTab === "zigzag_wf" && !hasZzWfRows ? "signals" : ledgerTab;
 
   const tech = data.technicals_guard?.technicals;
   const tradePlan = tech?.trade_plan;
@@ -545,7 +606,9 @@ export function UnifiedQuantBrain({
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <span className="font-mono font-bold text-base">{data.symbol}</span>
               <Badge variant="outline" className="font-mono">
-                ₹{data.price.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                {data.price != null && Number.isFinite(data.price)
+                  ? `₹${data.price.toLocaleString("en-IN", { minimumFractionDigits: 2 })}`
+                  : "—"}
               </Badge>
               {data.sector && <span className="text-muted-foreground">{data.sector}</span>}
               {data.regime && (
@@ -603,6 +666,22 @@ export function UnifiedQuantBrain({
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-2">
+                {deskCall && (
+                  <div className="inline-flex items-center gap-1.5 rounded border border-primary/40 bg-primary/10 px-2 py-0.5">
+                    <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-primary">
+                      Desk Call
+                    </span>
+                    <DecisionVerdictBadge
+                      action={deskCall.action}
+                      label={deskCall.action_label}
+                      conviction={deskCall.conviction_pct}
+                    />
+                    <span className="font-mono text-[10px] text-muted-foreground">
+                      {deskCall.gates_passed}/{deskCall.gates_total} gates
+                    </span>
+                  </div>
+                )}
+
                 <Badge
                   variant="outline"
                   className={`font-mono text-xs px-2.5 py-0.5 font-bold ${
@@ -617,6 +696,12 @@ export function UnifiedQuantBrain({
                   {isEnsSell && <TrendingDown className="h-3.5 w-3.5 mr-1" />}
                   ENSEMBLE: {ens.action} ({ens.confidence_pct}%)
                 </Badge>
+
+                {ens.has_conflict && (
+                  <Badge variant="outline" className="text-[10px] font-mono border-orange-500/45 text-orange-600 dark:text-orange-300">
+                    CONFLICT ({ens.bull_families ?? 0}B vs {ens.bear_families ?? 0}S)
+                  </Badge>
+                )}
 
                 <span className="text-xs font-mono text-muted-foreground">{ens.agreement_label}</span>
 
@@ -636,7 +721,10 @@ export function UnifiedQuantBrain({
                 )}
               </div>
 
-              <p className="text-xs text-muted-foreground">{ens.headline}</p>
+              <p className="text-xs text-muted-foreground">
+                {deskCall ? `${deskCall.summary} · ` : ""}
+                {ens.headline}
+              </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -681,7 +769,7 @@ export function UnifiedQuantBrain({
                 <div className="rounded border bg-background/70 px-2.5 py-1.5">
                   <div className="text-[10px] text-muted-foreground">ZigZag Top Zone (~{zzProj.projected_top.eta_trading_days}d)</div>
                   <div className="font-bold text-emerald-500">
-                    ₹{zzProj.projected_top.zone_low}–₹{zzProj.projected_top.zone_high} (+{zzProj.projected_top.upside_pct}% ·{" "}
+                    ₹{zzProj.projected_top.zone_low}–₹{zzProj.projected_top.zone_high} ({zzProj.projected_top.upside_pct >= 0 ? "+" : ""}{zzProj.projected_top.upside_pct}% ·{" "}
                     {zzProj.upside_prob_pct}%)
                   </div>
                 </div>
@@ -972,8 +1060,8 @@ export function UnifiedQuantBrain({
           </div>
         </CardHeader>
         <CardContent className="px-3 pb-3 pt-0 overflow-x-auto">
-          <Table>
-            <TableHeader>
+          <Table className="min-w-[700px]">
+            <TableHeader className="sticky top-0 z-10 bg-card">
               <TableRow>
                 <TableHead className="py-2">
                   <button type="button" onClick={() => toggleModelSort("name")} className="inline-flex items-center gap-1 text-xs">
@@ -1046,7 +1134,7 @@ export function UnifiedQuantBrain({
                         {m.today_signal}
                       </Badge>
                     </TableCell>
-                    <TableCell className="py-2 text-xs text-muted-foreground">
+                    <TableCell className="py-2 text-xs text-muted-foreground whitespace-normal min-w-[220px]">
                       {m.detail || "—"}
                     </TableCell>
                     {m.id === "zigzag_projection" ? (
@@ -1102,21 +1190,21 @@ export function UnifiedQuantBrain({
               <Button
                 type="button"
                 size="sm"
-                variant={ledgerTab === "signals" ? "default" : "outline"}
+                variant={effectiveLedgerTab === "signals" ? "default" : "outline"}
                 className="h-7 text-xs"
                 onClick={() => setLedgerTab("signals")}
               >
                 {activeAuditModel?.name} Past Calls ({filteredLedger.length})
               </Button>
-              {zzWf && zzWf.rows?.length > 0 && (
+              {hasZzWfRows && (
                 <Button
                   type="button"
                   size="sm"
-                  variant={ledgerTab === "zigzag_wf" ? "default" : "outline"}
+                  variant={effectiveLedgerTab === "zigzag_wf" ? "default" : "outline"}
                   className="h-7 text-xs"
                   onClick={() => setLedgerTab("zigzag_wf")}
                 >
-                  ZigZag 20D Checkpoints ({zzWf.rows.length})
+                  ZigZag 20D Checkpoints ({zzWf?.rows?.length ?? 0})
                 </Button>
               )}
 
@@ -1136,7 +1224,7 @@ export function UnifiedQuantBrain({
               </div>
             </div>
 
-            {ledgerTab === "signals" && (
+            {effectiveLedgerTab === "signals" && (
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 <Input
                   value={ledgerSearch}
@@ -1184,7 +1272,7 @@ export function UnifiedQuantBrain({
               </div>
             )}
 
-            {ledgerTab === "zigzag_wf" && (
+            {effectiveLedgerTab === "zigzag_wf" && (
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 <select
                   aria-label="Filter call type"
@@ -1218,11 +1306,12 @@ export function UnifiedQuantBrain({
           </div>
         </CardHeader>
 
-        <CardContent className="px-3 pb-3 pt-0 overflow-x-auto max-h-[430px] overflow-y-auto">
-          {ledgerTab === "signals" ? (
+        <CardContent className="px-3 pb-3 pt-0 space-y-2">
+          {effectiveLedgerTab === "signals" ? (
             <>
-              <Table>
-                <TableHeader>
+              <div className="overflow-auto max-h-[430px]">
+              <Table className="min-w-[760px]">
+                <TableHeader className="sticky top-0 z-10 bg-card">
                   <TableRow>
                     <TableHead>
                       <button type="button" onClick={() => toggleLedgerSort("date")} className="inline-flex items-center gap-1 hover:text-foreground">
@@ -1321,7 +1410,7 @@ export function UnifiedQuantBrain({
                           <span className="text-xs font-mono text-muted-foreground">OPEN</span>
                         )}
                       </TableCell>
-                      <TableCell className="text-xs text-muted-foreground">{r.detail}</TableCell>
+                      <TableCell className="text-xs text-muted-foreground whitespace-normal min-w-[200px]">{r.detail}</TableCell>
                     </TableRow>
                     );
                   })}
@@ -1334,9 +1423,10 @@ export function UnifiedQuantBrain({
                   )}
                 </TableBody>
               </Table>
+              </div>
 
               {filteredLedger.length > ledgerLimit && (
-                <div className="pt-3 flex justify-center">
+                <div className="pt-2 flex justify-center">
                   <Button type="button" variant="outline" size="sm" onClick={() => setLedgerLimit((v) => v + 40)}>
                     Show More ({filteredLedger.length - ledgerLimit} remaining)
                   </Button>
@@ -1369,8 +1459,9 @@ export function UnifiedQuantBrain({
                 </span>
               </div>
 
-              <Table>
-                <TableHeader>
+              <div className="overflow-auto max-h-[430px]">
+              <Table className="min-w-[760px]">
+                <TableHeader className="sticky top-0 z-10 bg-card">
                   <TableRow>
                     <TableHead>
                       <button type="button" onClick={() => toggleZzSort("date")} className="inline-flex items-center gap-1 hover:text-foreground">
@@ -1487,6 +1578,7 @@ export function UnifiedQuantBrain({
                   )}
                 </TableBody>
               </Table>
+              </div>
 
               {filteredSortedZigZag.length > zzLimit && (
                 <div className="pt-2 flex justify-center">
@@ -1503,7 +1595,7 @@ export function UnifiedQuantBrain({
         {/* RIGHT RAIL: TECHNICAL INDICATORS, 8-LAYER GUARD & LIGHTGBM SNAPSHOT */}
         <Card className="xl:col-span-4">
           <CardHeader className="px-3.5 pt-3 pb-2">
-            <CardTitle className="text-sm font-semibold flex items-center justify-between gap-2">
+            <CardTitle className="text-sm font-semibold flex flex-wrap items-center justify-between gap-2">
               <span className="flex items-center gap-1.5">
                 <ShieldCheck className="h-4 w-4 text-primary" />
                 Technicals, Guard &amp; Horizon Odds
@@ -1546,13 +1638,15 @@ export function UnifiedQuantBrain({
 
             {guardDec && (
               <div className="rounded border border-primary/20 bg-primary/5 p-2.5 space-y-1">
-                <div className="flex items-center justify-between font-semibold">
+                <div className="flex flex-wrap items-center justify-between gap-1 font-semibold">
                   <span className="flex items-center gap-1">
                     <Target className="h-3.5 w-3.5 text-primary" />
                     8-Layer Guard: {guardDec.action || "ALLOW"}
                   </span>
-                  {guardDec.layer_label && (
-                    <span className="font-mono text-[10px] text-muted-foreground">{guardDec.layer_label}</span>
+                  {(guardDec.layer_label || guardDec.layer) && (
+                    <span className="font-mono text-[10px] text-muted-foreground">
+                      {guardDec.layer_label || guardDec.layer?.replaceAll("_", " ")}
+                    </span>
                   )}
                 </div>
                 {guardDec.reason && <p className="text-[11px] text-muted-foreground leading-snug">{guardDec.reason}</p>}

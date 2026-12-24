@@ -46,6 +46,12 @@ SWING_STRATEGIES: tuple[str, ...] = (
     "sector_leader",
     "delivery_accumulation",
     "volatility_squeeze",
+    "lgbm_v2",
+    "zigzag_swing",
+)
+AI_ML_STRATEGIES: tuple[str, ...] = (
+    "lgbm_v2",
+    "zigzag_swing",
 )
 INTRADAY_STRATEGIES: tuple[str, ...] = (
     "orb_breakout",
@@ -69,6 +75,8 @@ STRATEGY_LABELS: dict[str, str] = {
     "sector_leader": "Sector Rotation Leader",
     "delivery_accumulation": "Institutional Accumulation",
     "volatility_squeeze": "Volatility Squeeze",
+    "lgbm_v2": "LightGBM v2 (OOS)",
+    "zigzag_swing": "ZigZag Swing AI",
     "orb_breakout": "ORB Breakout (Intraday)",
     "vwap_bounce": "VWAP Bounce (Intraday)",
     "intraday_momentum": "Intraday Momentum (15m)",
@@ -98,6 +106,10 @@ _STRATEGY_SIGNAL_MAP: dict[tuple[str, str], str] = {
     ("delivery_accumulation", "SHORT"): "Institutional Distribution",
     ("volatility_squeeze", "LONG"): "Volatility Squeeze Breakout",
     ("volatility_squeeze", "SHORT"): "Volatility Squeeze Breakdown",
+    ("lgbm_v2", "LONG"): "LightGBM v2 (OOS) Bullish",
+    ("lgbm_v2", "SHORT"): "LightGBM v2 (OOS) Bearish",
+    ("zigzag_swing", "LONG"): "ZigZag Swing AI Upside",
+    ("zigzag_swing", "SHORT"): "ZigZag Swing AI Pullback",
     ("orb_breakout", "LONG"): "ORB Breakout (Intraday)",
     ("orb_breakout", "SHORT"): "ORB Breakdown (Intraday)",
     ("vwap_bounce", "LONG"): "VWAP Bounce (Intraday)",
@@ -124,6 +136,7 @@ _WORKER_THREAD: Optional[threading.Thread] = None
 
 _CONFIG_KEY = "forward_tester_config"
 _RUNTIME_KEY = "forward_tester_runtime"
+_ML_SEED_KEY = "forward_ml_strategies_seeded_v1"
 _RUN_LOCK = threading.Lock()
 
 
@@ -214,6 +227,17 @@ def get_forward_test_config() -> dict[str, Any]:
         except Exception:
             pass
     cfg["strategies"] = _normalize_strategies(cfg.get("strategies"))
+    # One-time migration: enroll LightGBM v2 (OOS) & ZigZag Swing AI into existing configs
+    # so users upgrading from legacy 4-strategy configs get AI/ML auto-paper immediately.
+    if not get_setting(_ML_SEED_KEY):
+        changed = False
+        for ml_sid in AI_ML_STRATEGIES:
+            if ml_sid not in cfg["strategies"]:
+                cfg["strategies"].append(ml_sid)
+                changed = True
+        set_setting(_ML_SEED_KEY, "1")
+        if changed:
+            set_setting(_CONFIG_KEY, json.dumps(cfg))
     cfg["hold_days"] = max(1, min(15, int(cfg.get("hold_days") or 3)))
     cfg["stop_loss_pct"] = max(0.5, min(20.0, float(cfg.get("stop_loss_pct") or 3.0)))
     cfg["target_pct"] = max(0.5, min(30.0, float(cfg.get("target_pct") or 5.0)))
@@ -613,6 +637,270 @@ def _sync_mirrored_paper_trade(paper_trade_id: Optional[int], eval_res: dict[str
             pass
 
 
+def _detect_lgbm_v2_and_zigzag_candidates(
+    uni_frames: dict[str, pd.DataFrame],
+    stocks: list[str],
+    eff_strategies: list[str],
+) -> list[dict[str, Any]]:
+    """Zero-lookahead batch signal detection for LightGBM v2 (OOS) & ZigZag Swing AI."""
+    want_lgbm = "lgbm_v2" in eff_strategies
+    want_zz = "zigzag_swing" in eff_strategies
+    if not want_lgbm and not want_zz:
+        return []
+
+    out: list[dict[str, Any]] = []
+    arrays_by_sym: dict[str, tuple[Any, Any, Any, Any, list[str]]] = {}
+    clean_df_by_sym: dict[str, pd.DataFrame] = {}
+    ticker_by_sym: dict[str, str] = {}
+
+    for t in stocks:
+        sym = normalize_ticker(t)
+        df = uni_frames.get(sym)
+        if df is None or df.empty or len(df) < 65:
+            continue
+        clean = df.dropna(subset=["High", "Low", "Close"])
+        if len(clean) < 65:
+            continue
+        clean_df_by_sym[sym] = clean
+        ticker_by_sym[sym] = t.upper()
+        vols = (
+            clean["Volume"].fillna(0).to_numpy(dtype=float)
+            if "Volume" in clean.columns
+            else pd.Series([0.0] * len(clean)).to_numpy(dtype=float)
+        )
+        arrays_by_sym[sym] = (
+            clean["High"].to_numpy(dtype=float),
+            clean["Low"].to_numpy(dtype=float),
+            clean["Close"].to_numpy(dtype=float),
+            vols,
+            _to_bar_dates(clean),
+        )
+
+    ml_preds: dict[str, dict[str, Any]] = {}
+    if arrays_by_sym:
+        try:
+            from backend.swing_ml import predict_batch_ml_v2
+
+            ml_preds = predict_batch_ml_v2(arrays_by_sym)
+        except Exception:
+            ml_preds = {}
+
+    if want_lgbm and ml_preds:
+        for sym, pred in ml_preds.items():
+            tkr_up = ticker_by_sym.get(sym)
+            dates = arrays_by_sym[sym][4]
+            closes = arrays_by_sym[sym][2]
+            if not tkr_up or not dates or len(closes) == 0:
+                continue
+            entry_p = float(closes[-1])
+            p10 = float(pred.get("prob_up_10d") or 50.0)
+            if entry_p <= 0 or (44.0 < p10 < 56.0):
+                continue
+            direction = "LONG" if p10 >= 56.0 else "SHORT"
+            prob_side = p10 if direction == "LONG" else (100.0 - p10)
+            conf_label = "HIGH" if prob_side >= 62.0 else "MEDIUM"
+            out.append(
+                {
+                    "strategy": "lgbm_v2",
+                    "ticker": tkr_up,
+                    "direction": direction,
+                    "signal_date": dates[-1],
+                    "entry_price": round(entry_p, 2),
+                    "strength": round(abs(p10 - 50.0), 2),
+                    "style": "swing",
+                    "hold_days_target": 10,
+                    "stop_loss_price": float(pred["stop_price"]) if pred.get("stop_price") else None,
+                    "target_price": float(pred["target_price"]) if pred.get("target_price") else None,
+                    "success_probability": int(round(prob_side)),
+                    "confidence": conf_label,
+                    "setup_details": {
+                        "signal_type": _STRATEGY_SIGNAL_MAP[("lgbm_v2", direction)],
+                        "model_version": "lgbm_v2",
+                        "prob_up_5d": pred.get("prob_up_5d"),
+                        "prob_up_10d": pred.get("prob_up_10d"),
+                        "prob_up_20d": pred.get("prob_up_20d"),
+                        "prob_triple_barrier": pred.get("prob_triple_barrier"),
+                        "expected_r": pred.get("expected_r"),
+                        "atr_14": pred.get("atr_14"),
+                    },
+                }
+            )
+
+    if want_zz and clean_df_by_sym:
+        try:
+            from aquapro.indicators import TechnicalEngine
+            from backend.market_cache import get_cached_history_only
+            from backend.sr_engine import canonical_daily_pivots, compute_support_resistance_zones
+            from backend.swing_movers import (
+                _build_horizon_swing_stats,
+                _compute_causal_regime_and_confluence,
+                _compute_next_swing_projection,
+            )
+
+            nifty_df = get_cached_history_only("^NSEI", period="1y", interval="1d")
+            if nifty_df is not None and not nifty_df.empty:
+                nifty_df = nifty_df.copy()
+                nifty_df.index = pd.DatetimeIndex([pd.Timestamp(x).tz_localize(None) for x in nifty_df.index])
+            engine = TechnicalEngine()
+
+            # Evaluate ZigZag Swing AI on cached universe symbols (cap 140 for snappy cycles)
+            ordered_syms = sorted(
+                clean_df_by_sym.keys(),
+                key=lambda s: abs(float((ml_preds.get(s) or {}).get("prob_up_10d") or 50.0) - 50.0),
+                reverse=True,
+            )[:140]
+            for sym in ordered_syms:
+                tkr_up = ticker_by_sym.get(sym)
+                raw_df = clean_df_by_sym[sym]
+                if not tkr_up or len(raw_df) < 65:
+                    continue
+                try:
+                    df = raw_df.copy()
+                    df.index = pd.DatetimeIndex([pd.Timestamp(x).tz_localize(None) for x in df.index])
+                    entry_p = float(df["Close"].iloc[-1])
+                    if entry_p <= 0:
+                        continue
+                    sig_date = df.index[-1].strftime("%Y-%m-%d")
+                    h_stats = _build_horizon_swing_stats(df, current_price=entry_p, benchmark_5d_pct=5.0)
+                    tech_eval = engine.compute(df, symbol=tkr_up)
+                    pivots_daily, _, _ = canonical_daily_pivots(sym, daily_hist=df)
+                    pivots_daily = pivots_daily or {}
+                    sr_data = compute_support_resistance_zones(df, n_levels=3, pivots=pivots_daily)
+                    conf = _compute_causal_regime_and_confluence(df, nifty_df, sr_data)
+                    ml_pt = None
+                    if sym in ml_preds:
+                        mp = ml_preds[sym]
+                        ml_pt = {
+                            "prob_up_20d": mp.get("prob_up_20d"),
+                            "prob_tb_bull": mp.get("prob_triple_barrier"),
+                        }
+                    proj = _compute_next_swing_projection(
+                        h_stats,
+                        tech=tech_eval,
+                        sr_data=sr_data,
+                        pivots_daily=pivots_daily,
+                        current_price=entry_p,
+                        confluence=conf,
+                        ml_point=ml_pt,
+                    )
+                    bias = str(proj.get("bias") or "RANGE_BOUND").upper()
+                    up_p = float(proj.get("upside_prob_pct") or 50.0)
+                    dn_p = float(proj.get("downside_prob_pct") or 50.0)
+                    if ("UPSIDE" in bias or "BULL" in bias or "BOUNCE_ZONE" in bias) and up_p >= 55.0:
+                        direction = "LONG"
+                        prob_side = up_p
+                        pt = proj.get("projected_top") or {}
+                        pb = proj.get("projected_bottom") or {}
+                        tgt_p = float(pt.get("target_price") or entry_p * 1.06)
+                        raw_sl = float(pb.get("target_price") or entry_p * 0.94)
+                        sl_p = round(max(entry_p * 0.88, min(entry_p * 0.985, raw_sl)), 2)
+                        tgt_p = round(max(entry_p * 1.02, tgt_p), 2)
+                        hold_d = max(3, min(20, int(pt.get("eta_trading_days") or 10)))
+                    elif ("PULLBACK" in bias or "DIP" in bias or "BEAR" in bias) and dn_p >= 55.0:
+                        direction = "SHORT"
+                        prob_side = dn_p
+                        pt = proj.get("projected_top") or {}
+                        pb = proj.get("projected_bottom") or {}
+                        tgt_p = float(pb.get("target_price") or entry_p * 0.94)
+                        raw_sl = float(pt.get("target_price") or entry_p * 1.06)
+                        sl_p = round(min(entry_p * 1.12, max(entry_p * 1.015, raw_sl)), 2)
+                        tgt_p = round(min(entry_p * 0.98, max(0.05, tgt_p)), 2)
+                        hold_d = max(3, min(20, int(pb.get("eta_trading_days") or 10)))
+                    else:
+                        continue
+
+                    out.append(
+                        {
+                            "strategy": "zigzag_swing",
+                            "ticker": tkr_up,
+                            "direction": direction,
+                            "signal_date": sig_date,
+                            "entry_price": round(entry_p, 2),
+                            "strength": round(abs(prob_side - 50.0), 2),
+                            "style": "swing",
+                            "hold_days_target": hold_d,
+                            "stop_loss_price": sl_p,
+                            "target_price": tgt_p,
+                            "success_probability": int(round(prob_side)),
+                            "confidence": "HIGH" if prob_side >= 62.0 else "MEDIUM",
+                            "setup_details": {
+                                "signal_type": _STRATEGY_SIGNAL_MAP[("zigzag_swing", direction)],
+                                "bias": bias,
+                                "upside_prob_pct": up_p,
+                                "downside_prob_pct": dn_p,
+                                "conviction_tier": proj.get("conviction_tier"),
+                                "headline": proj.get("headline"),
+                                "projected_top": (proj.get("projected_top") or {}).get("target_price"),
+                                "projected_bottom": (proj.get("projected_bottom") or {}).get("target_price"),
+                            },
+                        }
+                    )
+                except Exception:
+                    continue
+        except Exception:
+            pass
+
+    return out
+
+
+def update_open_forward_trades_mtm() -> int:
+    """Fast non-blocking mark-to-market of open forward trades from cached live prices."""
+    from backend.market_cache import get_cached_history_only
+
+    ensure_db()
+    with get_db() as conn:
+        open_rows = [
+            dict(r)
+            for r in conn.execute("SELECT * FROM forward_test_trades WHERE status = 'open'").fetchall()
+        ]
+    if not open_rows:
+        return 0
+
+    px_cache: dict[str, float] = {}
+    updated = 0
+    for tr in open_rows:
+        tkr = str(tr["ticker"])
+        sym = normalize_ticker(tkr)
+        if sym not in px_cache:
+            best_px = 0.0
+            best_ts: Any = None
+            for per in ("5d", "1mo", "1y"):
+                df = get_cached_history_only(sym, period=per, interval="1d")
+                if df is None or df.empty or "Close" not in df.columns:
+                    continue
+                val = float(df["Close"].iloc[-1])
+                if val <= 0:
+                    continue
+                ts = df.index[-1]
+                if best_ts is None or str(ts) >= str(best_ts):
+                    best_ts = ts
+                    best_px = val
+            px_cache[sym] = round(best_px, 2) if best_px > 0 else 0.0
+
+        cur_px = px_cache.get(sym) or 0.0
+        if cur_px <= 0:
+            continue
+        prev_px = float(tr.get("current_price") or 0.0)
+        if abs(cur_px - prev_px) < 0.01:
+            continue
+        entry_p = float(tr["entry_price"])
+        cap = float(tr.get("capital_allocated") or (entry_p * float(tr.get("quantity") or 1)))
+        slip = float(tr.get("slippage_pct") or 0.0)
+        gross_pct = _calc_pnl_pct(str(tr["direction"]).upper(), entry_p, cur_px)
+        net_pct = gross_pct - slip
+        net_inr = cap * net_pct / 100.0
+        with get_db() as conn:
+            conn.execute(
+                """UPDATE forward_test_trades
+                   SET current_price = ?, gross_pnl_pct = ?, net_pnl_pct = ?, net_pnl_inr = ?,
+                       updated_at = datetime('now')
+                   WHERE id = ? AND status = 'open'""",
+                (cur_px, round(gross_pct, 2), round(net_pct, 2), round(net_inr, 2), tr["id"]),
+            )
+        updated += 1
+    return updated
+
+
 def run_forward_test_cycle(
     universe: Optional[str] = None,
     strategies: Optional[list[str]] = None,
@@ -738,6 +1026,8 @@ def run_forward_test_cycle(
                             if res:
                                 candidates.append(res)
 
+        # Include batch AI/ML strategies (LightGBM v2 OOS & ZigZag Swing AI)
+        candidates.extend(_detect_lgbm_v2_and_zigzag_candidates(uni_frames, stocks, eff_strategies))
         candidates.sort(key=lambda c: float(c.get("strength") or 0), reverse=True)
 
         with get_db() as conn:
@@ -791,11 +1081,11 @@ def run_forward_test_cycle(
             sl_pct = float(cfg["stop_loss_pct"]) / 100.0
             tgt_pct = float(cfg["target_pct"]) / 100.0
             if cand["direction"] == "SHORT":
-                sl_price = round(entry_p * (1.0 + sl_pct), 2)
-                tgt_price = round(entry_p * (1.0 - tgt_pct), 2)
+                sl_price = float(cand.get("stop_loss_price") or round(entry_p * (1.0 + sl_pct), 2))
+                tgt_price = float(cand.get("target_price") or round(entry_p * (1.0 - tgt_pct), 2))
             else:
-                sl_price = round(entry_p * (1.0 - sl_pct), 2)
-                tgt_price = round(entry_p * (1.0 + tgt_pct), 2)
+                sl_price = float(cand.get("stop_loss_price") or round(entry_p * (1.0 - sl_pct), 2))
+                tgt_price = float(cand.get("target_price") or round(entry_p * (1.0 + tgt_pct), 2))
 
             cap_alloc = float(cfg["capital_per_trade"])
             if isolated_wallets:
@@ -839,7 +1129,15 @@ def run_forward_test_cycle(
                 "liquidity_flag": cost_info.get("liquidity_flag"),
             }
 
-            hold_target = 1 if is_intraday else (custom_map[strat]["hold_days"] if strat in custom_map else int(cfg["hold_days"]))
+            hold_target = (
+                1
+                if is_intraday
+                else (
+                    int(cand["hold_days_target"])
+                    if cand.get("hold_days_target") is not None
+                    else (custom_map[strat]["hold_days"] if strat in custom_map else int(cfg["hold_days"]))
+                )
+            )
             strat_label = all_labels.get(strat, strat)
             paper_id: Optional[int] = None
             if cfg["mirror_to_paper_trades"]:
@@ -853,10 +1151,16 @@ def run_forward_test_cycle(
                             "strategy": f"Forward: {strat_label}",
                             "direction": cand["direction"],
                             "signal": "BUY" if cand["direction"] == "LONG" else "SELL",
-                            "confidence": "MEDIUM",
+                            "confidence": str(cand.get("confidence") or "MEDIUM"),
+                            "success_probability": cand.get("success_probability"),
                             "triggered_signals": [{"type": sig_name, "direction": "BULLISH" if cand["direction"] == "LONG" else "BEARISH"}],
                             "entry_price": entry_p,
-                            "notes": f"Auto-Paper Forward ({strat}, hold={hold_target}d, SL={cfg['stop_loss_pct']}%, Tgt={cfg['target_pct']}%)",
+                            "quantity": qty,
+                            "capital_inr": actual_cap,
+                            "current_price": entry_p,
+                            "stop_loss": sl_price,
+                            "target_1": tgt_price,
+                            "notes": f"Auto-Paper Forward ({strat}, hold={hold_target}d, SL=₹{sl_price}, Tgt=₹{tgt_price})",
                             "regime_at_entry": current_regime,
                         }
                     )
@@ -1464,20 +1768,44 @@ def get_forward_test_status(limit: int = 100) -> dict[str, Any]:
     }
 
 
+def _needs_ml_bootstrap_cycle(cfg: dict[str, Any]) -> bool:
+    """True when enabled AI/ML strategies haven't opened a single trade for the latest session yet."""
+    strats = set(cfg.get("strategies") or [])
+    ml_active = [s for s in AI_ML_STRATEGIES if s in strats]
+    if not ml_active:
+        return False
+    try:
+        with get_db() as conn:
+            for sid in ml_active:
+                cnt = conn.execute(
+                    "SELECT COUNT(*) FROM forward_test_trades WHERE strategy = ?",
+                    (sid,),
+                ).fetchone()[0]
+                if cnt == 0:
+                    return True
+    except Exception:
+        return False
+    return False
+
+
 def _forward_loop() -> None:
     while not _STOP_EVENT.is_set():
+        market_open = False
         try:
             now_ist = datetime.now(timezone.utc).astimezone(IST)
             cfg = get_forward_test_config()
-            if cfg.get("enabled") and is_trading_day(now_ist.date()) and not get_live_safety_state().get("kill_switch_engaged"):
+            if cfg.get("enabled") and not get_live_safety_state().get("kill_switch_engaged"):
                 t_now = now_ist.time()
                 from datetime import time as dtime
 
-                if dtime(9, 15, 0) <= t_now <= dtime(15, 35, 0):
+                market_open = is_trading_day(now_ist.date()) and dtime(9, 15, 0) <= t_now <= dtime(15, 35, 0)
+                if market_open or _needs_ml_bootstrap_cycle(cfg):
                     run_forward_test_cycle(force_refresh=False)
+                else:
+                    update_open_forward_trades_mtm()
         except Exception:
             pass
-        _WAKE_EVENT.wait(timeout=300.0)
+        _WAKE_EVENT.wait(timeout=(60.0 if market_open else 180.0))
         _WAKE_EVENT.clear()
 
 

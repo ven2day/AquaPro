@@ -44,7 +44,7 @@ export function PortfolioRiskPanel({
   const sectors = Object.entries(concentration?.by_sector || {})
     .map(([name, s]) => ({ name, ...s }))
     .sort((a, b) => b.percent - a.percent);
-  const totalAlloc = Math.max(1, concentration?.total_allocated_pct ?? 100);
+  const totalAlloc = Math.max(1, sectors.reduce((acc, s) => acc + Math.max(0, s.percent || 0), 0));
   const rows = positions?.positions || [];
   const sum = positions?.summary;
 
@@ -52,11 +52,11 @@ export function PortfolioRiskPanel({
     <div className="rounded-lg border border-border/80 bg-card/95 flex flex-col h-[328px] overflow-hidden">
       <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-border/70 bg-muted/25">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="text-xs font-semibold tracking-tight">Real Portfolio &amp; Risk</span>
+          <span className="text-xs font-semibold tracking-tight truncate">Real Portfolio &amp; Risk</span>
           {concentration && (
             <Badge
               variant="outline"
-              className={`text-[9px] font-mono px-1.5 py-0 ${
+              className={`shrink-0 text-[9px] font-mono px-1.5 py-0 ${
                 concentration.risk_level === "HIGH"
                   ? "border-rose-500/45 text-rose-500 bg-rose-500/10"
                   : concentration.risk_level === "MEDIUM"
@@ -95,7 +95,7 @@ export function PortfolioRiskPanel({
                   <div
                     key={s.name}
                     className={SECTOR_BAR_COLORS[s.name] || "bg-slate-500"}
-                    style={{ width: `${Math.max(1.5, (s.percent / totalAlloc) * 100)}%` }}
+                    style={{ width: `${Math.max(0, ((s.percent || 0) / totalAlloc) * 100)}%` }}
                     title={`${s.name}: ${s.percent}% (${s.count} pos)`}
                   />
                 ))}
@@ -122,8 +122,9 @@ export function PortfolioRiskPanel({
           )}
 
           {/* Holdings Table */}
-          <div className="flex-1 overflow-y-auto custom-scrollbar">
-            <div className="grid grid-cols-12 px-3 py-1 border-b border-border/60 bg-muted/15 text-[10px] font-mono uppercase tracking-wider text-muted-foreground sticky top-0 z-10">
+          <div className="flex-1 overflow-auto custom-scrollbar">
+            <div className="min-w-[360px]">
+            <div className="grid grid-cols-12 px-3 py-1 border-b border-border/60 bg-card text-[10px] font-mono uppercase tracking-wider text-muted-foreground sticky top-0 z-10">
               <div className="col-span-4">Symbol / Brk</div>
               <div className="col-span-2 text-right">Qty</div>
               <div className="col-span-2 text-right">Val</div>
@@ -138,29 +139,32 @@ export function PortfolioRiskPanel({
               <div className="divide-y divide-border/40">
                 {rows.map((pos) => (
                   <button
-                    key={`${pos.tradingsymbol}-${pos.exchange}`}
+                    key={`${pos.tradingsymbol}-${pos.exchange}-${pos.source}`}
                     type="button"
                     onClick={() => onSelectTicker(pos.tradingsymbol)}
                     className="w-full grid grid-cols-12 items-center px-3 py-1.5 text-left text-[11px] font-mono tabular-nums hover:bg-muted/35 transition-colors"
                   >
                     <div className="col-span-4 flex items-center gap-1.5 min-w-0">
                       <span className="font-bold text-foreground truncate">{pos.tradingsymbol}</span>
-                      <span className="text-[9px] uppercase text-muted-foreground">
+                      <span className="text-[9px] uppercase text-muted-foreground shrink-0">
                         {pos.source === "dhan" ? "DH" : pos.source === "kite" ? "KT" : "MN"}
                       </span>
                     </div>
-                    <div className="col-span-2 text-right text-muted-foreground">{Math.round(pos.quantity)}</div>
-                    <div className="col-span-2 text-right">{fmtK(pos.current_value)}</div>
-                    <div className={`col-span-2 text-right font-semibold ${pos.pnl_pct >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
-                      {pos.pnl_pct >= 0 ? "+" : ""}{pos.pnl_pct.toFixed(1)}%
+                    <div className="col-span-2 text-right text-muted-foreground">{Number.isFinite(pos.quantity) ? Math.round(pos.quantity) : "—"}</div>
+                    <div className="col-span-2 text-right">{Number.isFinite(pos.current_value) ? fmtK(pos.current_value) : "—"}</div>
+                    <div className={`col-span-2 text-right font-semibold ${(pos.pnl_pct ?? 0) >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
+                      {pos.pnl_pct != null && Number.isFinite(pos.pnl_pct)
+                        ? `${pos.pnl_pct >= 0 ? "+" : ""}${pos.pnl_pct.toFixed(1)}%`
+                        : "—"}
                     </div>
                     <div className="col-span-2 text-right text-muted-foreground">
-                      {pos.allocation_pct != null ? `${pos.allocation_pct.toFixed(1)}%` : "—"}
+                      {pos.allocation_pct != null && Number.isFinite(pos.allocation_pct) ? `${pos.allocation_pct.toFixed(1)}%` : "—"}
                     </div>
                   </button>
                 ))}
               </div>
             )}
+            </div>
           </div>
         </>
       )}

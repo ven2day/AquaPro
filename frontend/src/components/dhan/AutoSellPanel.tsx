@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -26,6 +26,7 @@ import {
   updateDhanAutoSellRule,
 } from "@/lib/api";
 import { toast } from "sonner";
+import { useVisibleInterval } from "@/hooks/useVisibleInterval";
 import { errorMessage, formatISTDateTime } from "@/lib/utils";
 import {
   AlertTriangle,
@@ -222,6 +223,7 @@ function brokerBadgeClass(broker: string): string {
 export function AutoSellPanel({ onGoToAuthTab }: AutoSellPanelProps) {
   const [overview, setOverview] = useState<OverviewPayload | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [edisItems, setEdisItems] = useState<EdisItem[] | null>(null);
   const [edisFormHtml, setEdisFormHtml] = useState<string | null>(null);
@@ -229,7 +231,7 @@ export function AutoSellPanel({ onGoToAuthTab }: AutoSellPanelProps) {
   // Rule form state
   const [editingRuleId, setEditingRuleId] = useState<number | null>(null);
   const [broker, setBroker] = useState<BrokerName>("DHAN");
-  const [symbol, setSymbol] = useState("AVANTIFEED");
+  const [symbol, setSymbol] = useState("");
   const [exchangeSegment, setExchangeSegment] = useState<"NSE_EQ" | "BSE_EQ">("NSE_EQ");
   const [qtyMode, setQtyMode] = useState<"ALL" | "PERCENT" | "FIXED">("ALL");
   const [qtyValue, setQtyValue] = useState("100");
@@ -239,22 +241,42 @@ export function AutoSellPanel({ onGoToAuthTab }: AutoSellPanelProps) {
   const [notes, setNotes] = useState("");
 
   const [execTimeIst, setExecTimeIst] = useState("09:15:15");
+  const initExecTimeRef = useRef(false);
 
-  const loadOverview = useCallback(async () => {
+  const loadOverview = useCallback(async (live = true, silent = false) => {
     try {
-      const data = (await getDhanAutoSellOverview(true)) as OverviewPayload;
+      const data = (await getDhanAutoSellOverview(live)) as OverviewPayload;
       setOverview(data);
-      setExecTimeIst(data.config.execution_time_ist);
+      setLoadError(null);
+      if (!initExecTimeRef.current && data.config?.execution_time_ist) {
+        setExecTimeIst(data.config.execution_time_ist);
+        initExecTimeRef.current = true;
+      }
     } catch (err) {
-      toast.error(errorMessage(err, "Failed to load Auto-Sell overview"));
+      const msg = errorMessage(err, "Failed to load Auto-Sell overview");
+      setLoadError(msg);
+      if (!silent) toast.error(msg);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    void loadOverview();
+    void loadOverview(true, false);
   }, [loadOverview]);
+
+  // Keep holdings, live LTP, open sell orders, GTTs & execution logs live automatically
+  useVisibleInterval(() => {
+    if (busyAction === null) void loadOverview(true, true);
+  }, 15_000);
+
+  useEffect(() => {
+    const onRefreshed = () => {
+      if (busyAction === null) void loadOverview(true, true);
+    };
+    window.addEventListener("aquapro:data-refreshed", onRefreshed);
+    return () => window.removeEventListener("aquapro:data-refreshed", onRefreshed);
+  }, [busyAction, loadOverview]);
 
   function resetForm() {
     setEditingRuleId(null);
@@ -298,15 +320,16 @@ export function AutoSellPanel({ onGoToAuthTab }: AutoSellPanelProps) {
     } else if (h.broker === "KITE") {
       setOrderTiming("GTT");
     }
-    if (!limitPrice && h.ltp > 0) {
-      setLimitPrice(String(Math.round(h.ltp * 105) / 100));
-    }
+    setLimitPrice(h.ltp > 0 ? String(Math.round(h.ltp * 105) / 100) : "");
   }
 
   async function handleConnectKite() {
     setBusyAction("kite-login");
     try {
       const res = (await getKiteLoginUrl()) as { login_url: string };
+      if (!res.login_url || !res.login_url.startsWith("https://")) {
+        throw new Error("Invalid Kite login URL received");
+      }
       window.location.href = res.login_url;
     } catch (err) {
       toast.error(errorMessage(err, "Failed to start Kite OAuth"));
@@ -336,7 +359,7 @@ export function AutoSellPanel({ onGoToAuthTab }: AutoSellPanelProps) {
         qty_value: qValNum,
         limit_price: priceNum,
         order_timing: orderTiming,
-        priority: Number(priority) || 100,
+        priority: priority.trim() !== "" && Number.isFinite(Number(priority)) ? Math.max(0, Math.round(Number(priority))) : 100,
         notes: notes.trim() || undefined,
       };
       if (editingRuleId !== null) {
@@ -347,7 +370,7 @@ export function AutoSellPanel({ onGoToAuthTab }: AutoSellPanelProps) {
         toast.success(`Added ${broker} auto-sell rule for ${payload.symbol} @ ₹${priceNum}`);
       }
       resetForm();
-      await loadOverview();
+      await loadOverview(false);
     } catch (err) {
       toast.error(errorMessage(err, "Failed to save auto-sell rule"));
     } finally {
@@ -359,7 +382,7 @@ export function AutoSellPanel({ onGoToAuthTab }: AutoSellPanelProps) {
     setBusyAction(`toggle-${r.id}`);
     try {
       await updateDhanAutoSellRule(r.id, { enabled: !r.enabled });
-      await loadOverview();
+      await loadOverview(false);
     } catch (err) {
       toast.error(errorMessage(err, "Failed to update rule"));
     } finally {
@@ -373,7 +396,7 @@ export function AutoSellPanel({ onGoToAuthTab }: AutoSellPanelProps) {
       await deleteDhanAutoSellRule(r.id);
       if (editingRuleId === r.id) resetForm();
       toast.success(`Deleted ${r.broker} ${r.symbol} rule`);
-      await loadOverview();
+      await loadOverview(false);
     } catch (err) {
       toast.error(errorMessage(err, "Failed to delete rule"));
     } finally {
@@ -385,8 +408,11 @@ export function AutoSellPanel({ onGoToAuthTab }: AutoSellPanelProps) {
     setBusyAction("config");
     try {
       await saveDhanAutoSellConfig(patch);
+      if (patch.execution_time_ist) {
+        setExecTimeIst(patch.execution_time_ist);
+      }
       toast.success(successMsg);
-      await loadOverview();
+      await loadOverview(false);
     } catch (err) {
       toast.error(errorMessage(err, "Failed to save Auto-Sell config"));
     } finally {
@@ -396,6 +422,10 @@ export function AutoSellPanel({ onGoToAuthTab }: AutoSellPanelProps) {
 
   async function handleExecute(dryRunOverride: boolean) {
     if (!dryRunOverride) {
+      if (overview?.config?.dry_run !== false) {
+        toast.error("Order Mode is DRY-RUN (Safe). Switch Order Mode to LIVE ORDERS first.");
+        return;
+      }
       const readyCount = overview?.preview.filter((p) => p.action === "READY").length ?? 0;
       const ok = window.confirm(
         readyCount > 0
@@ -408,7 +438,7 @@ export function AutoSellPanel({ onGoToAuthTab }: AutoSellPanelProps) {
     try {
       const res = (await executeDhanAutoSell({ dry_run: dryRunOverride })) as { summary?: string };
       toast.success(res.summary || (dryRunOverride ? "Dry-Run completed" : "Live execution finished"));
-      await loadOverview();
+      await loadOverview(true);
     } catch (err) {
       toast.error(errorMessage(err, "Execution failed"));
     } finally {
@@ -417,11 +447,13 @@ export function AutoSellPanel({ onGoToAuthTab }: AutoSellPanelProps) {
   }
 
   async function handleCancelOrder(o: OpenOrderRow) {
+    const ok = window.confirm(`Cancel ${o.broker} order/trigger #${o.order_id} (${o.symbol})?`);
+    if (!ok) return;
     setBusyAction(`cancel-${o.order_id}`);
     try {
       await cancelDhanOrder(o.order_id, o.broker, o.variety || "regular");
       toast.success(`Cancelled ${o.broker} order #${o.order_id}`);
-      await loadOverview();
+      await loadOverview(true);
     } catch (err) {
       toast.error(errorMessage(err, "Failed to cancel order"));
     } finally {
@@ -469,6 +501,19 @@ export function AutoSellPanel({ onGoToAuthTab }: AutoSellPanelProps) {
         <CardContent className="py-10 flex items-center justify-center gap-2 text-sm text-muted-foreground">
           <Loader2 className="h-4 w-4 animate-spin" />
           Loading Dhan &amp; Kite Holdings + Auto-Sell Rules...
+        </CardContent>
+      </Card>
+    );
+  }
+
+  if (!overview && loadError) {
+    return (
+      <Card className="border-rose-500/40 bg-rose-500/5">
+        <CardContent className="py-8 flex flex-col items-center justify-center gap-3 text-xs">
+          <p className="text-rose-500 font-semibold">{loadError}</p>
+          <Button size="sm" variant="outline" onClick={() => { setLoading(true); void loadOverview(true); }}>
+            Retry
+          </Button>
         </CardContent>
       </Card>
     );
@@ -526,7 +571,7 @@ export function AutoSellPanel({ onGoToAuthTab }: AutoSellPanelProps) {
         </CardHeader>
         <CardContent className="space-y-3">
           {/* Status Pills */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-2 text-xs">
             <div className="rounded-lg border p-2.5 flex items-center justify-between">
               <span className="text-muted-foreground">Dhan Auth</span>
               {dhanSt?.token_active ? (
@@ -595,22 +640,27 @@ export function AutoSellPanel({ onGoToAuthTab }: AutoSellPanelProps) {
               </Button>
             </div>
 
-            <div className="rounded-lg border p-2.5 flex items-center justify-between">
+            <div className="rounded-lg border p-2.5 flex flex-wrap items-center justify-between gap-2">
               <span className="text-muted-foreground">Order Mode</span>
               <Button
                 type="button"
                 size="sm"
-                variant={cfg?.dry_run ? "outline" : "destructive"}
+                variant={!cfg || cfg.dry_run ? "outline" : "destructive"}
                 className="h-6 px-2 text-[11px]"
-                disabled={busyAction !== null}
-                onClick={() =>
+                disabled={busyAction !== null || !cfg}
+                onClick={() => {
+                  if (!cfg) return;
+                  if (cfg.dry_run) {
+                    const ok = window.confirm("Switch Auto-Sell from Safe DRY-RUN to LIVE REAL ORDERS?");
+                    if (!ok) return;
+                  }
                   void handleConfigUpdate(
-                    { dry_run: !cfg?.dry_run },
-                    cfg?.dry_run ? "Switched to LIVE real orders" : "Switched to Safe DRY-RUN preview mode",
-                  )
-                }
+                    { dry_run: !cfg.dry_run },
+                    cfg.dry_run ? "Switched to LIVE real orders" : "Switched to Safe DRY-RUN preview mode",
+                  );
+                }}
               >
-                {cfg?.dry_run ? "DRY-RUN (Safe)" : "LIVE ORDERS"}
+                {!cfg ? "Unavailable" : cfg.dry_run ? "DRY-RUN (Safe)" : "LIVE ORDERS"}
               </Button>
             </div>
           </div>
@@ -734,11 +784,12 @@ export function AutoSellPanel({ onGoToAuthTab }: AutoSellPanelProps) {
                 type="button"
                 size="sm"
                 className="h-8 text-xs gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white"
-                disabled={busyAction !== null || !hasAnyLiveBroker}
+                disabled={busyAction !== null || !hasAnyLiveBroker || !cfg || cfg.dry_run}
+                title={cfg?.dry_run ? "Switch Order Mode to LIVE ORDERS first" : "Execute live CNC LIMIT SELL orders"}
                 onClick={() => void handleExecute(false)}
               >
                 {busyAction === "exec-live" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
-                Execute Live Sell Orders Now
+                {cfg?.dry_run ? "Enable Live Mode First" : "Execute Live Sell Orders Now"}
               </Button>
             </div>
           </div>
@@ -748,7 +799,7 @@ export function AutoSellPanel({ onGoToAuthTab }: AutoSellPanelProps) {
       {/* DDPI / eDIS Results */}
       {edisItems && (
         <Card>
-          <CardHeader className="py-2.5 flex flex-row items-center justify-between">
+          <CardHeader className="py-2.5 flex flex-row flex-wrap items-center justify-between gap-2">
             <CardTitle className="text-sm">Dhan DDPI / CDSL eDIS Authorization Status</CardTitle>
             <Button size="sm" variant="ghost" className="h-7 text-xs" onClick={() => setEdisItems(null)}>
               Close
@@ -761,14 +812,14 @@ export function AutoSellPanel({ onGoToAuthTab }: AutoSellPanelProps) {
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
                 {edisItems.map((it) => (
                   <div key={it.symbol} className="rounded-lg border p-2.5 text-xs flex items-center justify-between gap-2">
-                    <div>
-                      <div className="font-semibold">{it.symbol}</div>
+                    <div className="min-w-0">
+                      <div className="font-semibold truncate">{it.symbol}</div>
                       <div className="text-[11px] text-muted-foreground font-mono">
                         {it.isin || "No ISIN"} · Approved {it.approved_qty ?? 0}/{it.available_qty ?? 0}
                       </div>
                       {it.remarks && <div className="text-[11px] text-muted-foreground truncate max-w-[200px]">{it.remarks}</div>}
                     </div>
-                    <div className="flex flex-col items-end gap-1">
+                    <div className="flex flex-col items-end gap-1 shrink-0">
                       <Badge className={actionBadgeClass(it.authorized ? "AUTHORIZED" : "SKIPPED_NEEDS_EDIS")}>
                         {it.authorized ? "DDPI / OK" : it.status}
                       </Badge>
@@ -776,6 +827,7 @@ export function AutoSellPanel({ onGoToAuthTab }: AutoSellPanelProps) {
                         <Button
                           size="sm"
                           variant="outline"
+                          disabled={busyAction !== null}
                           className="h-6 px-2 text-[10px]"
                           onClick={() => void handleOpenEdisForm(it.symbol)}
                         >
@@ -795,7 +847,12 @@ export function AutoSellPanel({ onGoToAuthTab }: AutoSellPanelProps) {
                     Dismiss
                   </Button>
                 </div>
-                <iframe title="Dhan CDSL eDIS Form" srcDoc={edisFormHtml} className="w-full h-[420px] rounded border bg-white" />
+                <iframe
+                  title="Dhan CDSL eDIS Form"
+                  sandbox="allow-forms allow-scripts"
+                  srcDoc={edisFormHtml}
+                  className="w-full h-[420px] rounded border bg-white"
+                />
               </div>
             )}
           </CardContent>
@@ -813,7 +870,7 @@ export function AutoSellPanel({ onGoToAuthTab }: AutoSellPanelProps) {
           </CardHeader>
           <CardContent>
             <form onSubmit={handleSaveRule} className="space-y-3 text-xs">
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 <div>
                   <label className="block text-[11px] text-muted-foreground mb-1">Broker</label>
                   <select
@@ -847,7 +904,7 @@ export function AutoSellPanel({ onGoToAuthTab }: AutoSellPanelProps) {
                 </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 <div>
                   <label className="block text-[11px] text-muted-foreground mb-1">Qty Type</label>
                   <select
@@ -969,8 +1026,8 @@ export function AutoSellPanel({ onGoToAuthTab }: AutoSellPanelProps) {
               </p>
             ) : (
               <div className="max-h-[300px] overflow-auto rounded-md border">
-                <Table>
-                  <TableHeader>
+                <Table className="min-w-[520px]">
+                  <TableHeader className="sticky top-0 z-10 bg-card">
                     <TableRow>
                       <TableHead className="text-xs">Broker</TableHead>
                       <TableHead className="text-xs">Symbol</TableHead>
@@ -1034,8 +1091,8 @@ export function AutoSellPanel({ onGoToAuthTab }: AutoSellPanelProps) {
             </p>
           ) : (
             <div className="overflow-auto rounded-md border">
-              <Table>
-                <TableHeader>
+              <Table className="min-w-[780px]">
+                <TableHeader className="sticky top-0 z-10 bg-card">
                   <TableRow>
                     <TableHead className="text-xs">Broker</TableHead>
                     <TableHead className="text-xs">Prio</TableHead>
@@ -1138,8 +1195,8 @@ export function AutoSellPanel({ onGoToAuthTab }: AutoSellPanelProps) {
           </CardHeader>
           <CardContent className="pt-0">
             <div className="overflow-auto rounded-md border">
-              <Table>
-                <TableHeader>
+              <Table className="min-w-[640px]">
+                <TableHeader className="sticky top-0 z-10 bg-card">
                   <TableRow>
                     <TableHead className="text-xs">Broker</TableHead>
                     <TableHead className="text-xs">Order / GTT ID</TableHead>
@@ -1211,8 +1268,8 @@ export function AutoSellPanel({ onGoToAuthTab }: AutoSellPanelProps) {
             </p>
           ) : (
             <div className="max-h-[300px] overflow-auto rounded-md border">
-              <Table>
-                <TableHeader>
+              <Table className="min-w-[680px]">
+                <TableHeader className="sticky top-0 z-10 bg-card">
                   <TableRow>
                     <TableHead className="text-xs">Time (IST)</TableHead>
                     <TableHead className="text-xs">Broker</TableHead>

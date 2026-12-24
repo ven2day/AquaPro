@@ -620,10 +620,17 @@ function EquityPortfolioAnalysisContent() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Keep live holdings & prices synced automatically while tab is open
+  // Keep live holdings, orders & prices synced automatically while tab is open
   useVisibleInterval(() => {
     void reloadPositionsOnly();
-  }, 60000);
+  }, 15_000);
+
+  useEffect(() => {
+    const onRefreshed = () => void reloadPositionsOnly();
+    window.addEventListener("aquapro:data-refreshed", onRefreshed);
+    return () => window.removeEventListener("aquapro:data-refreshed", onRefreshed);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleRefreshLivePrices = async () => {
     setBusyBroker("live");

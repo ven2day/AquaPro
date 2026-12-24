@@ -31,16 +31,27 @@ export function SectorMatrixPanel({
 }) {
   const [view, setView] = useState<"table" | "rrg">("table");
   const [sortBy, setSortBy] = useState<"score" | "ret5" | "ret20" | "adv">("score");
+  const [sortDesc, setSortDesc] = useState(true);
+
+  const toggleSort = (k: typeof sortBy) => {
+    if (sortBy === k) setSortDesc((v) => !v);
+    else {
+      setSortBy(k);
+      setSortDesc(true);
+    }
+  };
 
   const rows = useMemo(() => {
     const list = [...(radar?.sectors || [])];
     return list.sort((a, b) => {
-      if (sortBy === "ret5") return b.ret_5d_pct - a.ret_5d_pct;
-      if (sortBy === "ret20") return b.ret_20d_pct - a.ret_20d_pct;
-      if (sortBy === "adv") return b.adv_pct - a.adv_pct;
-      return b.potential_score - a.potential_score;
+      let d = 0;
+      if (sortBy === "ret5") d = (a.ret_5d_pct ?? 0) - (b.ret_5d_pct ?? 0);
+      else if (sortBy === "ret20") d = (a.ret_20d_pct ?? 0) - (b.ret_20d_pct ?? 0);
+      else if (sortBy === "adv") d = (a.adv_pct ?? 0) - (b.adv_pct ?? 0);
+      else d = (a.potential_score ?? 0) - (b.potential_score ?? 0);
+      return sortDesc ? -d : d;
     });
-  }, [radar, sortBy]);
+  }, [radar, sortBy, sortDesc]);
 
   // SVG RRG bounds centered on (100, 100)
   const rrgPlot = useMemo(() => {
@@ -56,7 +67,7 @@ export function SectorMatrixPanel({
 
   return (
     <div className="rounded-lg border border-border/80 bg-card/95 flex flex-col h-[328px] overflow-hidden">
-      <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-border/70 bg-muted/25">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-border/70 bg-muted/25">
         <div className="flex items-center gap-2 min-w-0">
           <span className="text-xs font-semibold tracking-tight">RRG Sector Rotation Matrix</span>
           <span className="text-[10px] font-mono text-muted-foreground hidden sm:inline">
@@ -77,12 +88,12 @@ export function SectorMatrixPanel({
                 <button
                   key={k}
                   type="button"
-                  onClick={() => setSortBy(k)}
+                  onClick={() => toggleSort(k)}
                   className={`px-1.5 py-0.5 rounded ${
                     sortBy === k ? "bg-muted text-foreground font-bold" : "text-muted-foreground hover:text-foreground"
                   }`}
                 >
-                  {lbl}
+                  {lbl}{sortBy === k ? (sortDesc ? "↓" : "↑") : ""}
                 </button>
               ))}
             </div>
@@ -114,6 +125,10 @@ export function SectorMatrixPanel({
           {Array.from({ length: 7 }).map((_, i) => (
             <div key={i} className="h-7 rounded bg-muted/30 animate-pulse" />
           ))}
+        </div>
+      ) : rows.length === 0 ? (
+        <div className="flex-1 flex items-center justify-center text-xs font-mono text-muted-foreground">
+          No sector rotation data available.
         </div>
       ) : view === "rrg" && rrgPlot ? (
         <div className="flex-1 p-2 flex items-center justify-center">
@@ -160,14 +175,23 @@ export function SectorMatrixPanel({
           </svg>
         </div>
       ) : (
-        <div className="flex-1 overflow-y-auto custom-scrollbar">
-          <div className="grid grid-cols-12 px-3 py-1 border-b border-border/60 bg-muted/15 text-[10px] font-mono uppercase tracking-wider text-muted-foreground sticky top-0 z-10">
+        <div className="flex-1 overflow-auto custom-scrollbar">
+          <div className="min-w-[420px]">
+          <div className="grid grid-cols-12 px-3 py-1 border-b border-border/60 bg-card text-[10px] font-mono uppercase tracking-wider text-muted-foreground sticky top-0 z-10">
             <div className="col-span-3">Sector</div>
             <div className="col-span-2">Quad</div>
-            <div className="col-span-1 text-right">Scr</div>
-            <div className="col-span-1 text-right">5D</div>
-            <div className="col-span-2 text-right">20D</div>
-            <div className="col-span-1 text-right">&gt;20D</div>
+            <button type="button" className="col-span-1 text-right hover:text-foreground" onClick={() => toggleSort("score")}>
+              Scr{sortBy === "score" ? (sortDesc ? "↓" : "↑") : ""}
+            </button>
+            <button type="button" className="col-span-1 text-right hover:text-foreground" onClick={() => toggleSort("ret5")}>
+              5D{sortBy === "ret5" ? (sortDesc ? "↓" : "↑") : ""}
+            </button>
+            <button type="button" className="col-span-2 text-right hover:text-foreground" onClick={() => toggleSort("ret20")}>
+              20D{sortBy === "ret20" ? (sortDesc ? "↓" : "↑") : ""}
+            </button>
+            <button type="button" className="col-span-1 text-right hover:text-foreground" onClick={() => toggleSort("adv")}>
+              &gt;20D
+            </button>
             <div className="col-span-2 text-right">Leader</div>
           </div>
           <div className="divide-y divide-border/40">
@@ -178,23 +202,25 @@ export function SectorMatrixPanel({
                   key={s.slug}
                   className="grid grid-cols-12 items-center px-3 py-1.5 text-[11px] font-mono tabular-nums hover:bg-muted/35 transition-colors"
                 >
-                  <div className="col-span-3 font-sans font-medium text-foreground truncate pr-1" title={s.name}>
+                  <div className="col-span-3 font-medium text-foreground truncate pr-1" title={s.name}>
                     {s.short_name}
                   </div>
                   <div className="col-span-2">
                     <Badge variant="outline" className={`text-[9px] px-1 py-0 ${QUAD_COLOR[s.quadrant]}`}>
-                      {s.quadrant.slice(0, 4)}
+                      {(s.quadrant || "").slice(0, 4)}
                     </Badge>
                   </div>
-                  <div className="col-span-1 text-right font-bold">{Math.round(s.potential_score)}</div>
-                  <div className={`col-span-1 text-right ${s.ret_5d_pct >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
-                    {s.ret_5d_pct >= 0 ? "+" : ""}{s.ret_5d_pct.toFixed(1)}
+                  <div className="col-span-1 text-right font-bold">
+                    {Number.isFinite(s.potential_score) ? Math.round(s.potential_score) : "—"}
                   </div>
-                  <div className={`col-span-2 text-right ${s.ret_20d_pct >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
-                    {s.ret_20d_pct >= 0 ? "+" : ""}{s.ret_20d_pct.toFixed(1)}%
+                  <div className={`col-span-1 text-right ${(s.ret_5d_pct ?? 0) >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
+                    {Number.isFinite(s.ret_5d_pct) ? `${s.ret_5d_pct >= 0 ? "+" : ""}${s.ret_5d_pct.toFixed(1)}` : "—"}
+                  </div>
+                  <div className={`col-span-2 text-right ${(s.ret_20d_pct ?? 0) >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
+                    {Number.isFinite(s.ret_20d_pct) ? `${s.ret_20d_pct >= 0 ? "+" : ""}${s.ret_20d_pct.toFixed(1)}%` : "—"}
                   </div>
                   <div className="col-span-1 text-right text-muted-foreground">
-                    {Math.round(s.pct_above_20dma)}%
+                    {Number.isFinite(s.pct_above_20dma) ? `${Math.round(s.pct_above_20dma)}%` : "—"}
                   </div>
                   <div className="col-span-2 text-right">
                     {leader ? (
@@ -212,6 +238,7 @@ export function SectorMatrixPanel({
                 </div>
               );
             })}
+          </div>
           </div>
         </div>
       )}

@@ -3,11 +3,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
-import { getSupportResistanceScan, openPaperTrade } from "@/lib/api";
+import { getDecisionBoard, getSupportResistanceScan, openPaperTrade } from "@/lib/api";
+import {
+  DecisionVerdictBadge,
+  type DecisionBoardPayload,
+} from "@/components/decision/DecisionVerdictBadge";
 import { useRecommendationWorkflowStore } from "@/lib/store";
 import { PositionSizeCalculator } from "@/components/PositionSizeCalculator";
+import { useVisibleInterval } from "@/hooks/useVisibleInterval";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import {
   Dialog,
@@ -306,24 +311,30 @@ export function SupportResistanceScreener({
   const [sortBy, setSortBy] = useState<SortKey>(initialVerdict === "BOTTOM_BUY" ? "bottom_score" : "buy_score");
   const [order, setOrder] = useState<"asc" | "desc">("desc");
   const [onlyAffordable, setOnlyAffordable] = useState<boolean>(true);
+  const [trackedInitialVerdict, setTrackedInitialVerdict] = useState<SRVerdictFilter>(initialVerdict);
 
-  useEffect(() => {
-    if (initialVerdict) {
-      setVerdictFilter(initialVerdict);
-      if (initialVerdict === "BOTTOM_BUY") {
-        setSortBy("bottom_score");
-        setOrder("desc");
-      }
+  if (trackedInitialVerdict !== initialVerdict) {
+    setTrackedInitialVerdict(initialVerdict);
+    setVerdictFilter(initialVerdict);
+    if (initialVerdict === "BOTTOM_BUY") {
+      setSortBy("bottom_score");
+      setOrder("desc");
     }
-  }, [initialVerdict]);
+  }
 
   const [data, setData] = useState<SRScanResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
-  const [selectedItem, setSelectedItem] = useState<SRScanItem | null>(null);
+  const [selectedTicker, setSelectedTicker] = useState<string | null>(null);
   const [sizeItem, setSizeItem] = useState<SRScanItem | null>(null);
   const [paperBusy, setPaperBusy] = useState<boolean>(false);
+  const [deskMap, setDeskMap] = useState<DecisionBoardPayload["verdicts_map"]>({});
+
+  const isBottomMode =
+    verdictFilter === "BOTTOM_BUY" ||
+    verdictFilter === "CONFIRMED_BOTTOM" ||
+    verdictFilter === "WATCH_FLOOR";
 
   const abortRef = useRef<AbortController | null>(null);
   const seqRef = useRef(0);
@@ -340,15 +351,17 @@ export function SupportResistanceScreener({
   }, [maxPriceText]);
 
   const fetchScan = useCallback(
-    async (forceRefresh = false) => {
+    async (forceRefresh = false, silent = false) => {
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
       const reqSeq = ++seqRef.current;
 
-      setFetchError(null);
-      if (forceRefresh || hasDataRef.current) setRefreshing(true);
-      if (!hasDataRef.current) setLoading(true);
+      if (!silent) {
+        setFetchError(null);
+        if (forceRefresh || hasDataRef.current) setRefreshing(true);
+        if (!hasDataRef.current) setLoading(true);
+      }
 
       try {
         const res = (await getSupportResistanceScan(
@@ -365,13 +378,14 @@ export function SupportResistanceScreener({
         if (reqSeq !== seqRef.current) return;
         hasDataRef.current = true;
         setData(res);
+        setFetchError(null);
       } catch (e) {
         if (controller.signal.aborted || reqSeq !== seqRef.current) return;
         const msg = errorMessage(e, "Failed to scan Support & Resistance levels");
         setFetchError(msg);
-        toast.error(msg);
+        if (!silent) toast.error(msg);
       } finally {
-        if (reqSeq === seqRef.current) {
+        if (reqSeq === seqRef.current && !silent) {
           setLoading(false);
           setRefreshing(false);
         }
@@ -385,6 +399,30 @@ export function SupportResistanceScreener({
     return () => {
       abortRef.current?.abort();
     };
+  }, [fetchScan]);
+
+  useEffect(() => {
+    let active = true;
+    void getDecisionBoard(activeUniverse, budgetVal || 50000, false)
+      .then((res) => {
+        if (active) setDeskMap((res as DecisionBoardPayload)?.verdicts_map || {});
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [activeUniverse, budgetVal]);
+
+  useVisibleInterval(() => {
+    if (hasDataRef.current) void fetchScan(false, true);
+  }, 30_000);
+
+  useEffect(() => {
+    const onRefreshed = () => {
+      if (hasDataRef.current) void fetchScan(false, true);
+    };
+    window.addEventListener("aquapro:data-refreshed", onRefreshed);
+    return () => window.removeEventListener("aquapro:data-refreshed", onRefreshed);
   }, [fetchScan]);
 
   const processedRows = useMemo(() => {
@@ -415,7 +453,7 @@ export function SupportResistanceScreener({
         continue;
       }
       if (maxDistPct !== null) {
-        const dVal = verdictFilter === "BOTTOM_BUY" ? it.dist_bottom_pct : it.dist_s1_pct;
+        const dVal = isBottomMode ? it.dist_bottom_pct : it.dist_s1_pct;
         if (dVal == null || dVal > maxDistPct || dVal < -0.5) continue;
       }
       if (maxPriceVal !== null && it.price > maxPriceVal) continue;
@@ -435,8 +473,14 @@ export function SupportResistanceScreener({
     }
 
     const desc = order === "desc";
-    const missing = desc ? -Infinity : Infinity;
-    const num = (v: number | null | undefined) => (v != null && Number.isFinite(v) ? v : missing);
+    const cmpOptNum = (a: number | null | undefined, b: number | null | undefined) => {
+      const av = a != null && Number.isFinite(a) ? a : null;
+      const bv = b != null && Number.isFinite(b) ? b : null;
+      if (av === null && bv === null) return 0;
+      if (av === null) return 1;
+      if (bv === null) return -1;
+      return desc ? bv - av : av - bv;
+    };
 
     return filtered.sort((a, b) => {
       if (sortBy === "ticker") {
@@ -447,57 +491,63 @@ export function SupportResistanceScreener({
         const c = a.sector.localeCompare(b.sector) || a.ticker.localeCompare(b.ticker);
         return desc ? -c : c;
       }
-      let av = 0;
-      let bv = 0;
+      let res = 0;
       switch (sortBy) {
         case "bottom_score":
-          av = num(a.bottom_score ?? 0);
-          bv = num(b.bottom_score ?? 0);
+          res = cmpOptNum(a.bottom_score, b.bottom_score);
           break;
         case "dist_bottom":
-          av = num(a.dist_bottom_pct);
-          bv = num(b.dist_bottom_pct);
+          res = cmpOptNum(a.dist_bottom_pct, b.dist_bottom_pct);
           break;
         case "dist_1y_low":
-          av = num(a.dist_1y_low_pct);
-          bv = num(b.dist_1y_low_pct);
+          res = cmpOptNum(a.dist_1y_low_pct, b.dist_1y_low_pct);
           break;
         case "dist_support":
-          av = num(a.dist_s1_pct);
-          bv = num(b.dist_s1_pct);
+          res = cmpOptNum(a.dist_s1_pct, b.dist_s1_pct);
           break;
         case "upside_r1":
-          av = num(a.upside_r1_pct);
-          bv = num(b.upside_r1_pct);
+          res = cmpOptNum(a.upside_r1_pct, b.upside_r1_pct);
           break;
         case "rr_ratio":
-          av = num(a.trade_plan?.rr_ratio);
-          bv = num(b.trade_plan?.rr_ratio);
+          res = cmpOptNum(a.trade_plan?.rr_ratio, b.trade_plan?.rr_ratio);
           break;
         case "support_strength":
-          av = num(a.support_strength);
-          bv = num(b.support_strength);
+          res = cmpOptNum(a.support_strength, b.support_strength);
           break;
         case "shares_affordable":
-          av = num(a.purchasable_shares);
-          bv = num(b.purchasable_shares);
+          res = cmpOptNum(a.purchasable_shares, b.purchasable_shares);
           break;
         case "price":
-          av = num(a.price);
-          bv = num(b.price);
+          res = cmpOptNum(a.price, b.price);
           break;
         case "change_pct":
-          av = num(a.chg_pct);
-          bv = num(b.chg_pct);
+          res = cmpOptNum(a.chg_pct, b.chg_pct);
           break;
         default:
-          av = num(a.buy_score);
-          bv = num(b.buy_score);
+          res = cmpOptNum(a.buy_score, b.buy_score);
       }
-      if (av !== bv) return desc ? bv - av : av - bv;
-      return b.buy_score - a.buy_score;
+      if (res !== 0) return res;
+      return (b.buy_score ?? 0) - (a.buy_score ?? 0);
     });
-  }, [data?.items, searchText, sectorFilter, verdictFilter, maxDistPct, maxPriceVal, budgetVal, onlyAffordable, sortBy, order]);
+  }, [data?.items, searchText, sectorFilter, verdictFilter, isBottomMode, maxDistPct, maxPriceVal, budgetVal, onlyAffordable, sortBy, order]);
+
+  const selectedItem = useMemo(() => {
+    if (!selectedTicker) return null;
+    const hit = processedRows.find((r) => r.ticker === selectedTicker);
+    if (hit) return hit;
+    const raw = data?.items.find((r) => r.ticker === selectedTicker);
+    if (!raw) return null;
+    const shares = budgetVal > 0 && raw.price > 0 ? Math.floor(budgetVal / raw.price) : 0;
+    const sl = raw.trade_plan?.stop_loss ?? raw.price;
+    const t1 = raw.trade_plan?.target_1 ?? raw.price;
+    return {
+      ...raw,
+      purchasable_shares: shares,
+      capital_used: Math.round(shares * raw.price * 100) / 100,
+      est_risk_inr: Math.round(shares * Math.max(0, raw.price - sl) * 100) / 100,
+      est_profit_r1_inr: Math.round(shares * Math.max(0, t1 - raw.price) * 100) / 100,
+    };
+  }, [selectedTicker, processedRows, data?.items, budgetVal]);
 
   const handleSortHeader = (key: SortKey) => {
     if (sortBy === key) {
@@ -717,8 +767,8 @@ export function SupportResistanceScreener({
 
       {/* Controls Bar: Budget (Shares I Can Buy), Max Price, Search, Sector, Full Sorting & Ordering */}
       <Card>
-        <CardContent className="p-3 flex flex-wrap items-end gap-2.5">
-          <div className="w-[180px]">
+        <CardContent className="p-3 grid grid-cols-2 sm:flex sm:flex-wrap items-end gap-2.5">
+          <div className="col-span-2 w-full sm:w-[180px]">
             <label className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground block mb-1">
               Search Stock
             </label>
@@ -733,7 +783,7 @@ export function SupportResistanceScreener({
             </div>
           </div>
 
-          <div className="w-[140px]">
+          <div className="w-full sm:w-[140px]">
             <label className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground block mb-1">
               My Buy Budget (₹)
             </label>
@@ -747,7 +797,7 @@ export function SupportResistanceScreener({
             />
           </div>
 
-          <div className="w-[125px]">
+          <div className="w-full sm:w-[125px]">
             <label className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground block mb-1">
               Max Share Price (₹)
             </label>
@@ -761,7 +811,7 @@ export function SupportResistanceScreener({
             />
           </div>
 
-          <div className="w-[140px]">
+          <div className="w-full sm:w-[140px]">
             <label className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground block mb-1">
               Max % Above Sup
             </label>
@@ -777,7 +827,7 @@ export function SupportResistanceScreener({
             </select>
           </div>
 
-          <div className="w-[160px]">
+          <div className="w-full sm:w-[160px]">
             <label className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground block mb-1">
               Sector
             </label>
@@ -795,13 +845,21 @@ export function SupportResistanceScreener({
             </select>
           </div>
 
-          <div className="w-[195px]">
+          <div className="w-full sm:w-[195px]">
             <label className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground block mb-1">
               Sort By
             </label>
             <select
               value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as SortKey)}
+              onChange={(e) => {
+                const key = e.target.value as SortKey;
+                setSortBy(key);
+                setOrder(
+                  key === "dist_support" || key === "dist_bottom" || key === "dist_1y_low" || key === "ticker" || key === "sector"
+                    ? "asc"
+                    : "desc",
+                );
+              }}
               className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs outline-none"
             >
               <option value="buy_score">Best Buy Score (0–100)</option>
@@ -853,12 +911,27 @@ export function SupportResistanceScreener({
             <span>Only stocks I can afford (&ge;1 share)</span>
           </label>
 
-          <div className="ml-auto text-xs text-muted-foreground font-mono">
-            Showing <strong className="text-foreground">{processedRows.length}</strong> setups
-            {data?.generated_at_ist ? ` · ${data.generated_at_ist.slice(11, 19)} IST` : ""}
+          <div className="col-span-2 sm:col-span-1 sm:ml-auto text-xs text-muted-foreground font-mono flex items-center gap-2">
+            <span>
+              Showing <strong className="text-foreground">{processedRows.length}</strong> setups
+              {data?.generated_at_ist ? ` · ${data.generated_at_ist.slice(11, 19)} IST` : ""}
+            </span>
+            {refreshing && <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />}
           </div>
         </CardContent>
       </Card>
+
+      {data && fetchError && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-700 dark:text-rose-300">
+          <span className="flex items-center gap-1.5">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+            {fetchError} (showing last loaded scan)
+          </span>
+          <Button size="sm" variant="outline" className="h-6 px-2 text-[11px]" onClick={() => void fetchScan(true)}>
+            Retry
+          </Button>
+        </div>
+      )}
 
       {/* Main Content */}
       {loading && !data ? (
@@ -917,10 +990,10 @@ export function SupportResistanceScreener({
           </CardContent>
         </Card>
       ) : (
-        <Card className="overflow-hidden py-0">
-          <div className="overflow-x-auto">
-            <Table>
-              <TableHeader>
+        <Card className={`overflow-hidden py-0 transition-opacity ${refreshing && data ? "opacity-70" : ""}`}>
+          <div className="overflow-x-auto max-h-[72vh]">
+            <Table className="min-w-[760px]">
+              <TableHeader className="sticky top-0 z-10 bg-card">
                 <TableRow className="bg-muted/40">
                   <TableHead className="text-xs cursor-pointer" onClick={() => handleSortHeader("ticker")}>
                     Stock {sortArrow("ticker")}
@@ -931,11 +1004,12 @@ export function SupportResistanceScreener({
                   <TableHead className="text-xs text-right cursor-pointer" onClick={() => handleSortHeader("shares_affordable")}>
                     Shares to Buy {sortArrow("shares_affordable")}
                   </TableHead>
-                  <TableHead className="text-xs cursor-pointer" onClick={() => handleSortHeader("buy_score")}>
-                    Buy Verdict {sortArrow("buy_score")}
+                  <TableHead className="text-xs cursor-pointer" onClick={() => handleSortHeader(isBottomMode ? "bottom_score" : "buy_score")}>
+                    Buy Verdict {sortArrow(isBottomMode ? "bottom_score" : "buy_score")}
                   </TableHead>
-                  <TableHead className="text-xs text-right cursor-pointer" onClick={() => handleSortHeader("dist_support")}>
-                    Support (S1) {sortArrow("dist_support")}
+                  <TableHead className="text-xs">Desk Call</TableHead>
+                  <TableHead className="text-xs text-right cursor-pointer" onClick={() => handleSortHeader(isBottomMode ? "dist_bottom" : "dist_support")}>
+                    {isBottomMode ? "Bottom Floor" : "Support (S1)"} {sortArrow(isBottomMode ? "dist_bottom" : "dist_support")}
                   </TableHead>
                   <TableHead className="text-xs text-right cursor-pointer" onClick={() => handleSortHeader("upside_r1")}>
                     Resistance (R1) {sortArrow("upside_r1")}
@@ -946,10 +1020,13 @@ export function SupportResistanceScreener({
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {processedRows.map((it) => (
+                {processedRows.map((it) => {
+                  const grade = bottomGradeBadge(it);
+                  const chg = Number.isFinite(it.chg_pct) ? it.chg_pct : 0;
+                  return (
                   <TableRow
                     key={it.ticker}
-                    onClick={() => setSelectedItem(it)}
+                    onClick={() => setSelectedTicker(it.ticker)}
                     title={`Open full Buy Report & Support/Resistance Chart for ${it.ticker}`}
                     className="cursor-pointer hover:bg-muted/50 transition-colors"
                   >
@@ -964,13 +1041,12 @@ export function SupportResistanceScreener({
                       <div className="text-xs sm:text-sm font-semibold">{fmtInr(it.price)}</div>
                       <div
                         className={`text-[11px] ${
-                          it.chg_pct >= 0
+                          chg >= 0
                             ? "text-emerald-600 dark:text-emerald-400"
                             : "text-rose-600 dark:text-rose-400"
                         }`}
                       >
-                        {it.chg_pct >= 0 ? "+" : ""}
-                        {it.chg_pct.toFixed(2)}%
+                        {Number.isFinite(it.chg_pct) ? `${it.chg_pct >= 0 ? "+" : ""}${it.chg_pct.toFixed(2)}%` : "—"}
                       </div>
                     </TableCell>
 
@@ -988,28 +1064,45 @@ export function SupportResistanceScreener({
                         <Badge variant="outline" className={`text-[10px] px-1.5 py-0 ${verdictBadgeClass(it.verdict)}`}>
                           {it.verdict_label}
                         </Badge>
-                        <Badge variant="outline" className={`text-[10px] px-1.5 py-0 ${bottomGradeBadge(it).cls}`}>
-                          {bottomGradeBadge(it).label}
+                        <Badge variant="outline" className={`text-[10px] px-1.5 py-0 ${grade.cls}`}>
+                          {grade.label}
                         </Badge>
                         <span className="font-mono text-xs font-bold">
-                          {Math.round(verdictFilter === "BOTTOM_BUY" && it.bottom_score != null ? it.bottom_score : it.buy_score)}
+                          {Math.round(isBottomMode && it.bottom_score != null ? it.bottom_score : it.buy_score)}
                         </span>
                       </div>
                       <div className="text-[10px] text-muted-foreground mt-0.5">
-                        {it.range_pos_1y_pct != null ? `${it.range_pos_1y_pct.toFixed(0)}% of 1Y · ` : ""}
+                        {it.range_pos_1y_pct != null && Number.isFinite(it.range_pos_1y_pct) ? `${it.range_pos_1y_pct.toFixed(0)}% of 1Y · ` : ""}
                         {it.breakdown_risk?.score != null ? `Knife ${Math.round(it.breakdown_risk.score)} · ` : ""}
-                        {it.metrics.rsi14 != null ? `RSI ${it.metrics.rsi14.toFixed(0)}` : it.metrics.trend}
+                        {it.metrics?.rsi14 != null && Number.isFinite(it.metrics.rsi14) ? `RSI ${it.metrics.rsi14.toFixed(0)}` : it.metrics?.trend}
                       </div>
+                    </TableCell>
+
+                    <TableCell className="py-2">
+                      {deskMap[it.ticker.toUpperCase()] ? (
+                        <Link
+                          href={`/predictor?symbol=${encodeURIComponent(it.ticker)}`}
+                          onClick={(e) => e.stopPropagation()}
+                          title={deskMap[it.ticker.toUpperCase()].summary}
+                        >
+                          <DecisionVerdictBadge
+                            action={deskMap[it.ticker.toUpperCase()].action}
+                            label={deskMap[it.ticker.toUpperCase()].action_label}
+                          />
+                        </Link>
+                      ) : (
+                        <span className="text-[10px] font-mono text-muted-foreground">—</span>
+                      )}
                     </TableCell>
 
                     <TableCell className="py-2 text-right font-mono tabular-nums">
                       <div className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">
-                        {fmtInr(verdictFilter === "BOTTOM_BUY" && it.bottom_support != null ? it.bottom_support : it.support_s1)}
+                        {fmtInr(isBottomMode && it.bottom_support != null ? it.bottom_support : it.support_s1)}
                       </div>
                       <div className="text-[10px] text-muted-foreground">
-                        {verdictFilter === "BOTTOM_BUY" && it.dist_bottom_pct != null
+                        {isBottomMode && it.dist_bottom_pct != null && Number.isFinite(it.dist_bottom_pct)
                           ? `${it.dist_bottom_pct.toFixed(1)}% above floor`
-                          : it.dist_s1_pct != null
+                          : it.dist_s1_pct != null && Number.isFinite(it.dist_s1_pct)
                             ? `${it.dist_s1_pct.toFixed(1)}% above · ${it.support_strength}x`
                             : "—"}
                       </div>
@@ -1020,18 +1113,21 @@ export function SupportResistanceScreener({
                         {fmtInr(it.resistance_r1)}
                       </div>
                       <div className="text-[10px] text-muted-foreground">
-                        {it.upside_r1_pct != null ? `+${it.upside_r1_pct.toFixed(1)}% upside` : "—"}
+                        {it.upside_r1_pct != null && Number.isFinite(it.upside_r1_pct) ? `+${it.upside_r1_pct.toFixed(1)}% upside` : "—"}
                       </div>
                     </TableCell>
 
                     <TableCell className="py-2 text-right font-mono tabular-nums">
-                      <div className="text-xs font-bold">1:{it.trade_plan.rr_ratio.toFixed(1)}</div>
+                      <div className="text-xs font-bold">
+                        {it.trade_plan?.rr_ratio != null && Number.isFinite(it.trade_plan.rr_ratio) ? `1:${it.trade_plan.rr_ratio.toFixed(1)}` : "—"}
+                      </div>
                       <div className="text-[10px] text-amber-600 dark:text-amber-400">
-                        SL {fmtInr(it.trade_plan.stop_loss)}
+                        SL {fmtInr(it.trade_plan?.stop_loss)}
                       </div>
                     </TableCell>
                   </TableRow>
-                ))}
+                  );
+                })}
               </TableBody>
             </Table>
           </div>
@@ -1039,8 +1135,8 @@ export function SupportResistanceScreener({
       )}
 
       {/* Full Report + Support/Resistance Interactive Graph Modal */}
-      <Dialog open={Boolean(selectedItem)} onOpenChange={(open) => !open && setSelectedItem(null)}>
-        <DialogContent className="w-[95vw] max-w-[95vw] sm:max-w-[92vw] xl:max-w-[1320px] max-h-[94vh] overflow-y-auto p-5 sm:p-6">
+      <Dialog open={Boolean(selectedItem)} onOpenChange={(open) => !open && setSelectedTicker(null)}>
+        <DialogContent className="w-[95vw] max-w-[95vw] sm:max-w-[92vw] xl:max-w-[1320px] max-h-[94vh] overflow-y-auto p-4 sm:p-6">
           {selectedItem && (
             <>
               <DialogHeader>
@@ -1051,6 +1147,13 @@ export function SupportResistanceScreener({
                       <Badge variant="outline" className={verdictBadgeClass(selectedItem.verdict)}>
                         {selectedItem.verdict_label} · Score {Math.round(selectedItem.buy_score)}/100
                       </Badge>
+                      {deskMap[selectedItem.ticker.toUpperCase()] && (
+                        <DecisionVerdictBadge
+                          action={deskMap[selectedItem.ticker.toUpperCase()].action}
+                          label={`Desk: ${deskMap[selectedItem.ticker.toUpperCase()].action_label}`}
+                          conviction={deskMap[selectedItem.ticker.toUpperCase()].conviction_pct}
+                        />
+                      )}
                       <Badge variant="outline" className="font-mono text-xs">
                         {selectedItem.sector}
                       </Badge>
@@ -1272,10 +1375,11 @@ export function SupportResistanceScreener({
                   >
                     <Calculator className="h-3.5 w-3.5" /> Size Trade
                   </Button>
-                  <Link href={`/analysis?ticker=${encodeURIComponent(selectedItem.ticker)}`}>
-                    <Button type="button" variant="outline" size="sm" className="gap-1.5">
-                      <ExternalLink className="h-3.5 w-3.5" /> Deep AI Analysis
-                    </Button>
+                  <Link
+                    href={`/analysis?ticker=${encodeURIComponent(selectedItem.ticker)}`}
+                    className={buttonVariants({ variant: "outline", size: "sm", className: "gap-1.5" })}
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" /> Deep AI Analysis
                   </Link>
                   <Button
                     type="button"

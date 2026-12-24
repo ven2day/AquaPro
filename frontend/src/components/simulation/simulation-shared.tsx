@@ -623,7 +623,7 @@ export function PaperTradeRow({
   const tags = inferStrategyTags(sigList);
   const effectiveSignal = t.signal || (t.direction === "SHORT" ? "SELL" : "BUY");
   const hasDetails = sigList.length > 0 || t.notes || t.strategy || t.stop_loss != null;
-  const colCount = showAllHorizons ? 15 : 10;
+  const colCount = showAllHorizons ? 15 : 9;
 
   const qty = Math.max(1, Number(t.quantity || 1));
   const curPx = t.status === "active"

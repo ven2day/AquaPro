@@ -61,6 +61,8 @@ type TelegramStatus = {
 export function BrokerAndAlertsSettings() {
   const [kiteStatus, setKiteStatus] = useState<KiteStatus | null>(null);
   const [telegramStatus, setTelegramStatus] = useState<TelegramStatus | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
   const [connectingKite, setConnectingKite] = useState(false);
   const [kiteRequestToken, setKiteRequestToken] = useState("");
   const [showKiteCreds, setShowKiteCreds] = useState(false);
@@ -75,22 +77,34 @@ export function BrokerAndAlertsSettings() {
   const [sendingTelegram, setSendingTelegram] = useState(false);
 
   const load = useCallback(async () => {
-    const [k, t] = await Promise.all([
-      getKiteStatus().catch(() => null) as Promise<KiteStatus | null>,
-      getTelegramStatus().catch(() => null) as Promise<TelegramStatus | null>,
+    setLoading(true);
+    setLoadError(null);
+    const [kRes, tRes] = await Promise.allSettled([
+      getKiteStatus() as Promise<KiteStatus>,
+      getTelegramStatus() as Promise<TelegramStatus>,
     ]);
-    setKiteStatus(k);
-    setTelegramStatus(t);
+    const errs: string[] = [];
+    if (kRes.status === "fulfilled") setKiteStatus(kRes.value);
+    else errs.push(`Kite: ${errorMessage(kRes.reason, "unavailable")}`);
+    if (tRes.status === "fulfilled") setTelegramStatus(tRes.value);
+    else errs.push(`Telegram: ${errorMessage(tRes.reason, "unavailable")}`);
+    if (errs.length) setLoadError(errs.join(" · "));
+    setLoading(false);
   }, []);
 
   useEffect(() => {
     const params = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
     const reqToken = params?.get("request_token") || "";
-    if (reqToken) {
-      window.history.replaceState({}, "", window.location.pathname);
+    if (reqToken && params) {
+      params.delete("request_token");
+      params.delete("action");
+      params.delete("status");
+      params.delete("type");
+      const qs = params.toString();
+      window.history.replaceState({}, "", `${window.location.pathname}${qs ? `?${qs}` : ""}${window.location.hash}`);
       setConnectingKite(true);
       createKiteSession({ request_token: reqToken })
-        .then(() => toast.success("Zerodha Kite connected (read-only)."))
+        .then(() => toast.success("Zerodha Kite connected."))
         .catch((e: unknown) => toast.error(errorMessage(e, "Zerodha Kite OAuth exchange failed")))
         .finally(() => {
           setConnectingKite(false);
@@ -105,6 +119,9 @@ export function BrokerAndAlertsSettings() {
     setConnectingKite(true);
     try {
       const res = (await getKiteLoginUrl()) as { login_url: string };
+      if (!res?.login_url || !res.login_url.startsWith("https://")) {
+        throw new Error("Invalid Kite login URL received");
+      }
       window.location.href = res.login_url;
     } catch (e: unknown) {
       toast.error(errorMessage(e, "Failed to start Zerodha Kite login"));
@@ -169,11 +186,17 @@ export function BrokerAndAlertsSettings() {
   };
 
   const saveTelegram = async () => {
+    const token = botToken.trim();
+    const cid = chatId.trim();
+    if (!token || !cid) {
+      toast.error("Enter both Telegram bot token and chat ID");
+      return;
+    }
     setSavingTelegram(true);
     try {
       const result = (await saveTelegramSettings({
-        bot_token: botToken,
-        chat_id: chatId,
+        bot_token: token,
+        chat_id: cid,
         enabled: true,
       })) as TelegramStatus;
       setTelegramStatus(result);
@@ -213,11 +236,20 @@ export function BrokerAndAlertsSettings() {
   };
 
   return (
-    <div id="integrations" className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+    <div id="integrations" className="space-y-3">
+      {loadError && (
+        <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300 flex flex-wrap items-center justify-between gap-2">
+          <span>{loadError}</span>
+          <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => void load()} disabled={loading}>
+            Retry
+          </Button>
+        </div>
+      )}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
       {/* Zerodha Kite OAuth & Credentials */}
       <Card className={kiteStatus?.token_active ? "border-emerald-500/30" : ""}>
         <CardHeader className="pb-2">
-          <CardTitle className="text-base flex items-center justify-between gap-2">
+          <CardTitle className="text-base flex flex-wrap items-center justify-between gap-2">
             <span className="flex items-center gap-2">
               {kiteStatus?.token_active ? (
                 <CheckCircle2 className="h-4 w-4 text-emerald-500" />
@@ -312,8 +344,8 @@ export function BrokerAndAlertsSettings() {
       {/* Telegram Notifications & Two-Way Bot */}
       <Card>
         <CardHeader className="pb-2">
-          <CardTitle className="text-base flex items-center justify-between gap-2">
-            <span className="flex items-center gap-2">
+          <CardTitle className="text-base flex flex-wrap items-center justify-between gap-2">
+            <span className="flex flex-wrap items-center gap-2">
               <Send className="h-4 w-4 text-primary" /> Telegram Notifications &amp; Bot
               {telegramStatus?.commands_enabled && (
                 <Badge variant="outline" className="text-[10px] border-emerald-500/40 text-emerald-600 dark:text-emerald-400">
@@ -321,7 +353,7 @@ export function BrokerAndAlertsSettings() {
                 </Badge>
               )}
             </span>
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               {telegramStatus?.configured && (
                 <>
                   <Button
@@ -393,7 +425,7 @@ export function BrokerAndAlertsSettings() {
           <div className="grid sm:grid-cols-[1fr_1fr_auto] gap-2 items-end">
             <Input
               aria-label="Telegram Bot Token"
-              placeholder={telegramStatus?.configured ? "New bot token (optional)" : "TELEGRAM_BOT_TOKEN"}
+              placeholder={telegramStatus?.configured ? "New bot token (required to update)" : "TELEGRAM_BOT_TOKEN"}
               type="password"
               value={botToken}
               onChange={(e) => setBotToken(e.target.value)}
@@ -401,18 +433,19 @@ export function BrokerAndAlertsSettings() {
             />
             <Input
               aria-label="Telegram Chat ID"
-              placeholder={telegramStatus?.configured ? "New chat ID (optional)" : "TELEGRAM_CHAT_ID"}
+              placeholder={telegramStatus?.configured ? "New chat ID (required to update)" : "TELEGRAM_CHAT_ID"}
               value={chatId}
               onChange={(e) => setChatId(e.target.value)}
               className="h-8 text-xs"
             />
-            <Button size="sm" onClick={saveTelegram} disabled={savingTelegram || !botToken || !chatId}>
+            <Button size="sm" onClick={saveTelegram} disabled={savingTelegram || !botToken.trim() || !chatId.trim()}>
               {savingTelegram ? <Loader2 className="h-3 w-3 mr-1 animate-spin" /> : null}
               {telegramStatus?.configured ? "Update" : "Save"}
             </Button>
           </div>
         </CardContent>
       </Card>
+      </div>
     </div>
   );
 }

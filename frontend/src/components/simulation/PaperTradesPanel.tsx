@@ -154,6 +154,23 @@ export function PaperTradesPanel({
     const slVal = Number(slText);
     const t1Val = Number(t1Text);
 
+    if (sizingMode === "capital" && (!Number.isFinite(capVal) || capVal <= 0)) {
+      toast.error("Enter a valid positive capital amount in ₹");
+      return;
+    }
+    if (sizingMode === "shares" && (!Number.isFinite(qtyVal) || qtyVal < 1)) {
+      toast.error("Enter at least 1 share");
+      return;
+    }
+    if (slText.trim() && (!Number.isFinite(slVal) || slVal <= 0)) {
+      toast.error("Invalid Stop-Loss price");
+      return;
+    }
+    if (t1Text.trim() && (!Number.isFinite(t1Val) || t1Val <= 0)) {
+      toast.error("Invalid Target 1 price");
+      return;
+    }
+
     setLaunchingQuick(true);
     try {
       const res = (await openPaperTrade({
@@ -162,10 +179,10 @@ export function PaperTradesPanel({
         strategy: `Manual Desk (${quickTimeframe.toUpperCase()} · ${quickSignal})`,
         signal: quickSignal,
         timeframe: quickTimeframe,
-        quantity: sizingMode === "shares" && Number.isFinite(qtyVal) && qtyVal >= 1 ? Math.round(qtyVal) : undefined,
-        capital_inr: sizingMode === "capital" && Number.isFinite(capVal) && capVal > 0 ? capVal : 50000,
-        stop_loss: slText.trim() && Number.isFinite(slVal) && slVal > 0 ? slVal : undefined,
-        target_1: t1Text.trim() && Number.isFinite(t1Val) && t1Val > 0 ? t1Val : undefined,
+        quantity: sizingMode === "shares" ? Math.round(qtyVal) : undefined,
+        capital_inr: sizingMode === "capital" ? capVal : undefined,
+        stop_loss: slText.trim() ? slVal : undefined,
+        target_1: t1Text.trim() ? t1Val : undefined,
         notes: quickNotes.trim() || undefined,
       })) as {
         ok?: boolean;
@@ -254,12 +271,28 @@ export function PaperTradesPanel({
 
   const handleBulkClose = async () => {
     const ids = Array.from(selectedIds);
-    const activeSelected = trades.filter((t) => ids.includes(t.id) && t.status === "active");
+    const activeSelected = sortedTrades.filter((t) => ids.includes(t.id) && t.status === "active");
     if (activeSelected.length === 0) return;
     setBulkBusy(true);
+    let okCount = 0;
+    let failCount = 0;
     try {
-      await Promise.all(activeSelected.map((t) => closePaperTrade(t.id).catch(() => null)));
-      toast.success(`Closed ${activeSelected.length} active trade${activeSelected.length === 1 ? "" : "s"} at LTP`);
+      for (const t of activeSelected) {
+        try {
+          const res = (await closePaperTrade(t.id)) as ClosePaperTradeResponse;
+          if (res?.ok) okCount += 1;
+          else failCount += 1;
+        } catch {
+          failCount += 1;
+        }
+      }
+      if (okCount > 0 && failCount === 0) {
+        toast.success(`Closed ${okCount} active trade${okCount === 1 ? "" : "s"} at LTP`);
+      } else if (okCount > 0) {
+        toast.warning(`Closed ${okCount} trade(s), ${failCount} failed`);
+      } else {
+        toast.error(`Failed to close ${failCount} selected trade(s)`);
+      }
       setSelectedIds(new Set());
       await onReload();
       onReloadSummary();
@@ -292,7 +325,7 @@ export function PaperTradesPanel({
         case "ticker": return t.ticker;
         case "quantity": return Number(t.capital_inr || (t.quantity || 1) * t.entry_price);
         case "entry_price": return t.entry_price;
-        case "live_pnl": return Number(t.live_pnl_inr ?? 0);
+        case "live_pnl": return t.live_pnl_inr;
         case "pnl_1d_pct": return t.pnl_1d_pct;
         case "pnl_3d_pct": return t.pnl_3d_pct;
         case "pnl_5d_pct": return t.pnl_5d_pct;
@@ -309,10 +342,15 @@ export function PaperTradesPanel({
     sortedTrades.length > 0 && sortedTrades.every((t) => selectedIds.has(t.id));
 
   const toggleAllVisible = () => {
+    const visIds = new Set(sortedTrades.map((t) => t.id));
     if (allVisibleSelected) {
-      setSelectedIds(new Set());
+      setSelectedIds((prev) => new Set(Array.from(prev).filter((id) => !visIds.has(id))));
     } else {
-      setSelectedIds(new Set(sortedTrades.map((t) => t.id)));
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        visIds.forEach((id) => next.add(id));
+        return next;
+      });
     }
   };
 
@@ -328,7 +366,7 @@ export function PaperTradesPanel({
   return (
     <div className="space-y-3.5">
       {/* Live Portfolio Mark-to-Market KPI Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
         <Card className="py-0">
           <CardContent className="p-3.5">
             <p className="text-[11px] uppercase tracking-wider text-muted-foreground font-semibold">
@@ -440,9 +478,9 @@ export function PaperTradesPanel({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+          <div className="grid grid-cols-1 sm:grid-cols-6 lg:grid-cols-12 gap-2 items-end">
             {/* Ticker */}
-            <div className="sm:col-span-3">
+            <div className="sm:col-span-3 lg:col-span-3">
               <label className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground block mb-1">
                 Symbol
               </label>
@@ -456,7 +494,7 @@ export function PaperTradesPanel({
             </div>
 
             {/* Side */}
-            <div className="sm:col-span-2">
+            <div className="sm:col-span-3 lg:col-span-2">
               <label className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground block mb-1">
                 Side
               </label>
@@ -487,7 +525,7 @@ export function PaperTradesPanel({
             </div>
 
             {/* Capital / Qty */}
-            <div className="sm:col-span-2">
+            <div className="sm:col-span-2 lg:col-span-2">
               <div className="flex items-center justify-between mb-1">
                 <label className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
                   {sizingMode === "capital" ? "Capital (₹)" : "Shares"}
@@ -524,7 +562,7 @@ export function PaperTradesPanel({
             </div>
 
             {/* TF */}
-            <div className="sm:col-span-1">
+            <div className="sm:col-span-1 lg:col-span-1">
               <label className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground block mb-1">
                 TF
               </label>
@@ -542,7 +580,7 @@ export function PaperTradesPanel({
             </div>
 
             {/* SL & T1 optional */}
-            <div className="sm:col-span-2 grid grid-cols-2 gap-1.5">
+            <div className="sm:col-span-3 lg:col-span-2 grid grid-cols-2 gap-1.5">
               <div>
                 <label className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground block mb-1">
                   SL (opt)
@@ -572,7 +610,7 @@ export function PaperTradesPanel({
             </div>
 
             {/* Bars + Execute */}
-            <div className="sm:col-span-2 flex gap-1.5">
+            <div className="sm:col-span-6 lg:col-span-2 flex gap-1.5">
               <Button
                 type="button"
                 variant="outline"
@@ -683,8 +721,8 @@ export function PaperTradesPanel({
             </div>
 
             <div className="flex items-center gap-1.5 flex-wrap">
-              <div className="relative w-44">
-                <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 top-2" />
+              <div className="relative w-full sm:w-44">
+                <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2" />
                 <Input
                   value={searchText}
                   onChange={(e) => setSearchText(e.target.value)}
@@ -720,17 +758,28 @@ export function PaperTradesPanel({
 
               {closedTradesCount > 0 && (
                 confirmClearClosed ? (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="destructive"
-                    disabled={bulkBusy}
-                    className="h-7 text-xs"
-                    onClick={() => void handleBulkDelete({ status: "closed" })}
-                    onMouseLeave={() => setConfirmClearClosed(false)}
-                  >
-                    Confirm Clear {closedTradesCount}?
-                  </Button>
+                  <div className="inline-flex items-center gap-1">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="destructive"
+                      disabled={bulkBusy}
+                      className="h-7 text-xs"
+                      onClick={() => void handleBulkDelete({ status: "closed" })}
+                    >
+                      Confirm Clear {closedTradesCount}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      disabled={bulkBusy}
+                      className="h-7 px-2 text-xs"
+                      onClick={() => setConfirmClearClosed(false)}
+                    >
+                      Cancel
+                    </Button>
+                  </div>
                 ) : (
                   <Button
                     type="button"
@@ -759,7 +808,7 @@ export function PaperTradesPanel({
 
         <CardContent className="p-0">
           <div className="max-h-[540px] overflow-auto [&_[data-slot=table-container]]:overflow-visible">
-            <Table>
+            <Table className="min-w-[820px]">
               <TableHeader className="sticky top-0 z-10 bg-card shadow-[inset_0_-1px_0_hsl(var(--border))]">
                 <TableRow>
                   <TableHead className="w-8 pr-1">
@@ -795,14 +844,14 @@ export function PaperTradesPanel({
                 {loading ? (
                   [0, 1, 2, 3, 4].map((idx) => (
                     <TableRow key={idx} className="animate-pulse">
-                      <TableCell colSpan={showAllPaperHorizons ? 15 : 10} className="py-3">
+                      <TableCell colSpan={showAllPaperHorizons ? 15 : 9} className="py-3">
                         <div className="h-5 rounded bg-muted/50 w-full" />
                       </TableCell>
                     </TableRow>
                   ))
                 ) : sortedTrades.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={showAllPaperHorizons ? 15 : 10} className="text-center py-10 text-sm text-muted-foreground">
+                    <TableCell colSpan={showAllPaperHorizons ? 15 : 9} className="text-center py-10 text-sm text-muted-foreground">
                       {trades.length === 0
                         ? "No paper trades yet. Place your first paper order above or launch one from Live Signals."
                         : "No paper trades match the current filters."}
@@ -855,14 +904,16 @@ export function PaperTradesPanel({
             pct: Number(t.live_pnl_pct ?? t.closed_pnl_pct ?? t.pnl_5d_pct ?? 0),
             inr: Number(t.live_pnl_inr ?? 0),
           }));
+          const withInr = list.filter((t) => t.live_pnl_inr != null);
           const wins = withLive.filter((x) => x.pct > 0).length;
-          const totalInr = withLive.reduce((s, x) => s + x.inr, 0);
+          const totalInr = withInr.reduce((s, t) => s + Number(t.live_pnl_inr || 0), 0);
           const avgPct = withLive.reduce((s, x) => s + x.pct, 0) / Math.max(1, withLive.length);
           const activeCnt = list.filter((t) => t.status === "active").length;
           return {
             strategy,
             count: list.length,
             activeCnt,
+            hasInr: withInr.length > 0,
             win_rate: Math.round((wins / Math.max(1, withLive.length)) * 100),
             avg_pct: Math.round(avgPct * 100) / 100,
             net_inr: Math.round(totalInr),
@@ -886,8 +937,8 @@ export function PaperTradesPanel({
             <CardHeader className="px-4 py-2.5 border-b border-border/60">
               <CardTitle className="text-sm">Strategy Attribution (Live + Closed P&amp;L)</CardTitle>
             </CardHeader>
-            <CardContent className="p-0">
-              <Table>
+            <CardContent className="p-0 overflow-x-auto">
+              <Table className="min-w-[560px]">
                 <TableHeader>
                   <TableRow>
                     <SortableHead label="Strategy" sortKey="strategy" sort={strategyStatsSort} onSort={(k, d) => setStrategyStatsSort((p) => toggleSort(p, k, d))} />
@@ -910,8 +961,8 @@ export function PaperTradesPanel({
                       <TableCell className={`text-right font-mono text-xs ${s.avg_pct >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
                         {s.avg_pct >= 0 ? "+" : ""}{s.avg_pct}%
                       </TableCell>
-                      <TableCell className={`text-right font-mono text-xs font-bold ${s.net_inr >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
-                        {s.net_inr >= 0 ? "+" : ""}{fmtInr(s.net_inr)}
+                      <TableCell className={`text-right font-mono text-xs font-bold ${!s.hasInr ? "text-muted-foreground" : s.net_inr >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
+                        {s.hasInr ? `${s.net_inr >= 0 ? "+" : ""}${fmtInr(s.net_inr)}` : "—"}
                       </TableCell>
                     </TableRow>
                   ))}

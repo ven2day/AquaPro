@@ -60,6 +60,7 @@ type OllamaState = { reachable: boolean; models: string[]; error?: string; loadi
 
 export function LLMSettings() {
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [providers, setProviders] = useState<Record<string, Provider>>({});
   const [apiKeys, setApiKeys] = useState<Record<string, ApiKeyStatus>>({});
   const [saved, setSaved] = useState<LLMConfig>({ llm_provider: "", deep_think_llm: "", quick_think_llm: "" });
@@ -83,6 +84,7 @@ export function LLMSettings() {
 
   const load = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const [cfg, provs, keys] = (await Promise.all([getLLMSettings(), getProviders(), getApiKeys()])) as [
         LLMConfig,
@@ -98,8 +100,10 @@ export function LLMSettings() {
         m[id] = initModels(id, p, cfg);
       });
       setModels(m);
-    } catch {
-      toast.error("Failed to load LLM settings");
+    } catch (e) {
+      const msg = errorMessage(e, "Failed to load LLM settings");
+      setLoadError(msg);
+      toast.error(msg);
     } finally {
       setLoading(false);
     }
@@ -198,6 +202,7 @@ export function LLMSettings() {
     setBusy(true);
     try {
       await deleteApiKey(selected);
+      setTestRes(null);
       toast.success("API key removed");
       setApiKeys((await getApiKeys()) as Record<string, ApiKeyStatus>);
     } catch (e) {
@@ -226,6 +231,19 @@ export function LLMSettings() {
     return (
       <Card>
         <CardContent className="py-6 text-center text-muted-foreground text-sm">Loading...</CardContent>
+      </Card>
+    );
+  }
+
+  if (loadError && Object.keys(providers).length === 0) {
+    return (
+      <Card className="border-rose-500/40">
+        <CardContent className="py-6 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-700 dark:text-rose-300">
+          <span>{loadError}</span>
+          <Button size="sm" variant="outline" onClick={() => void load()}>
+            Retry
+          </Button>
+        </CardContent>
       </Card>
     );
   }
@@ -339,13 +357,16 @@ export function LLMSettings() {
                     </a>
                   )}
                 </div>
-                <div className="flex gap-2 items-center">
-                  <div className="relative flex-1">
+                <div className="flex flex-wrap gap-2 items-center">
+                  <div className="relative flex-1 min-w-[180px]">
                     <Input
                       type={showKey ? "text" : "password"}
                       placeholder={cur.key_format || "Enter API key..."}
                       value={keyInput}
-                      onChange={(e) => setKeyInput(e.target.value)}
+                      onChange={(e) => {
+                        setKeyInput(e.target.value);
+                        setTestRes(null);
+                      }}
                       className="h-8 pr-9 text-xs font-sans"
                     />
                     <button
@@ -364,7 +385,15 @@ export function LLMSettings() {
                     {testing ? <Loader2 className="h-3 w-3 animate-spin" /> : "Test"}
                   </Button>
                   {keyMeta?.configured && keyMeta?.source === "ui" && (
-                    <Button size="sm" variant="ghost" onClick={removeKey} className="h-8 px-2 text-red-600 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950/40">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={removeKey}
+                      disabled={busy || isDefault}
+                      title={isDefault ? "Set another provider as default before removing this key" : "Remove UI API key"}
+                      aria-label="Remove API key"
+                      className="h-8 px-2 text-red-600 hover:text-red-700 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40"
+                    >
                       <Trash2 className="h-3.5 w-3.5" />
                     </Button>
                   )}
@@ -401,6 +430,7 @@ export function LLMSettings() {
                   Deep Think <span className="opacity-70">(synthesis + PM)</span>
                 </label>
                 <select
+                  aria-label="Deep Think model"
                   value={sel.deep}
                   onChange={(e) => setModel("deep", e.target.value)}
                   className="w-full h-8 px-2.5 rounded-md border border-border bg-background text-xs"
@@ -415,6 +445,7 @@ export function LLMSettings() {
                   Quick Think <span className="opacity-70">(analysts + debates)</span>
                 </label>
                 <select
+                  aria-label="Quick Think model"
                   value={sel.quick}
                   onChange={(e) => setModel("quick", e.target.value)}
                   className="w-full h-8 px-2.5 rounded-md border border-border bg-background text-xs"

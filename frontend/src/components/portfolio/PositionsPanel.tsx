@@ -107,18 +107,21 @@ const actionStyles: Record<string, string> = {
 };
 
 function money(value: number | null | undefined) {
-  const n = Number(value || 0);
+  if (value == null || !Number.isFinite(Number(value))) return "—";
+  const n = Number(value);
   const abs = Math.abs(n).toLocaleString("en-IN", { maximumFractionDigits: 0 });
   return n < 0 ? `-₹${abs}` : `₹${abs}`;
 }
 
 function ltpMoney(value: number | null | undefined) {
-  const n = Number(value || 0);
+  if (value == null || !Number.isFinite(Number(value))) return "—";
+  const n = Number(value);
   return `₹${n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
 function pct(value: number | null | undefined) {
-  const n = Number(value || 0);
+  if (value == null || !Number.isFinite(Number(value))) return "—";
+  const n = Number(value);
   return `${n >= 0 ? "+" : ""}${n.toFixed(2)}%`;
 }
 
@@ -179,7 +182,7 @@ export function PositionsPanel({
   }, [reviewHoldings]);
 
   const summary = view?.summary;
-  const positions = view?.positions || [];
+  const positions = useMemo(() => view?.positions || [], [view?.positions]);
 
   const filteredAndSorted = useMemo(() => {
     const q = search.trim().toUpperCase();
@@ -200,9 +203,14 @@ export function PositionsPanel({
           ? a.tradingsymbol.localeCompare(b.tradingsymbol)
           : b.tradingsymbol.localeCompare(a.tradingsymbol);
       }
-      const av = Number(a[sortKey] ?? 0);
-      const bv = Number(b[sortKey] ?? 0);
-      return sortAsc ? av - bv : bv - av;
+      const av = a[sortKey];
+      const bv = b[sortKey];
+      const aOk = av != null && Number.isFinite(Number(av));
+      const bOk = bv != null && Number.isFinite(Number(bv));
+      if (!aOk && !bOk) return 0;
+      if (!aOk) return 1;
+      if (!bOk) return -1;
+      return sortAsc ? Number(av) - Number(bv) : Number(bv) - Number(av);
     });
     return list;
   }, [positions, search, sourceFilter, sortKey, sortAsc, reviewBySymbol]);
@@ -254,6 +262,11 @@ export function PositionsPanel({
     setSaving(true);
     try {
       const lastPrice = form.last_price.trim() ? Number(form.last_price) : null;
+      if (lastPrice !== null && (!Number.isFinite(lastPrice) || lastPrice <= 0)) {
+        toast.error("Last price must be a positive number");
+        setSaving(false);
+        return;
+      }
       if (editing) {
         await updatePosition(editing.exchange, editing.tradingsymbol, {
           quantity,
@@ -284,7 +297,7 @@ export function PositionsPanel({
 
   const handleDelete = async (p: Position) => {
     if (!window.confirm(`Delete ${p.tradingsymbol} (${p.exchange}) from stored positions?`)) return;
-    setDeleting(p.tradingsymbol);
+    setDeleting(`${p.exchange}-${p.tradingsymbol}`);
     try {
       await deletePosition(p.exchange, p.tradingsymbol);
       toast.success(`${p.tradingsymbol} removed`);
@@ -328,7 +341,7 @@ export function PositionsPanel({
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative">
-            <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 top-2" />
+            <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2" />
             <Input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
@@ -344,9 +357,9 @@ export function PositionsPanel({
 
       {/* Single Unified Holdings + Review Intelligence Table */}
       <Card>
-        <CardContent className="p-0 overflow-x-auto">
-          <Table>
-            <TableHeader>
+        <CardContent className="p-0">
+          <Table className="min-w-[820px]">
+            <TableHeader className="sticky top-0 z-10 bg-card">
               <TableRow>
                 <TableHead>
                   <button
@@ -388,13 +401,23 @@ export function PositionsPanel({
                   </button>
                 </TableHead>
                 <TableHead className="text-right">
-                  <button
-                    type="button"
-                    onClick={() => toggleSort("pnl")}
-                    className="inline-flex items-center gap-1 font-medium hover:text-foreground"
-                  >
-                    Total P&amp;L <SortIcon col="pnl" />
-                  </button>
+                  <div className="inline-flex items-center justify-end gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => toggleSort("pnl")}
+                      className="inline-flex items-center gap-1 font-medium hover:text-foreground"
+                    >
+                      Total P&amp;L <SortIcon col="pnl" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => toggleSort("pnl_pct")}
+                      className="inline-flex items-center gap-0.5 text-[10px] font-mono text-muted-foreground hover:text-foreground"
+                      title="Sort by P&L %"
+                    >
+                      (%) <SortIcon col="pnl_pct" />
+                    </button>
+                  </div>
                 </TableHead>
                 <TableHead>Review / Signal</TableHead>
                 <TableHead className="text-right">Edit</TableHead>
@@ -493,7 +516,7 @@ export function PositionsPanel({
                                         : "text-muted-foreground"
                                   }`}
                                 >
-                                  10D {rev.swing_forecast.prob_up_10d >= 50 ? `UP ${rev.swing_forecast.prob_up_10d}%` : `DN ${100 - rev.swing_forecast.prob_up_10d}%`}
+                                  10D {rev.swing_forecast.prob_up_10d >= 50 ? `UP ${Math.round(rev.swing_forecast.prob_up_10d * 10) / 10}%` : `DN ${Math.round((100 - rev.swing_forecast.prob_up_10d) * 10) / 10}%`}
                                 </span>
                               )}
                             </div>
@@ -521,10 +544,10 @@ export function PositionsPanel({
                             variant="ghost"
                             size="icon-xs"
                             onClick={() => handleDelete(p)}
-                            disabled={deleting === p.tradingsymbol}
+                            disabled={deleting === `${p.exchange}-${p.tradingsymbol}`}
                             title="Delete"
                           >
-                            {deleting === p.tradingsymbol ? (
+                            {deleting === `${p.exchange}-${p.tradingsymbol}` ? (
                               <Loader2 className="h-3 w-3 animate-spin" />
                             ) : (
                               <Trash2 className="h-3 w-3" />
@@ -554,43 +577,66 @@ export function PositionsPanel({
           <div className="space-y-3">
             {!editing && (
               <div className="grid grid-cols-[1fr_100px] gap-3">
-                <Input
-                  placeholder="Symbol (e.g. RELIANCE)"
-                  value={form.tradingsymbol}
-                  onChange={(e) => setForm({ ...form, tradingsymbol: e.target.value.toUpperCase() })}
-                />
-                <Input
-                  placeholder="NSE"
-                  value={form.exchange}
-                  onChange={(e) => setForm({ ...form, exchange: e.target.value.toUpperCase() })}
-                />
+                <div>
+                  <label className="text-[11px] text-muted-foreground block mb-1">Symbol</label>
+                  <Input
+                    placeholder="RELIANCE"
+                    value={form.tradingsymbol}
+                    onChange={(e) => setForm({ ...form, tradingsymbol: e.target.value.toUpperCase() })}
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] text-muted-foreground block mb-1">Exchange</label>
+                  <Input
+                    placeholder="NSE"
+                    value={form.exchange}
+                    onChange={(e) => setForm({ ...form, exchange: e.target.value.toUpperCase() })}
+                  />
+                </div>
               </div>
             )}
-            <div className="grid grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="text-[11px] text-muted-foreground block mb-1">Quantity</label>
+                <Input
+                  placeholder="Qty"
+                  type="number"
+                  min={1}
+                  value={form.quantity}
+                  onChange={(e) => setForm({ ...form, quantity: e.target.value })}
+                />
+              </div>
+              <div>
+                <label className="text-[11px] text-muted-foreground block mb-1">Avg Price (₹)</label>
+                <Input
+                  placeholder="Avg price"
+                  type="number"
+                  min={0.01}
+                  step="0.05"
+                  value={form.average_price}
+                  onChange={(e) => setForm({ ...form, average_price: e.target.value })}
+                />
+              </div>
+              <div>
+                <label className="text-[11px] text-muted-foreground block mb-1">LTP (Optional)</label>
+                <Input
+                  placeholder="Auto"
+                  type="number"
+                  min={0.01}
+                  step="0.05"
+                  value={form.last_price}
+                  onChange={(e) => setForm({ ...form, last_price: e.target.value })}
+                />
+              </div>
+            </div>
+            <div>
+              <label className="text-[11px] text-muted-foreground block mb-1">Notes (Optional)</label>
               <Input
-                placeholder="Quantity"
-                type="number"
-                value={form.quantity}
-                onChange={(e) => setForm({ ...form, quantity: e.target.value })}
-              />
-              <Input
-                placeholder="Avg price"
-                type="number"
-                value={form.average_price}
-                onChange={(e) => setForm({ ...form, average_price: e.target.value })}
-              />
-              <Input
-                placeholder="LTP (optional)"
-                type="number"
-                value={form.last_price}
-                onChange={(e) => setForm({ ...form, last_price: e.target.value })}
+                placeholder="Notes"
+                value={form.notes}
+                onChange={(e) => setForm({ ...form, notes: e.target.value })}
               />
             </div>
-            <Input
-              placeholder="Notes (optional)"
-              value={form.notes}
-              onChange={(e) => setForm({ ...form, notes: e.target.value })}
-            />
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setDialogOpen(false)} disabled={saving}>

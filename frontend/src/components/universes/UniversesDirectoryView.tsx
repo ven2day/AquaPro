@@ -80,6 +80,7 @@ export function UniversesDirectoryView() {
   const [master, setMaster] = useState<MasterPayload | null>(null);
   const [payload, setPayload] = useState<SectorsPayload | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [scopeFilter, setScopeFilter] = useState<MasterFilter>("all");
   const [sectorFilter, setSectorFilter] = useState<string>("ALL");
   const [csvListFilter, setCsvListFilter] = useState<string>("ALL");
@@ -90,13 +91,21 @@ export function UniversesDirectoryView() {
 
   const loadDirectory = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
-      const [mRes, sRes] = await Promise.all([
-        getMasterUniverse().catch(() => null),
-        getSectorUniverses().catch(() => null),
+      const [mRes, sRes] = await Promise.allSettled([
+        getMasterUniverse(),
+        getSectorUniverses(),
       ]);
-      if (mRes) setMaster(mRes as MasterPayload);
-      if (sRes) setPayload(sRes as SectorsPayload);
+      if (mRes.status === "fulfilled" && mRes.value) {
+        setMaster(mRes.value as MasterPayload);
+      }
+      if (sRes.status === "fulfilled" && sRes.value) {
+        setPayload(sRes.value as SectorsPayload);
+      }
+      if (mRes.status === "rejected" && sRes.status === "rejected") {
+        setLoadError("Failed to load stock directory & sector lists.");
+      }
     } finally {
       setLoading(false);
     }
@@ -108,6 +117,8 @@ export function UniversesDirectoryView() {
   }, [fetchUniverses, loadDirectory]);
 
   const customLists = useMemo(() => universeItems.filter((u) => u.is_custom), [universeItems]);
+  const activeCsvListFilter =
+    csvListFilter !== "ALL" && customLists.some((c) => c.label === csvListFilter) ? csvListFilter : "ALL";
 
   const sectorNames = useMemo(() => {
     const names = new Set<string>();
@@ -126,7 +137,7 @@ export function UniversesDirectoryView() {
       if (scopeFilter === "nifty100" && !row.in_nifty100) return false;
       if (scopeFilter === "sectors_619" && !row.in_619_csv) return false;
       if (sectorFilter !== "ALL" && row.sector !== sectorFilter) return false;
-      if (csvListFilter !== "ALL" && !row.csv_lists.includes(csvListFilter)) return false;
+      if (activeCsvListFilter !== "ALL" && !row.csv_lists.includes(activeCsvListFilter)) return false;
       if (q) {
         const hitSym = row.symbol.toUpperCase().includes(q);
         const hitSec = row.sector.toUpperCase().includes(q);
@@ -135,7 +146,7 @@ export function UniversesDirectoryView() {
       }
       return true;
     });
-  }, [master, scopeFilter, sectorFilter, csvListFilter, query]);
+  }, [master, scopeFilter, sectorFilter, activeCsvListFilter, query]);
 
   const visibleRows = useMemo(
     () => (showAllRows ? filteredMasterRows : filteredMasterRows.slice(0, 100)),
@@ -157,6 +168,7 @@ export function UniversesDirectoryView() {
   const activeLaunchSlug = useMemo(() => {
     if (scopeFilter === "nifty50") return "nifty50";
     if (scopeFilter === "nifty100") return "nifty100";
+    if (scopeFilter === "sectors_619") return payload?.all_slug || "all_csv_sectors";
     if (scopeFilter === "my_csv" && customLists.length > 0) return customLists[0].slug;
     if (sectorFilter !== "ALL" && payload?.sectors) {
       const matchedSec = payload.sectors.find((s) => s.short_name === sectorFilter || s.name === sectorFilter);
@@ -179,7 +191,7 @@ export function UniversesDirectoryView() {
       "Symbol,Sector,Nifty50,Nifty100,NSE619,MyCSV",
       ...filteredMasterRows.map(
         (r) =>
-          `${r.symbol},"${r.sector}",${r.in_nifty50 ? "Y" : "N"},${r.in_nifty100 ? "Y" : "N"},${r.in_619_csv ? "Y" : "N"},"${r.csv_lists.join(";")}"`,
+          `${r.symbol},"${(r.sector || "").replaceAll('"', '""')}",${r.in_nifty50 ? "Y" : "N"},${r.in_nifty100 ? "Y" : "N"},${r.in_619_csv ? "Y" : "N"},"${r.csv_lists.join(";").replaceAll('"', '""')}"`,
       ),
     ];
     const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
@@ -188,7 +200,7 @@ export function UniversesDirectoryView() {
     a.href = url;
     a.download = `aquapro_${scopeFilter}_${filteredMasterRows.length}.csv`;
     a.click();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const downloadSectorCsv = (sec: SectorItem) => {
@@ -198,7 +210,7 @@ export function UniversesDirectoryView() {
     a.href = url;
     a.download = `${sec.slug}.csv`;
     a.click();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const copySectorToMyCsv = async (sec: SectorItem) => {
@@ -271,7 +283,7 @@ export function UniversesDirectoryView() {
       )}
 
       <Tabs defaultValue="directory" className="space-y-4">
-        <TabsList>
+        <TabsList className="flex-wrap h-auto">
           <TabsTrigger value="directory">Unified Master ({counts.all})</TabsTrigger>
           <TabsTrigger value="sectors">15 NSE Sectors</TabsTrigger>
           <TabsTrigger value="swingers" className="gap-1.5">
@@ -361,7 +373,7 @@ export function UniversesDirectoryView() {
                 {customLists.length > 0 && (
                   <select
                     aria-label="Filter by CSV List"
-                    value={csvListFilter}
+                    value={activeCsvListFilter}
                     onChange={(e) => {
                       setCsvListFilter(e.target.value);
                       setShowAllRows(false);
@@ -403,6 +415,13 @@ export function UniversesDirectoryView() {
             <CardContent className="p-0">
               {loading && !master ? (
                 <div className="py-12 text-center text-sm text-muted-foreground">Loading unified equity directory...</div>
+              ) : loadError && !master ? (
+                <div className="py-12 text-center space-y-3">
+                  <p className="text-sm text-rose-500">{loadError}</p>
+                  <Button size="sm" variant="outline" onClick={() => void loadDirectory()}>
+                    Retry
+                  </Button>
+                </div>
               ) : filteredMasterRows.length === 0 ? (
                 <div className="py-12 text-center text-sm text-muted-foreground">
                   {scopeFilter === "my_csv" && counts.my_csv === 0
@@ -411,8 +430,9 @@ export function UniversesDirectoryView() {
                 </div>
               ) : (
                 <>
-                  <Table>
-                    <TableHeader>
+                  <div className="overflow-x-auto max-h-[68vh]">
+                  <Table className="min-w-[640px]">
+                    <TableHeader className="sticky top-0 z-10 bg-card">
                       <TableRow>
                         <TableHead className="w-12">#</TableHead>
                         <TableHead>Symbol</TableHead>
@@ -481,9 +501,10 @@ export function UniversesDirectoryView() {
                       ))}
                     </TableBody>
                   </Table>
+                  </div>
 
                   {filteredMasterRows.length > 100 && (
-                    <div className="flex items-center justify-between px-4 py-2.5 border-t text-xs text-muted-foreground">
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-t text-xs text-muted-foreground">
                       <span>
                         Showing {visibleRows.length} of {filteredMasterRows.length} unique symbols
                       </span>

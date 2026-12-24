@@ -38,17 +38,22 @@ export function AnalysisWorkspacePanel({
   const analysis = useAnalysisStore();
   const workflow = useRecommendationWorkflowStore();
   const [subTab, setSubTab] = useState<"run" | "history">(initialSubTab);
+  const [trackedInitialSubTab, setTrackedInitialSubTab] = useState(initialSubTab);
+  if (trackedInitialSubTab !== initialSubTab) {
+    setTrackedInitialSubTab(initialSubTab);
+    setSubTab(initialSubTab);
+  }
   const [manualTicker, setManualTicker] = useState<string | null>(initialSymbol || null);
-
-  useEffect(() => {
+  const [trackedInitialSymbol, setTrackedInitialSymbol] = useState(initialSymbol);
+  if (trackedInitialSymbol !== initialSymbol) {
+    setTrackedInitialSymbol(initialSymbol);
     if (initialSymbol) setManualTicker(initialSymbol);
-  }, [initialSymbol]);
+  }
 
   const tickerInput =
     manualTicker ?? (initialSymbol || analysis.ticker || workflow.selectedTicker || workflow.picks[0]?.ticker || "");
   const setTickerInput = (val: string) => {
     setManualTicker(val);
-    workflow.setSelectedTicker(val);
   };
 
   const [tradeDateInput, setTradeDateInput] = useState(analysis.tradeDate || getISTDateInputValue());
@@ -60,9 +65,9 @@ export function AnalysisWorkspacePanel({
   const handleRun = (overrideTicker?: string) => {
     const target = (overrideTicker ?? tickerInput).trim();
     if (!target) return;
+    workflow.setSelectedTicker(target);
     if (overrideTicker) {
       setManualTicker(overrideTicker);
-      workflow.setSelectedTicker(overrideTicker);
     }
     analysis.start(target, tradeDateInput, {
       analysts: selectedAnalysts,
@@ -78,7 +83,7 @@ export function AnalysisWorkspacePanel({
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="inline-flex rounded-lg border bg-muted/40 p-0.5 text-xs">
+        <div className="inline-flex flex-wrap rounded-lg border bg-muted/40 p-0.5 text-xs">
           <button
             type="button"
             onClick={() => setSubTab("run")}
@@ -100,7 +105,7 @@ export function AnalysisWorkspacePanel({
           </button>
         </div>
 
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <Button variant="outline" size="sm" className="h-8 text-xs" onClick={() => setCalcOpen(true)}>
             <Calculator className="h-3.5 w-3.5 mr-1.5" />
             Position Calc
@@ -137,7 +142,7 @@ export function AnalysisWorkspacePanel({
                     disabled={analysis.status === "running"}
                   />
                 </div>
-                <Button onClick={() => handleRun()} disabled={analysis.status === "running" || !tickerInput.trim()} className="h-10">
+                <Button onClick={() => handleRun()} disabled={analysis.status === "running" || !tickerInput.trim()} className="h-9">
                   {analysis.status === "running" ? (
                     <>
                       <Loader2 className="h-4 w-4 animate-spin mr-2" />
@@ -162,7 +167,10 @@ export function AnalysisWorkspacePanel({
                       key={pick.ticker}
                       type="button"
                       disabled={analysis.status === "running"}
-                      onClick={() => setTickerInput(pick.ticker)}
+                      onClick={() => {
+                        setTickerInput(pick.ticker);
+                        workflow.setSelectedTicker(pick.ticker);
+                      }}
                       className={`rounded border px-2 py-0.5 font-mono transition-colors ${
                         pick.ticker.toUpperCase() === tickerInput.trim().toUpperCase()
                           ? "bg-primary/15 border-primary text-primary font-semibold"

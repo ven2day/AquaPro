@@ -213,6 +213,8 @@ def save_news_sources_config(rss_feeds: dict = None, yf_queries: list = None):  
         set_setting("news_rss_feeds", json.dumps(rss_feeds))
     if yf_queries is not None:
         set_setting("news_yf_queries", json.dumps(yf_queries))
+    with _NEWS_CACHE_LOCK:
+        _NEWS_CACHE.clear()
 
 
 _HTML_TAG_RE = re.compile(r"<[^>]+>")

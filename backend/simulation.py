@@ -365,16 +365,24 @@ def refresh_paper_trade_prices(trade_id: int = None) -> dict:  # type: ignore[as
 
 
 def _cached_price_for_trade(ticker: str, fallback: float | None) -> float | None:
-    """Fast non-blocking RAM/DB lookup for mark-to-market live price without network calls."""
+    """Fast non-blocking RAM/DB lookup picking the newest cached quote across 5d/1mo/1y."""
     try:
         sym = normalize_ticker(ticker)
-        df = get_cached_history_only(sym, period="1y", interval="1d")
-        if df is None or df.empty:
-            df = get_cached_history_only(sym, period="1mo", interval="1d")
-        if df is not None and not df.empty:
+        best_val: float | None = None
+        best_ts = ""
+        for per in ("5d", "1mo", "1y"):
+            df = get_cached_history_only(sym, period=per, interval="1d")
+            if df is None or df.empty or "Close" not in df.columns:
+                continue
             val = float(df["Close"].iloc[-1])
-            if math.isfinite(val) and val > 0:
-                return round(val, 2)
+            if not (math.isfinite(val) and val > 0):
+                continue
+            ts = str(df.index[-1])
+            if ts >= best_ts:
+                best_ts = ts
+                best_val = round(val, 2)
+        if best_val is not None:
+            return best_val
     except Exception:
         pass
     return round(float(fallback), 2) if fallback is not None else None

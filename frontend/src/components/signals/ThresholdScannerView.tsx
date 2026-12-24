@@ -10,8 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { ScrollArea } from "@/components/ui/scroll-area";
-import { Loader2, Radar, TrendingUp, TrendingDown, Volume2, ArrowUpRight, FlaskConical, Radio, Flame } from "lucide-react";
+import { AlertTriangle, Loader2, Radar, TrendingUp, TrendingDown, Volume2, ArrowUpRight, FlaskConical, Radio, Flame } from "lucide-react";
 import { HelpSection } from "@/components/HelpSection";
 import { scannerHelp } from "@/lib/help-content";
 import { NextStep } from "@/components/NextStep";
@@ -78,10 +77,40 @@ export function ThresholdScannerView() {
   const [breakoutLookback, setBreakoutLookback] = useState(20);
   const [status, setStatus] = useState<"idle" | "running" | "done">("idle");
   const [logs, setLogs] = useState<string[]>([]);
+  const [scanError, setScanError] = useState<string | null>(null);
+  const [paperBusyTicker, setPaperBusyTicker] = useState<string | null>(null);
   const [results, setResults] = useState<ScanResponse | null>(null);
   const [scanTab, setScanTab] = useState<"gap" | "volume" | "breakout">("gap");
+  const [gapFilter, setGapFilter] = useState<"all" | "up" | "down">("all");
+
+  const handleOpenPaper = async (payload: Parameters<typeof openPaperTrade>[0]) => {
+    if (paperBusyTicker) return;
+    setPaperBusyTicker(payload.ticker);
+    try {
+      await openPaperTrade(payload);
+      toast.success(`Opened paper trade for ${payload.ticker}`);
+    } catch (e) {
+      toast.error(errorMessage(e, "Failed to open paper trade"));
+    } finally {
+      setPaperBusyTicker(null);
+    }
+  };
 
   const handleScan = async () => {
+    if (!Number.isFinite(gapThreshold) || gapThreshold <= 0) {
+      setScanError("Gap % threshold must be greater than 0.");
+      return;
+    }
+    if (!Number.isFinite(volumeMultiplier) || volumeMultiplier <= 0) {
+      setScanError("Volume multiplier must be greater than 0.");
+      return;
+    }
+    if (!Number.isFinite(breakoutLookback) || breakoutLookback < 1) {
+      setScanError("Breakout lookback days must be at least 1.");
+      return;
+    }
+    setScanError(null);
+    setGapFilter("all");
     setStatus("running");
     setLogs(["Scanning... this takes 3-10 seconds depending on the universe size."]);
     setResults(null);
@@ -104,11 +133,14 @@ export function ThresholdScannerView() {
         setLogs([`Scan complete! Found: ${g} gaps, ${v} volume spikes, ${b} breakouts out of ${res.scanned} stocks.`]);
         setStatus("done");
       } else {
-        setLogs(["Scan returned no results. The backend may not be running."]);
+        setScanError("Scan returned no results. Check that the backend scanner is running.");
+        setLogs([]);
         setStatus("done");
       }
     } catch (e) {
-      setLogs([`Error: ${(e as Error).message}`]);
+      const msg = errorMessage(e, "Threshold scan failed");
+      setScanError(msg);
+      setLogs([]);
       setStatus("done");
     }
   };
@@ -119,7 +151,6 @@ export function ThresholdScannerView() {
   const volumeResults = results?.results?.volume || [];
   const breakoutResults = results?.results?.breakout || [];
 
-  const [gapFilter, setGapFilter] = useState<"all" | "up" | "down">("all");
   const gapResults = allGaps.filter((g) =>
     gapFilter === "all" ? true : gapFilter === "up" ? g.direction === "UP" : g.direction === "DOWN"
   );
@@ -217,13 +248,28 @@ export function ThresholdScannerView() {
         </Card>
       )}
 
+      {/* Error Banner */}
+      {scanError && (
+        <Card className="border-rose-500/40 bg-rose-500/[0.06]">
+          <CardContent className="p-3 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-700 dark:text-rose-300">
+            <span className="flex items-center gap-1.5">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              {scanError}
+            </span>
+            <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => void handleScan()} disabled={status === "running"}>
+              Retry Scan
+            </Button>
+          </CardContent>
+        </Card>
+      )}
+
       {/* Progress / Status */}
       {logs.length > 0 && (
         <Card className={status === "running" ? infoSubtle() : ""}>
           <CardContent className="p-3">
             <div className="flex items-center gap-2 text-sm">
               {status === "running" && <Loader2 className="h-3 w-3 animate-spin text-blue-500" />}
-              <span className={status === "running" ? "text-blue-600" : "text-muted-foreground"}>
+              <span className={status === "running" ? "text-blue-600 dark:text-blue-400" : "text-muted-foreground"}>
                 {logs[logs.length - 1]}
               </span>
             </div>
@@ -235,12 +281,12 @@ export function ThresholdScannerView() {
       {results && (
         <>
           {/* Summary */}
-          <div className="flex gap-3">
+          <div className="flex flex-wrap gap-2">
             <Badge variant="outline" className="px-3 py-1">
               Scanned: {results.scanned}/{results.total_stocks} stocks
             </Badge>
             <Badge variant="outline" className={`px-3 py-1 ${iconBadge("orange")} border border-orange-200 dark:border-orange-800`}>
-              Gaps: {gapResults.length}
+              Gaps: {allGaps.length}
             </Badge>
             <Badge variant="outline" className={`px-3 py-1 ${iconBadge("info")} border border-blue-200 dark:border-blue-800`}>
               Volume Spikes: {volumeResults.length}
@@ -251,9 +297,9 @@ export function ThresholdScannerView() {
           </div>
 
           <Tabs value={scanTab} onValueChange={(v) => setScanTab(v as "gap" | "volume" | "breakout")}>
-            <TabsList>
+            <TabsList className="flex-wrap h-auto">
               <TabsTrigger value="gap" className="gap-1">
-                <ArrowUpRight className="h-3 w-3" /> Gap ({gapResults.length})
+                <ArrowUpRight className="h-3 w-3" /> Gap ({allGaps.length})
               </TabsTrigger>
               <TabsTrigger value="volume" className="gap-1">
                 <Volume2 className="h-3 w-3" /> Volume ({volumeResults.length})
@@ -281,7 +327,7 @@ export function ThresholdScannerView() {
                       <Button
                         size="sm"
                         variant={gapFilter === "up" ? "default" : "outline"}
-                        className="h-7 text-xs text-green-700"
+                        className={`h-7 text-xs ${gapFilter === "up" ? "" : "text-emerald-700 dark:text-emerald-400"}`}
                         onClick={() => setGapFilter("up")}
                       >
                         <TrendingUp className="h-3 w-3 mr-1" /> Gap Up ({gapUpCount})
@@ -289,7 +335,7 @@ export function ThresholdScannerView() {
                       <Button
                         size="sm"
                         variant={gapFilter === "down" ? "default" : "outline"}
-                        className="h-7 text-xs text-red-700"
+                        className={`h-7 text-xs ${gapFilter === "down" ? "" : "text-rose-700 dark:text-rose-400"}`}
                         onClick={() => setGapFilter("down")}
                       >
                         <TrendingDown className="h-3 w-3 mr-1" /> Gap Down ({gapDownCount})
@@ -298,9 +344,9 @@ export function ThresholdScannerView() {
                   </CardTitle>
                 </CardHeader>
                 <CardContent className="p-0">
-                  <ScrollArea className="h-[400px]">
-                    <Table>
-                      <TableHeader>
+                  <div className="max-h-[420px] overflow-auto">
+                    <Table className="min-w-[680px]">
+                      <TableHeader className="sticky top-0 z-10 bg-card">
                         <TableRow>
                           <TableHead>Ticker</TableHead>
                           <TableHead>Direction</TableHead>
@@ -317,44 +363,41 @@ export function ThresholdScannerView() {
                           <TableRow><TableCell colSpan={8} className="text-center py-8 text-muted-foreground">No gaps found</TableCell></TableRow>
                         ) : gapResults.map((r) => (
                           <TableRow key={r.ticker}>
-                            <TableCell className="font-sans font-medium">{r.ticker}</TableCell>
+                            <TableCell className="font-mono font-medium">{r.ticker}</TableCell>
                             <TableCell>
                               <CanonicalSignalBadge
                                 direction={r.direction === "UP" ? "BUY" : "SELL"}
                                 size="xs"
                               />
                             </TableCell>
-                            <TableCell className="text-right font-sans">₹{r.prev_close}</TableCell>
-                            <TableCell className="text-right font-sans">₹{r.open}</TableCell>
-                            <TableCell className={`text-right font-sans font-semibold ${r.gap_pct > 0 ? "text-green-600" : "text-red-600"}`}>
+                            <TableCell className="text-right font-mono tabular-nums">₹{r.prev_close}</TableCell>
+                            <TableCell className="text-right font-mono tabular-nums">₹{r.open}</TableCell>
+                            <TableCell className={`text-right font-mono tabular-nums font-semibold ${r.gap_pct > 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
                               {r.gap_pct > 0 ? "+" : ""}{r.gap_pct}%
                             </TableCell>
-                            <TableCell className="text-right font-sans">₹{r.price}</TableCell>
+                            <TableCell className="text-right font-mono tabular-nums">₹{r.price}</TableCell>
                             <TableCell>
                               <Badge variant="outline" className={r.filled ? iconBadge("caution") : iconBadge("bullish")}>
                                 {r.filled ? "Filled" : "Open"}
                               </Badge>
                             </TableCell>
-                            <TableCell className="text-right space-x-2">
+                            <TableCell className="text-right space-x-2 whitespace-nowrap">
                               <Button
                                 type="button"
                                 variant="ghost"
                                 size="sm"
                                 className="h-6 px-2 text-xs"
-                                onClick={() => {
-                                  void openPaperTrade({
-                                    ticker: r.ticker,
-                                    source: "scanner",
-                                    strategy: "Gap Scanner",
-                                    signal: r.direction === "UP" ? "BUY" : "SELL",
-                                  })
-                                    .then(() => toast.success(`Opened paper trade for ${r.ticker}`))
-                                    .catch((e) => toast.error(errorMessage(e, "Failed to open paper trade")));
-                                }}
+                                disabled={paperBusyTicker === r.ticker}
+                                onClick={() => void handleOpenPaper({
+                                  ticker: r.ticker,
+                                  source: "scanner",
+                                  strategy: "Gap Scanner",
+                                  signal: r.direction === "UP" ? "BUY" : "SELL",
+                                })}
                               >
                                 <FlaskConical className="h-3 w-3 mr-1" /> Paper
                               </Button>
-                              <Link href={`/analysis?ticker=${r.ticker}`} className="text-xs text-primary hover:underline">
+                              <Link href={`/analysis?ticker=${encodeURIComponent(r.ticker)}`} className="text-xs text-primary hover:underline">
                                 Analyze
                               </Link>
                             </TableCell>
@@ -362,7 +405,7 @@ export function ThresholdScannerView() {
                         ))}
                       </TableBody>
                     </Table>
-                  </ScrollArea>
+                  </div>
                 </CardContent>
               </Card>
             </TabsContent>
@@ -376,9 +419,9 @@ export function ThresholdScannerView() {
                   </CardTitle>
                 </CardHeader>
                 <CardContent className="p-0">
-                  <ScrollArea className="h-[400px]">
-                    <Table>
-                      <TableHeader>
+                  <div className="max-h-[420px] overflow-auto">
+                    <Table className="min-w-[680px]">
+                      <TableHeader className="sticky top-0 z-10 bg-card">
                         <TableRow>
                           <TableHead>Ticker</TableHead>
                           <TableHead>Direction</TableHead>
@@ -395,40 +438,41 @@ export function ThresholdScannerView() {
                           <TableRow><TableCell colSpan={8} className="text-center py-8 text-muted-foreground">No volume spikes found</TableCell></TableRow>
                         ) : volumeResults.map((r) => (
                           <TableRow key={r.ticker}>
-                            <TableCell className="font-sans font-medium">{r.ticker}</TableCell>
+                            <TableCell className="font-mono font-medium">{r.ticker}</TableCell>
                             <TableCell>
                               <CanonicalSignalBadge
                                 direction={r.direction === "BULLISH" ? "BUY" : "SELL"}
                                 size="xs"
                               />
                             </TableCell>
-                            <TableCell className="text-right font-sans">₹{r.price}</TableCell>
-                            <TableCell className={`text-right font-sans ${r.change_pct >= 0 ? "text-green-600" : "text-red-600"}`}>
+                            <TableCell className="text-right font-mono tabular-nums">₹{r.price}</TableCell>
+                            <TableCell className={`text-right font-mono tabular-nums ${r.change_pct >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
                               {r.change_pct >= 0 ? "+" : ""}{r.change_pct}%
                             </TableCell>
-                            <TableCell className="text-right font-sans">{(r.volume / 100000).toFixed(1)}L</TableCell>
-                            <TableCell className="text-right font-sans text-muted-foreground">{(r.avg_volume / 100000).toFixed(1)}L</TableCell>
-                            <TableCell className="text-right font-sans font-semibold text-blue-600">{r.volume_ratio}x</TableCell>
-                            <TableCell className="text-right space-x-2">
+                            <TableCell className="text-right font-mono tabular-nums">
+                              {r.volume > 0 ? `${(r.volume / 100000).toFixed(1)}L` : "—"}
+                            </TableCell>
+                            <TableCell className="text-right font-mono tabular-nums text-muted-foreground">
+                              {r.avg_volume > 0 ? `${(r.avg_volume / 100000).toFixed(1)}L` : "—"}
+                            </TableCell>
+                            <TableCell className="text-right font-mono tabular-nums font-semibold text-blue-600 dark:text-blue-400">{r.volume_ratio}x</TableCell>
+                            <TableCell className="text-right space-x-2 whitespace-nowrap">
                               <Button
                                 type="button"
                                 variant="ghost"
                                 size="sm"
                                 className="h-6 px-2 text-xs"
-                                onClick={() => {
-                                  void openPaperTrade({
-                                    ticker: r.ticker,
-                                    source: "scanner",
-                                    strategy: "Volume Surge Scanner",
-                                    signal: r.direction === "BULLISH" ? "BUY" : "SELL",
-                                  })
-                                    .then(() => toast.success(`Opened paper trade for ${r.ticker}`))
-                                    .catch((e) => toast.error(errorMessage(e, "Failed to open paper trade")));
-                                }}
+                                disabled={paperBusyTicker === r.ticker}
+                                onClick={() => void handleOpenPaper({
+                                  ticker: r.ticker,
+                                  source: "scanner",
+                                  strategy: "Volume Surge Scanner",
+                                  signal: r.direction === "BULLISH" ? "BUY" : "SELL",
+                                })}
                               >
                                 <FlaskConical className="h-3 w-3 mr-1" /> Paper
                               </Button>
-                              <Link href={`/analysis?ticker=${r.ticker}`} className="text-xs text-primary hover:underline">
+                              <Link href={`/analysis?ticker=${encodeURIComponent(r.ticker)}`} className="text-xs text-primary hover:underline">
                                 Analyze
                               </Link>
                             </TableCell>
@@ -436,7 +480,7 @@ export function ThresholdScannerView() {
                         ))}
                       </TableBody>
                     </Table>
-                  </ScrollArea>
+                  </div>
                 </CardContent>
               </Card>
             </TabsContent>
@@ -450,9 +494,9 @@ export function ThresholdScannerView() {
                   </CardTitle>
                 </CardHeader>
                 <CardContent className="p-0">
-                  <ScrollArea className="h-[400px]">
-                    <Table>
-                      <TableHeader>
+                  <div className="max-h-[420px] overflow-auto">
+                    <Table className="min-w-[640px]">
+                      <TableHeader className="sticky top-0 z-10 bg-card">
                         <TableRow>
                           <TableHead>Ticker</TableHead>
                           <TableHead className="text-right">Price</TableHead>
@@ -468,36 +512,35 @@ export function ThresholdScannerView() {
                           <TableRow><TableCell colSpan={7} className="text-center py-8 text-muted-foreground">No breakouts found</TableCell></TableRow>
                         ) : breakoutResults.map((r) => (
                           <TableRow key={r.ticker}>
-                            <TableCell className="font-sans font-medium">{r.ticker}</TableCell>
-                            <TableCell className="text-right font-sans">₹{r.price}</TableCell>
-                            <TableCell className="text-right font-sans text-muted-foreground">₹{r.breakout_level}</TableCell>
-                            <TableCell className="text-right font-sans text-green-600">+{r.breakout_pct}%</TableCell>
-                            <TableCell className="text-right font-sans">{r.volume_ratio}x</TableCell>
+                            <TableCell className="font-mono font-medium">{r.ticker}</TableCell>
+                            <TableCell className="text-right font-mono tabular-nums">₹{r.price}</TableCell>
+                            <TableCell className="text-right font-mono tabular-nums text-muted-foreground">₹{r.breakout_level}</TableCell>
+                            <TableCell className={`text-right font-mono tabular-nums ${r.breakout_pct >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                              {r.breakout_pct >= 0 ? "+" : ""}{r.breakout_pct}%
+                            </TableCell>
+                            <TableCell className="text-right font-mono tabular-nums">{r.volume_ratio}x</TableCell>
                             <TableCell>
                               <Badge variant="outline" className={r.volume_confirmed ? iconBadge("bullish") : iconBadge("caution")}>
                                 {r.volume_confirmed ? "Yes" : "Weak"}
                               </Badge>
                             </TableCell>
-                            <TableCell className="text-right space-x-2">
+                            <TableCell className="text-right space-x-2 whitespace-nowrap">
                               <Button
                                 type="button"
                                 variant="ghost"
                                 size="sm"
                                 className="h-6 px-2 text-xs"
-                                onClick={() => {
-                                  void openPaperTrade({
-                                    ticker: r.ticker,
-                                    source: "scanner",
-                                    strategy: "Breakout Scanner",
-                                    signal: r.volume_confirmed ? "STRONG BUY" : "BUY",
-                                  })
-                                    .then(() => toast.success(`Opened paper trade for ${r.ticker}`))
-                                    .catch((e) => toast.error(errorMessage(e, "Failed to open paper trade")));
-                                }}
+                                disabled={paperBusyTicker === r.ticker}
+                                onClick={() => void handleOpenPaper({
+                                  ticker: r.ticker,
+                                  source: "scanner",
+                                  strategy: "Breakout Scanner",
+                                  signal: r.volume_confirmed ? "STRONG BUY" : "BUY",
+                                })}
                               >
                                 <FlaskConical className="h-3 w-3 mr-1" /> Paper
                               </Button>
-                              <Link href={`/analysis?ticker=${r.ticker}`} className="text-xs text-primary hover:underline">
+                              <Link href={`/analysis?ticker=${encodeURIComponent(r.ticker)}`} className="text-xs text-primary hover:underline">
                                 Analyze
                               </Link>
                             </TableCell>
@@ -505,7 +548,7 @@ export function ThresholdScannerView() {
                         ))}
                       </TableBody>
                     </Table>
-                  </ScrollArea>
+                  </div>
                 </CardContent>
               </Card>
             </TabsContent>

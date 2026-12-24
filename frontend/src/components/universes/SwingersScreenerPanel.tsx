@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { getSwingMovers } from "@/lib/api";
 import { useRecommendationWorkflowStore, useUniverseStore } from "@/lib/store";
@@ -88,31 +88,6 @@ type SortCol =
   | "hist_repeat_pct"
   | "hist_pred_acc_pct";
 
-type ServerSortCol =
-  | "swing_score"
-  | "atr14_pct"
-  | "med_range_pct"
-  | "med_5d_swing_pct"
-  | "pct_days_2pct"
-  | "pct_days_3pct"
-  | "flip_rate_pct"
-  | "turnover_cr"
-  | "hist_repeat_pct"
-  | "hist_pred_acc_pct";
-
-const SERVER_SORT_COLS = new Set<string>([
-  "swing_score",
-  "atr14_pct",
-  "med_range_pct",
-  "med_5d_swing_pct",
-  "pct_days_2pct",
-  "pct_days_3pct",
-  "flip_rate_pct",
-  "turnover_cr",
-  "hist_repeat_pct",
-  "hist_pred_acc_pct",
-]);
-
 export function SwingersScreenerPanel() {
   const { items: universeItems, saveCsvUniverse } = useUniverseStore();
   const universe = useRecommendationWorkflowStore((s) => s.universe) || "unified";
@@ -121,7 +96,6 @@ export function SwingersScreenerPanel() {
     [universeItems, universe],
   );
   const [preset, setPreset] = useState<"all" | "liquid" | "whipsaw">("all");
-  const [serverSortBy, setServerSortBy] = useState<ServerSortCol>("swing_score");
   const [sortCol, setSortCol] = useState<SortCol>("swing_score");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
   const [showGuide, setShowGuide] = useState<boolean>(true);
@@ -129,36 +103,64 @@ export function SwingersScreenerPanel() {
   const [minDays2Pct, setMinDays2Pct] = useState<string>("0");
   const [minAtrPct, setMinAtrPct] = useState<string>("0");
   const [minFlipRate, setMinFlipRate] = useState<string>("0");
+  const [debouncedFilters, setDebouncedFilters] = useState({
+    turnover: 0,
+    days2: 0,
+    atr: 0,
+    flip: 0,
+  });
   const [query, setQuery] = useState<string>("");
   const [customListName, setCustomListName] = useState<string>("High Swingers");
+  const [pageLimit, setPageLimit] = useState<number>(80);
 
   const [data, setData] = useState<SwingMoversResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
+  const [fetchError, setFetchError] = useState<string | null>(null);
   const [savingList, setSavingList] = useState<boolean>(false);
+  const seqRef = useRef(0);
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setDebouncedFilters({
+        turnover: Number(minTurnoverCr) || 0,
+        days2: Number(minDays2Pct) || 0,
+        atr: Number(minAtrPct) || 0,
+        flip: Number(minFlipRate) || 0,
+      });
+      setPageLimit(80);
+    }, 300);
+    return () => clearTimeout(t);
+  }, [minTurnoverCr, minDays2Pct, minAtrPct, minFlipRate]);
 
   const loadData = useCallback(
     async (forceRefresh = false) => {
+      const seq = ++seqRef.current;
       setLoading(true);
+      setFetchError(null);
       try {
         const res = (await getSwingMovers({
           universe,
           preset,
-          sort_by: serverSortBy,
-          min_turnover_cr: Number(minTurnoverCr) || 0,
-          min_days_2pct: Number(minDays2Pct) || 0,
-          min_atr_pct: Number(minAtrPct) || 0,
-          min_flip_rate: Number(minFlipRate) || 0,
+          sort_by: "swing_score",
+          min_turnover_cr: debouncedFilters.turnover,
+          min_days_2pct: debouncedFilters.days2,
+          min_atr_pct: debouncedFilters.atr,
+          min_flip_rate: debouncedFilters.flip,
           limit: 650,
           force_refresh: forceRefresh,
         })) as SwingMoversResponse;
+        if (seq !== seqRef.current) return;
         setData(res);
       } catch (e) {
-        toast.error(errorMessage(e, "Failed to analyze high-swinging symbols"));
+        if (seq !== seqRef.current) return;
+        const msg = errorMessage(e, "Failed to analyze high-swinging symbols");
+        setFetchError(msg);
+        toast.error(msg);
       } finally {
-        setLoading(false);
+        if (seq === seqRef.current) setLoading(false);
       }
     },
-    [universe, preset, serverSortBy, minTurnoverCr, minDays2Pct, minAtrPct, minFlipRate],
+    [universe, preset, debouncedFilters],
   );
 
   useEffect(() => {
@@ -195,15 +197,22 @@ export function SwingersScreenerPanel() {
       : [...items];
 
     matched.sort((a, b) => {
-      let cmp = 0;
       if (sortCol === "symbol") {
-        cmp = a.symbol.localeCompare(b.symbol);
-      } else if (sortCol === "sector") {
-        cmp = (a.sector || "").localeCompare(b.sector || "");
-      } else {
-        cmp = Number(a[sortCol] ?? 0) - Number(b[sortCol] ?? 0);
+        const cmp = a.symbol.localeCompare(b.symbol);
+        return sortDir === "asc" ? cmp : -cmp;
       }
-      return sortDir === "asc" ? cmp : -cmp;
+      if (sortCol === "sector") {
+        const cmp = (a.sector || "").localeCompare(b.sector || "");
+        return sortDir === "asc" ? cmp : -cmp;
+      }
+      const av = a[sortCol];
+      const bv = b[sortCol];
+      const aOk = av != null && Number.isFinite(av);
+      const bOk = bv != null && Number.isFinite(bv);
+      if (!aOk && !bOk) return 0;
+      if (!aOk) return 1;
+      if (!bOk) return -1;
+      return sortDir === "asc" ? (av as number) - (bv as number) : (bv as number) - (av as number);
     });
     return matched;
   }, [data, query, sortCol, sortDir]);
@@ -218,16 +227,14 @@ export function SwingersScreenerPanel() {
   const handlePresetClick = (nextPreset: "all" | "liquid" | "whipsaw") => {
     setPreset(nextPreset);
     setSortDir("desc");
+    setPageLimit(80);
     if (nextPreset === "liquid") {
-      setServerSortBy("swing_score");
       setSortCol("swing_score");
       setCustomListName("Liquid High Swingers");
     } else if (nextPreset === "whipsaw") {
-      setServerSortBy("flip_rate_pct");
       setSortCol("flip_rate_pct");
       setCustomListName("Choppy Whipsaw List");
     } else {
-      setServerSortBy("swing_score");
       setSortCol("swing_score");
       setCustomListName("High Swingers");
     }
@@ -252,7 +259,7 @@ export function SwingersScreenerPanel() {
       "Symbol,Sector,Price,ATR14_Pct,Med_Day_Range_Pct,Med_5D_Swing_Pct,Days_GE_2Pct,Days_GE_3Pct,Flip_Rate_Pct,Avg_Turnover_Cr,Swing_Score,Hist_Years,Hist_5Y_Med_Week_Pct,Hist_Repeat_Pct,Hist_20D_Pred_Acc_Pct";
     const rows = filteredItems.map(
       (it) =>
-        `${it.symbol},"${it.sector || ""}",${it.price},${it.atr14_pct},${it.med_range_pct},${it.med_5d_swing_pct},${it.pct_days_2pct},${it.pct_days_3pct},${it.flip_rate_pct},${it.turnover_cr},${it.swing_score},${it.hist_years ?? 1},${it.hist_5y_med_5d_pct ?? it.med_5d_swing_pct},${it.hist_repeat_pct ?? 0},${it.hist_pred_acc_pct ?? 0}`,
+        `${it.symbol},"${(it.sector || "").replaceAll('"', '""')}",${it.price},${it.atr14_pct},${it.med_range_pct},${it.med_5d_swing_pct},${it.pct_days_2pct},${it.pct_days_3pct},${it.flip_rate_pct},${it.turnover_cr},${it.swing_score},${it.hist_years ?? 1},${it.hist_5y_med_5d_pct ?? it.med_5d_swing_pct},${it.hist_repeat_pct ?? 0},${it.hist_pred_acc_pct ?? 0}`,
     );
     const blob = new Blob([[header, ...rows].join("\n")], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
@@ -260,7 +267,7 @@ export function SwingersScreenerPanel() {
     a.href = url;
     a.download = `swing_movers_${universe}_${preset}.csv`;
     a.click();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const handleSaveAsCustomCsv = async () => {
@@ -469,7 +476,7 @@ export function SwingersScreenerPanel() {
                 value={customListName}
                 onChange={(e) => setCustomListName(e.target.value)}
                 placeholder="Custom CSV Name"
-                className="h-7 w-44 text-xs"
+                className="h-7 w-full sm:w-44 text-xs"
               />
               <Button
                 type="button"
@@ -531,7 +538,7 @@ export function SwingersScreenerPanel() {
                   const col = e.target.value as SortCol;
                   setSortCol(col);
                   setSortDir(col === "symbol" || col === "sector" ? "asc" : "desc");
-                  if (SERVER_SORT_COLS.has(col)) setServerSortBy(col as ServerSortCol);
+                  setPageLimit(80);
                 }}
                 className="h-7 rounded border border-input bg-background px-2 text-xs text-foreground"
               >
@@ -569,14 +576,30 @@ export function SwingersScreenerPanel() {
               <Loader2 className="h-4 w-4 animate-spin" />
               Analyzing 1Y daily swing behavior across universe...
             </div>
+          ) : !data && fetchError ? (
+            <div className="py-12 text-center space-y-3 px-4">
+              <p className="text-sm text-rose-500">{fetchError}</p>
+              <Button size="sm" variant="outline" onClick={() => void loadData(true)}>
+                Retry Scan
+              </Button>
+            </div>
           ) : filteredItems.length === 0 ? (
             <div className="py-10 text-center text-sm text-muted-foreground">
               No symbols match your current thresholds. Lower the filters or switch preset.
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <Table>
-                <TableHeader>
+            <div className="space-y-2">
+            {fetchError && (
+              <div className="mx-3 mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs text-rose-700 dark:text-rose-300">
+                <span>{fetchError} (showing last loaded scan)</span>
+                <Button size="sm" variant="outline" className="h-6 px-2 text-[11px]" onClick={() => void loadData(true)}>
+                  Retry
+                </Button>
+              </div>
+            )}
+            <div className="overflow-auto max-h-[68vh]">
+              <Table className="min-w-[980px]">
+                <TableHeader className="sticky top-0 z-20 bg-card">
                   <TableRow className="text-[11px] select-none">
                     <TableHead className="w-10">#</TableHead>
                     <TableHead>
@@ -706,7 +729,7 @@ export function SwingersScreenerPanel() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {filteredItems.map((it, idx) => {
+                  {filteredItems.slice(0, pageLimit).map((it, idx) => {
                     const fmtMove = (pct: number) => {
                       const val = (it.price * pct) / 100;
                       return val >= 100 ? Math.round(val).toLocaleString("en-IN") : val.toFixed(1);
@@ -725,7 +748,7 @@ export function SwingersScreenerPanel() {
                     return (
                       <TableRow key={it.symbol} className="text-xs">
                         <TableCell className="font-mono text-muted-foreground">{idx + 1}</TableCell>
-                        <TableCell className="font-mono font-semibold">
+                        <TableCell className="font-mono font-semibold sticky left-0 z-10 bg-card">
                           <Link
                             href={`/universes/swing-history?symbol=${encodeURIComponent(it.symbol)}`}
                             className="text-primary hover:underline"
@@ -737,7 +760,9 @@ export function SwingersScreenerPanel() {
                         <TableCell className="text-muted-foreground max-w-[140px] truncate" title={it.sector || undefined}>
                           {it.sector || "—"}
                         </TableCell>
-                        <TableCell className="text-right font-mono">₹{it.price.toFixed(2)}</TableCell>
+                        <TableCell className="text-right font-mono tabular-nums">
+                          {Number.isFinite(it.price) ? `₹${it.price.toFixed(2)}` : "—"}
+                        </TableCell>
                         <TableCell
                           className="text-right font-mono font-medium text-amber-500 cursor-help whitespace-nowrap"
                           title={`Daily ATR14: ${it.symbol} moves an average of ${it.atr14_pct.toFixed(2)}% (~₹${atrRs}/day) over the last 14 sessions.\nRecommended swing SL room (1.5×–2× ATR): ₹${atrStop15}–₹${atrStop20} below entry so normal daily noise won't stop you out.`}
@@ -883,6 +908,14 @@ export function SwingersScreenerPanel() {
                   })}
                 </TableBody>
               </Table>
+            </div>
+            {filteredItems.length > pageLimit && (
+              <div className="py-3 flex justify-center">
+                <Button type="button" variant="outline" size="sm" onClick={() => setPageLimit((v) => v + 80)}>
+                  Show More ({filteredItems.length - pageLimit} remaining)
+                </Button>
+              </div>
+            )}
             </div>
           )}
         </CardContent>

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getUniverseSignalAudit } from "@/lib/api";
 import { GlobalUniverseBar } from "@/components/GlobalUniverseBar";
 import { Badge } from "@/components/ui/badge";
@@ -140,8 +140,10 @@ export function UniverseAccuracyScanner({
   onSelectSymbol: (sym: string) => void;
 }) {
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [data, setData] = useState<UniverseAuditPayload | null>(null);
+  const seqRef = useRef(0);
   const [modelFilter, setModelFilter] = useState<ModelFilterKey>("ALL_MODELS");
   const [profitFilter, setProfitFilter] = useState<ProfitFilterKey>("PROFITABLE");
   const [signalFilter, setSignalFilter] = useState<"ALL" | "ACTIVE" | "BUY" | "SELL">("ALL");
@@ -159,9 +161,13 @@ export function UniverseAccuracyScanner({
   }, [sharesText]);
 
   const load = useCallback(
-    async (forceRefresh = false) => {
-      setLoading(true);
-      setErrorMsg(null);
+    async (forceRefresh = false, silent = false) => {
+      const seq = ++seqRef.current;
+      if (!silent) {
+        if (forceRefresh) setRefreshing(true);
+        else setLoading(true);
+        setErrorMsg(null);
+      }
       try {
         const res = (await getUniverseSignalAudit({
           universe,
@@ -169,25 +175,33 @@ export function UniverseAccuracyScanner({
           mode,
           forceRefresh,
         })) as UniverseAuditPayload;
+        if (seq !== seqRef.current) return;
         setData(res);
+        setErrorMsg(null);
       } catch (err) {
-        const msg = errorMessage(err, "Failed to load universe accuracy scanner");
-        setErrorMsg(msg);
-        toast.error(msg);
+        if (seq !== seqRef.current) return;
+        if (!silent) {
+          const msg = errorMessage(err, "Failed to load universe accuracy scanner");
+          setErrorMsg(msg);
+          toast.error(msg);
+        }
       } finally {
-        setLoading(false);
+        if (seq === seqRef.current && !silent) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     },
     [universe, horizon, mode],
   );
 
   useEffect(() => {
-    void load(false);
+    void load(false, false);
   }, [load]);
 
   useEffect(() => {
     if (!data?.partial) return;
-    const t = setTimeout(() => void load(false), 25000);
+    const t = setTimeout(() => void load(false, true), 25000);
     return () => clearTimeout(t);
   }, [data?.partial, load]);
 
@@ -199,12 +213,16 @@ export function UniverseAccuracyScanner({
       const cell = getWindowCell(row, modelFilter, rankWindow);
       const effSignal = getRowSignal(row, modelFilter);
       const perSharePnl = buyOnlyPnl
-        ? Number(cell?.buy_pnl_per_share_inr ?? cell?.pnl_per_share_inr ?? 0)
-        : Number(cell?.pnl_per_share_inr ?? 0);
-      const estPnlInr = perSharePnl * simShares;
+        ? cell?.buy_pnl_per_share_inr != null && Number.isFinite(cell.buy_pnl_per_share_inr)
+          ? Number(cell.buy_pnl_per_share_inr)
+          : null
+        : cell?.pnl_per_share_inr != null && Number.isFinite(cell.pnl_per_share_inr)
+          ? Number(cell.pnl_per_share_inr)
+          : null;
+      const estPnlInr = perSharePnl != null ? perSharePnl * simShares : null;
       const winRate = cell?.win_rate_pct ?? null;
       const pf = cell?.profit_factor ?? null;
-      const sigs = cell?.signals ?? 0;
+      const sigs = buyOnlyPnl ? (cell?.buy_signals ?? cell?.signals ?? 0) : (cell?.signals ?? 0);
       const profModels = row.all_models_windows?.[rankWindow]?.profitable_models ?? 0;
       const totModels = row.all_models_windows?.[rankWindow]?.total_models ?? 0;
       return {
@@ -224,12 +242,13 @@ export function UniverseAccuracyScanner({
       if (signalFilter === "ACTIVE" && effSignal === "WAIT") return false;
       if (signalFilter === "BUY" && effSignal !== "BUY") return false;
       if (signalFilter === "SELL" && effSignal !== "SELL") return false;
+      const pnlVal = estPnlInr ?? -1;
       if (profitFilter === "PROFITABLE") {
-        if (!(estPnlInr > 0 && sigs >= 3 && ((winRate ?? 0) >= 50 || (pf ?? 0) >= 1.15))) return false;
+        if (!(pnlVal > 0 && sigs >= 3 && ((winRate ?? 0) >= 50 || (pf ?? 0) >= 1.15))) return false;
       } else if (profitFilter === "STRONG_PF") {
-        if (!(estPnlInr > 0 && sigs >= 4 && (pf ?? 0) >= 1.5)) return false;
+        if (!(pnlVal > 0 && sigs >= 4 && (pf ?? 0) >= 1.5)) return false;
       } else if (profitFilter === "MULTI_MODEL") {
-        if (!(estPnlInr > 0 && profModels >= 3)) return false;
+        if (!(pnlVal > 0 && profModels >= 3)) return false;
       }
       if (q && !row.symbol.includes(q) && !(row.focus_strategy_name || "").toUpperCase().includes(q)) {
         return false;
@@ -237,34 +256,46 @@ export function UniverseAccuracyScanner({
       return true;
     });
 
+    const cmpOpt = (a: number | null | undefined, b: number | null | undefined, desc: boolean) => {
+      const av = a != null && Number.isFinite(a) ? a : null;
+      const bv = b != null && Number.isFinite(b) ? b : null;
+      if (av === null && bv === null) return 0;
+      if (av === null) return 1;
+      if (bv === null) return -1;
+      return desc ? bv - av : av - bv;
+    };
+
     return filtered.sort((a, b) => {
-      let cmp = 0;
+      let res = 0;
       if (sortBy === "symbol") {
-        cmp = a.row.symbol.localeCompare(b.row.symbol);
+        const c = a.row.symbol.localeCompare(b.row.symbol);
+        res = sortDesc ? -c : c;
       } else if (sortBy === "call") {
-        cmp = a.effSignal.localeCompare(b.effSignal);
+        const c = a.effSignal.localeCompare(b.effSignal);
+        res = sortDesc ? -c : c;
       } else if (sortBy === "profit") {
-        cmp = a.estPnlInr - b.estPnlInr;
+        res = cmpOpt(a.estPnlInr, b.estPnlInr, sortDesc);
       } else if (sortBy === "pf") {
-        cmp = (a.pf ?? -1) - (b.pf ?? -1);
+        res = cmpOpt(a.pf, b.pf, sortDesc);
       } else if (sortBy === "models_prof") {
-        cmp = a.profModels - b.profModels || a.estPnlInr - b.estPnlInr;
+        const c = a.profModels - b.profModels;
+        res = c !== 0 ? (sortDesc ? -c : c) : cmpOpt(a.estPnlInr, b.estPnlInr, true);
       } else if (sortBy === "avg_ret") {
-        cmp = (a.cell?.avg_return_pct ?? -99) - (b.cell?.avg_return_pct ?? -99);
+        res = cmpOpt(a.cell?.avg_return_pct, b.cell?.avg_return_pct, sortDesc);
       } else {
         const aw = getWindowCell(a.row, modelFilter, sortBy);
         const bw = getWindowCell(b.row, modelFilter, sortBy);
         const aQual = (aw?.signals || 0) >= 4 ? 1 : 0;
         const bQual = (bw?.signals || 0) >= 4 ? 1 : 0;
-        if (aQual !== bQual && sortDesc) {
-          cmp = aQual - bQual;
+        if (sortDesc && aQual !== bQual) {
+          res = bQual - aQual;
         } else {
-          cmp = (aw?.win_rate_pct ?? -1) - (bw?.win_rate_pct ?? -1);
-          if (cmp === 0) cmp = (aw?.signals || 0) - (bw?.signals || 0);
+          res = cmpOpt(aw?.win_rate_pct, bw?.win_rate_pct, sortDesc);
+          if (res === 0) res = (bw?.signals || 0) - (aw?.signals || 0);
         }
       }
-      if (cmp !== 0) return sortDesc ? -cmp : cmp;
-      return b.estPnlInr - a.estPnlInr;
+      if (res !== 0) return res;
+      return cmpOpt(a.estPnlInr, b.estPnlInr, true);
     });
   }, [data, query, signalFilter, profitFilter, modelFilter, buyOnlyPnl, simShares, sortBy, sortDesc, rankWindow]);
 
@@ -282,8 +313,8 @@ export function UniverseAccuracyScanner({
       <GlobalUniverseBar
         universe={universe}
         onUniverseChange={onUniverseChange}
-        onRefresh={() => void load(true)}
-        loading={loading}
+        onRefresh={() => void load(true, false)}
+        loading={loading || refreshing}
         lastUpdatedLabel={
           data
             ? `${data.audited_count}/${data.universe_count} audited · ${data.active_buy_count} BUY / ${data.active_sell_count} SELL today${data.partial ? " (completing in background...)" : ""}`
@@ -335,12 +366,15 @@ export function UniverseAccuracyScanner({
                 />
               </div>
 
-              <div className="inline-flex rounded-lg border bg-muted/40 p-0.5 text-xs font-mono">
+              <div className="inline-flex flex-wrap rounded-lg border bg-muted/40 p-0.5 text-xs font-mono">
                 {WINDOW_LABELS.map((w) => (
                   <button
                     key={w.key}
                     type="button"
-                    onClick={() => setRankWindow(w.key)}
+                    onClick={() => {
+                      setRankWindow(w.key);
+                      setLimit(60);
+                    }}
                     className={`px-2 py-1 rounded-md transition-colors ${
                       rankWindow === w.key
                         ? "bg-background font-semibold shadow-xs"
@@ -356,7 +390,7 @@ export function UniverseAccuracyScanner({
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border/60">
             <div className="flex flex-wrap items-center gap-2">
-              <div className="inline-flex rounded-lg border bg-muted/40 p-0.5 text-xs">
+              <div className="inline-flex flex-wrap rounded-lg border bg-muted/40 p-0.5 text-xs">
                 {(
                   [
                     ["PROFITABLE", "Good Profits"],
@@ -383,7 +417,7 @@ export function UniverseAccuracyScanner({
                 ))}
               </div>
 
-              <div className="inline-flex rounded-lg border bg-muted/40 p-0.5 text-xs">
+              <div className="inline-flex flex-wrap rounded-lg border bg-muted/40 p-0.5 text-xs">
                 {(["ALL", "ACTIVE", "BUY", "SELL"] as const).map((f) => (
                   <button
                     key={f}
@@ -412,7 +446,10 @@ export function UniverseAccuracyScanner({
                 size="sm"
                 variant={buyOnlyPnl ? "default" : "outline"}
                 className="h-7 px-2.5 text-[11px]"
-                onClick={() => setBuyOnlyPnl((v) => !v)}
+                onClick={() => {
+                  setBuyOnlyPnl((v) => !v);
+                  setLimit(60);
+                }}
                 title="When active, ₹ Profit sums cash-equity BUY trades only. Turn off to include BUY+SELL directional calls."
               >
                 {buyOnlyPnl ? "BUY Trades P&L (Cash)" : "BUY + SELL P&L"}
@@ -421,10 +458,13 @@ export function UniverseAccuracyScanner({
 
             <div className="flex items-center gap-2">
               <div className="relative w-44">
-                <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 top-2.5" />
+                <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2" />
                 <Input
                   value={query}
-                  onChange={(e) => setQuery(e.target.value)}
+                  onChange={(e) => {
+                    setQuery(e.target.value);
+                    setLimit(60);
+                  }}
                   placeholder="Filter symbol..."
                   className="h-8 pl-8 text-xs"
                 />
@@ -436,7 +476,16 @@ export function UniverseAccuracyScanner({
           </div>
         </CardHeader>
 
-        <CardContent className="overflow-x-auto">
+        <CardContent className="space-y-2">
+          {data && errorMsg && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-700 dark:text-rose-300">
+              <span>{errorMsg} (showing last audit snapshot)</span>
+              <Button type="button" size="sm" variant="outline" className="h-6 px-2 text-[11px]" onClick={() => void load(true, false)}>
+                Retry
+              </Button>
+            </div>
+          )}
+          <div className="overflow-x-auto max-h-[68vh]">
           {loading && !data ? (
             <div className="space-y-2 py-2" aria-busy="true" aria-label="Scanning universe accuracy">
               <div className="flex items-center justify-between text-xs font-mono text-muted-foreground pb-1">
@@ -464,8 +513,8 @@ export function UniverseAccuracyScanner({
             </div>
           ) : (
             <>
-              <Table>
-                <TableHeader>
+              <Table className="min-w-[820px]">
+                <TableHeader className="sticky top-0 z-10 bg-card">
                   <TableRow>
                     <TableHead>
                       <button type="button" onClick={() => toggleSort("symbol")} className="inline-flex items-center gap-1 hover:text-foreground">
@@ -561,14 +610,16 @@ export function UniverseAccuracyScanner({
                         </TableCell>
                         <TableCell
                           className={`text-right font-mono text-xs font-bold whitespace-nowrap ${
-                            estPnlInr > 0
-                              ? "text-emerald-500"
-                              : estPnlInr < 0
-                                ? "text-rose-500"
-                                : "text-muted-foreground"
+                            estPnlInr == null
+                              ? "text-muted-foreground"
+                              : estPnlInr > 0
+                                ? "text-emerald-500"
+                                : estPnlInr < 0
+                                  ? "text-rose-500"
+                                  : "text-muted-foreground"
                           }`}
                         >
-                          {fmtSignedInr(estPnlInr)}
+                          {estPnlInr != null ? fmtSignedInr(estPnlInr) : "—"}
                         </TableCell>
                         <TableCell className="text-right font-mono text-xs whitespace-nowrap">
                           {pf != null ? (
@@ -632,6 +683,7 @@ export function UniverseAccuracyScanner({
               )}
             </>
           )}
+          </div>
         </CardContent>
       </Card>
     </div>

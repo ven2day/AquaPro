@@ -164,23 +164,30 @@ export function KpiRibbon({
               <span className="text-[10px] font-mono text-muted-foreground">{fiiDii.data_date.slice(5)}</span>
             )}
           </div>
-          {fiiDii && fiiNet != null ? (
-            <>
-              <div className="flex items-baseline gap-1.5 mt-0.5 font-mono tabular-nums">
-                <span className={`text-sm font-bold ${instTotal != null && instTotal >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
-                  {instTotal != null ? `${fmtCr(instTotal)}` : fiiDii.bias}
-                </span>
-                <span className="text-[10px] text-muted-foreground">net</span>
-              </div>
-              <div className="text-[10px] font-mono tabular-nums truncate mt-0.5 flex gap-2">
-                <span className={fiiNet >= 0 ? "text-emerald-500/90" : "text-rose-500/90"}>
-                  FII {fmtCr(fiiNet)}
-                </span>
-                <span className={diiNet != null && diiNet >= 0 ? "text-emerald-500/90" : "text-rose-500/90"}>
-                  DII {fmtCr(diiNet)}
-                </span>
-              </div>
-            </>
+          {fiiDii ? (
+            fiiNet != null ? (
+              <>
+                <div className="flex items-baseline gap-1.5 mt-0.5 font-mono tabular-nums">
+                  <span className={`text-sm font-bold ${instTotal != null && instTotal >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
+                    {instTotal != null ? `${fmtCr(instTotal)}` : fiiDii.bias}
+                  </span>
+                  <span className="text-[10px] text-muted-foreground">net</span>
+                </div>
+                <div className="text-[10px] font-mono tabular-nums mt-0.5 flex flex-wrap gap-x-2 gap-y-0">
+                  <span className={fiiNet >= 0 ? "text-emerald-500/90" : "text-rose-500/90"}>
+                    FII {fmtCr(fiiNet)}
+                  </span>
+                  <span className={diiNet != null && diiNet >= 0 ? "text-emerald-500/90" : "text-rose-500/90"}>
+                    DII {fmtCr(diiNet)}
+                  </span>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="text-sm font-bold text-muted-foreground mt-0.5 font-mono">{fiiDii.bias || "—"}</div>
+                <div className="text-[10px] text-muted-foreground mt-0.5 font-mono">No flow data</div>
+              </>
+            )
           ) : (
             <div className="h-9 mt-1 rounded bg-muted/40 animate-pulse" />
           )}
@@ -217,24 +224,28 @@ export function KpiRibbon({
             <span className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground">
               Portfolio ({pSum?.total_positions ?? 0})
             </span>
-            {pSum && (
-              <span className={`text-[10px] font-mono font-semibold tabular-nums ${pSum.total_pnl >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
+            {pSum && pSum.total_pnl_pct != null && Number.isFinite(pSum.total_pnl_pct) && (
+              <span className={`text-[10px] font-mono font-semibold tabular-nums ${pSum.total_pnl_pct >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
                 {pSum.total_pnl_pct >= 0 ? "+" : ""}{pSum.total_pnl_pct.toFixed(1)}%
               </span>
             )}
           </div>
-          {pSum ? (
-            <>
-              <div className="flex items-baseline gap-1.5 mt-0.5 font-mono tabular-nums">
-                <span className="text-sm font-bold text-foreground">{fmtLakh(pSum.total_current)}</span>
-                <span className={`text-[10px] ${pSum.total_pnl >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
-                  {fmtLakh(pSum.total_pnl)}
-                </span>
-              </div>
-              <div className="text-[10px] text-muted-foreground truncate mt-0.5 font-mono">
-                {topSec ? `Top: ${topSec.name} ${topSec.percent}%` : `${concentration?.risk_level || "LOW"} risk`}
-              </div>
-            </>
+          {positions ? (
+            pSum ? (
+              <>
+                <div className="flex flex-wrap items-baseline gap-x-1.5 mt-0.5 font-mono tabular-nums">
+                  <span className="text-sm font-bold text-foreground">{fmtLakh(pSum.total_current)}</span>
+                  <span className={`text-[10px] ${pSum.total_pnl >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
+                    {fmtLakh(pSum.total_pnl)}
+                  </span>
+                </div>
+                <div className="text-[10px] text-muted-foreground truncate mt-0.5 font-mono">
+                  {topSec ? `Top: ${topSec.name} ${topSec.percent}%` : `${concentration?.risk_level || "LOW"} risk`}
+                </div>
+              </>
+            ) : (
+              <div className="text-xs font-mono text-muted-foreground mt-1.5">No positions</div>
+            )
           ) : (
             <div className="h-9 mt-1 rounded bg-muted/40 animate-pulse" />
           )}

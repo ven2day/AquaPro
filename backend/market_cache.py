@@ -2717,13 +2717,28 @@ def _live_cache_worker() -> None:
                 except Exception:
                     pass
 
-            # Run ₹0-AI strategy forward-test cycle automatically during live sessions when enabled
-            if not _LIVE_STOP.is_set() and is_nse_open():
+            # Run ₹0-AI strategy forward-test cycle & live MTM updates automatically
+            if not _LIVE_STOP.is_set():
                 try:
-                    from backend.forward_tester import get_forward_test_config, run_forward_test_cycle
+                    from backend.forward_tester import (
+                        get_forward_test_config,
+                        run_forward_test_cycle,
+                        update_open_forward_trades_mtm,
+                    )
 
-                    if get_forward_test_config().get("enabled"):
+                    if is_nse_open() and get_forward_test_config().get("enabled"):
                         run_forward_test_cycle(force_refresh=False)
+                    else:
+                        update_open_forward_trades_mtm()
+                except Exception:
+                    pass
+
+            # Keep paper_trades mark-to-market & horizon prices current automatically (no manual Sync LTP)
+            if not _LIVE_STOP.is_set():
+                try:
+                    from backend.simulation import refresh_paper_trade_prices
+
+                    refresh_paper_trade_prices()
                 except Exception:
                     pass
 
@@ -2738,7 +2753,7 @@ def _live_cache_worker() -> None:
         except Exception:
             pass
 
-        wait_sec = 60 if (is_nse_open() or any_gap_remaining) else 300
+        wait_sec = (15 if dhan_active else 45) if is_nse_open() else (60 if any_gap_remaining else 300)
         _LIVE_WAKE.clear()
         waited = 0
         while waited < wait_sec and not _LIVE_STOP.is_set() and not _LIVE_WAKE.is_set():

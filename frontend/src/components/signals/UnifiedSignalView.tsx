@@ -459,20 +459,23 @@ export function UnifiedSignalTable({
 
   const sortedItems = useMemo(() => {
     const arr = [...items];
+    const cmpNullLast = (av: number | null | undefined, bv: number | null | undefined, desc: boolean) => {
+      const aOk = av != null && Number.isFinite(av);
+      const bOk = bv != null && Number.isFinite(bv);
+      if (!aOk && !bOk) return 0;
+      if (!aOk) return 1;
+      if (!bOk) return -1;
+      return desc ? (bv as number) - (av as number) : (av as number) - (bv as number);
+    };
     arr.sort((a, b) => {
-      let cmp = 0;
       if (sortKey === "ticker") {
-        cmp = a.ticker.localeCompare(b.ticker);
-      } else if (sortKey === "price") {
-        cmp = (a.price || 0) - (b.price || 0);
-      } else if (sortKey === "change_pct") {
-        cmp = (a.change_pct || 0) - (b.change_pct || 0);
-      } else if (sortKey === "probability") {
-        cmp = (a.success_probability || 50) - (b.success_probability || 50);
-      } else {
-        cmp = Math.abs(a.score || 0) - Math.abs(b.score || 0);
+        const cmp = a.ticker.localeCompare(b.ticker);
+        return sortDir === "asc" ? cmp : -cmp;
       }
-      return sortDir === "asc" ? cmp : -cmp;
+      if (sortKey === "price") return cmpNullLast(a.price, b.price, sortDir === "desc");
+      if (sortKey === "change_pct") return cmpNullLast(a.change_pct, b.change_pct, sortDir === "desc");
+      if (sortKey === "probability") return cmpNullLast(a.success_probability, b.success_probability, sortDir === "desc");
+      return cmpNullLast(Math.abs(a.score ?? 0), Math.abs(b.score ?? 0), sortDir === "desc");
     });
     return arr;
   }, [items, sortKey, sortDir]);
@@ -492,11 +495,16 @@ export function UnifiedSignalTable({
   };
 
   const handleTrackPaper = async (rec: RecommendationItem) => {
-    const iv = (rec.interval === "2h" || rec.interval === "4h" ? rec.interval : defaultInterval) as RecommendationInterval;
+    const recDir = String(rec.direction || "");
+    if (!recDir || recDir === "NEUTRAL" || recDir === "WAIT_PULLBACK" || recDir === "AVOID_KNIFE") {
+      toast.info(`Skipped ${rec.ticker}: signal is ${recDir || "NEUTRAL"}`);
+      return;
+    }
+    const iv = (rec.interval || defaultInterval) as RecommendationInterval;
     setTrackingTicker(rec.ticker);
     try {
       const tp = rec.trade_plan;
-      const sigLabel = rec.direction === "NEUTRAL" ? "BUY" : rec.direction;
+      const sigLabel = rec.direction;
       const planNote = tp
         ? `[${iv.toUpperCase()} ${rec.bar_status || "CLOSED"}] Entry ₹${tp.entry_limit} · SL ₹${tp.stop_loss} · T1 ₹${tp.target_1}${tp.target_2 != null ? ` · T2 ₹${tp.target_2}` : ""}`
         : undefined;
@@ -526,23 +534,33 @@ export function UnifiedSignalTable({
   };
 
   const handleQueueNextOpen = async (rec: RecommendationItem) => {
-    const iv = (rec.interval === "2h" || rec.interval === "4h" ? rec.interval : defaultInterval) as RecommendationInterval;
+    const recDir = String(rec.direction || "");
+    if (!recDir || recDir === "NEUTRAL" || recDir === "AVOID_KNIFE") {
+      toast.info(`Cannot queue ${rec.ticker}: signal is ${recDir || "NEUTRAL"}`);
+      return;
+    }
+    const iv = (rec.interval || defaultInterval) as RecommendationInterval;
+    setTrackingTicker(rec.ticker);
     try {
       const tp = rec.trade_plan;
+      const entry = tp?.entry_limit ?? rec.price;
+      const qty = entry > 0 ? Math.max(1, Math.floor(50000 / entry)) : 1;
       await stagePaperOrder({
         ticker: rec.ticker,
         horizon: rec.horizon === "LONG_TERM" ? "LONG_TERM" : "SHORT_TERM",
         order_type: "LIMIT",
-        limit_price: tp?.entry_limit ?? rec.price,
-        quantity: 10,
+        limit_price: entry,
+        quantity: qty,
         stop_loss: tp?.stop_loss,
         target_price: tp?.target_1,
         source: "recommendation",
         notes: `${iv.toUpperCase()} ${rec.setup_type || rec.direction}`,
       });
-      toast.success(`Queued ${rec.ticker} paper limit @ ₹${tp?.entry_limit ?? rec.price} for next open`);
+      toast.success(`Queued ${rec.ticker} (${qty} sh) paper limit @ ₹${entry} for next open`);
     } catch (e) {
       toast.error(errorMessage(e, "Failed to queue paper order"));
+    } finally {
+      setTrackingTicker(null);
     }
   };
 
@@ -557,10 +575,7 @@ export function UnifiedSignalTable({
     );
   }
 
-  const chartInterval =
-    chartItem?.interval === "2h" || chartItem?.interval === "4h"
-      ? chartItem.interval
-      : defaultInterval;
+  const chartInterval = (chartItem?.interval || defaultInterval) as RecommendationInterval;
 
   return (
     <>
@@ -580,13 +595,22 @@ export function UnifiedSignalTable({
                   </button>
                 </TableHead>
                 <TableHead className="text-right">
-                  <button
-                    type="button"
-                    onClick={() => toggleSort("change_pct")}
-                    className="inline-flex items-center justify-end gap-1 text-xs font-semibold hover:text-foreground ml-auto"
-                  >
-                    Price {renderSortIcon("change_pct")}
-                  </button>
+                  <div className="inline-flex items-center justify-end gap-1.5 ml-auto">
+                    <button
+                      type="button"
+                      onClick={() => toggleSort("price")}
+                      className="inline-flex items-center gap-0.5 text-xs font-semibold hover:text-foreground"
+                    >
+                      Price {renderSortIcon("price")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => toggleSort("change_pct")}
+                      className="inline-flex items-center gap-0.5 text-[10px] font-mono text-muted-foreground hover:text-foreground"
+                    >
+                      1D% {renderSortIcon("change_pct")}
+                    </button>
+                  </div>
                 </TableHead>
                 <TableHead>
                   <button
@@ -704,16 +728,21 @@ export function UnifiedSignalTable({
                       </TableCell>
 
                       <TableCell className="text-right tabular-nums">
-                        <div className="font-semibold text-sm">₹{rec.price.toLocaleString("en-IN")}</div>
+                        <div className="font-semibold text-sm">
+                          {rec.price != null && Number.isFinite(rec.price)
+                            ? `₹${rec.price.toLocaleString("en-IN")}`
+                            : "—"}
+                        </div>
                         <div
                           className={`text-[11px] font-medium ${
-                            rec.change_pct >= 0
+                            (rec.change_pct ?? 0) >= 0
                               ? "text-emerald-600 dark:text-emerald-400"
                               : "text-rose-600 dark:text-rose-400"
                           }`}
                         >
-                          {rec.change_pct >= 0 ? "+" : ""}
-                          {rec.change_pct}%
+                          {rec.change_pct != null && Number.isFinite(rec.change_pct)
+                            ? `${rec.change_pct >= 0 ? "+" : ""}${rec.change_pct}%`
+                            : "—"}
                         </div>
                       </TableCell>
 
@@ -931,16 +960,21 @@ export function UnifiedSignalTable({
 
                     {isOpen && (
                       <TableRow className="bg-muted/20 hover:bg-muted/20">
-                        <TableCell colSpan={compact ? 7 : 8} className="p-3.5">
+                        <TableCell colSpan={compact ? 7 : 8} className="p-3.5 whitespace-normal">
                           <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 text-xs">
                             <div className="lg:col-span-7 space-y-2">
-                              <div className="flex items-center justify-between">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
                                 <p className="font-semibold text-foreground">
                                   Why {rec.ticker} is rated {rec.direction === "NEUTRAL" ? "HOLD / WATCH" : rec.direction}
                                 </p>
-                                <span className="text-[11px] text-muted-foreground">
-                                  {rec.rsi != null ? `RSI(14): ${rec.rsi} · ` : ""}
-                                  Support ₹{rec.near_support} · Resistance ₹{rec.near_resistance}
+                                <span className="text-[11px] text-muted-foreground font-mono">
+                                  {[
+                                    rec.rsi != null ? `RSI(14): ${rec.rsi}` : null,
+                                    rec.near_support != null ? `Support ₹${rec.near_support}` : null,
+                                    rec.near_resistance != null ? `Resistance ₹${rec.near_resistance}` : null,
+                                  ]
+                                    .filter(Boolean)
+                                    .join(" · ") || "—"}
                                 </span>
                               </div>
 
@@ -1291,7 +1325,7 @@ export function UnifiedSignalTable({
                                   {rec.latest_bar_date ? `Bar: ${rec.latest_bar_date}` : ""}
                                   {rec.data_source ? ` · Source: ${rec.data_source}` : ""}
                                 </span>
-                                <div className="flex items-center gap-1.5">
+                                <div className="flex flex-wrap items-center gap-1.5">
                                   <Button
                                     type="button"
                                     variant="outline"
@@ -1302,12 +1336,13 @@ export function UnifiedSignalTable({
                                     <Calculator className="h-3 w-3" />
                                     Size Trade
                                   </Button>
-                                  {(rec.direction.includes("BUY") || rec.direction === "NEUTRAL") && (
+                                  {rec.direction.includes("BUY") && (
                                     <Button
                                       type="button"
                                       variant="outline"
                                       size="sm"
                                       className="h-7 text-xs gap-1"
+                                      disabled={trackingTicker === rec.ticker}
                                       onClick={() => void handleQueueNextOpen(rec)}
                                     >
                                       <Clock className="h-3 w-3" />
@@ -1339,35 +1374,29 @@ export function UnifiedSignalTable({
         </div>
       </div>
 
-      <StockChartDialog
-        open={Boolean(chartItem)}
-        onOpenChange={(open) => {
-          if (!open) setChartItem(null);
-        }}
-        symbol={chartItem?.ticker || null}
-        defaultInterval={chartInterval}
-        defaultPeriod={chartInterval === "1d" ? "6mo" : "3mo"}
-        subtitle={
-          chartItem
-            ? `${chartItem.direction} · Score ${chartItem.score >= 0 ? "+" : ""}${chartItem.score} · ${chartItem.confidence} conviction`
-            : undefined
-        }
-        supportResistance={
-          chartItem
-            ? { support: chartItem.near_support, resistance: chartItem.near_resistance }
-            : undefined
-        }
-        tradePlanLines={
-          chartItem?.trade_plan
-            ? {
-                entry: chartItem.trade_plan.entry_limit,
-                stopLoss: chartItem.trade_plan.stop_loss,
-                target1: chartItem.trade_plan.target_1,
-                target2: chartItem.trade_plan.target_2 ?? null,
-              }
-            : undefined
-        }
-      />
+      {chartItem && (
+        <StockChartDialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setChartItem(null);
+          }}
+          symbol={chartItem.ticker}
+          defaultInterval={chartInterval}
+          defaultPeriod={chartInterval === "1d" ? "6mo" : "3mo"}
+          subtitle={`${chartItem.direction} · Score ${chartItem.score >= 0 ? "+" : ""}${chartItem.score} · ${chartItem.confidence} conviction`}
+          supportResistance={{ support: chartItem.near_support, resistance: chartItem.near_resistance }}
+          tradePlanLines={
+            chartItem.trade_plan
+              ? {
+                  entry: chartItem.trade_plan.entry_limit,
+                  stopLoss: chartItem.trade_plan.stop_loss,
+                  target1: chartItem.trade_plan.target_1,
+                  target2: chartItem.trade_plan.target_2 ?? null,
+                }
+              : undefined
+          }
+        />
+      )}
 
       <PositionSizeCalculator
         open={Boolean(sizeItem)}

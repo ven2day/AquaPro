@@ -293,7 +293,7 @@ def _fetch_symbol_ltp(broker: str, symbol: str, exchange_segment: str) -> float:
                 if val > 0:
                     return val
         elif brk == "KITE":
-            if get_kite_status(verify=False).get("session_valid"):
+            if get_kite_status(verify=False).get("token_active"):
                 exch = "BSE" if exchange_segment == "BSE_EQ" else "NSE"
                 raw = run_sync(get_kite_client().get_ltp([f"{exch}:{symbol}"]))
                 val = _extract_ltp_from_payload(raw)

@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -129,6 +129,16 @@ interface DhanActionResponse {
 
 type JsonRecord = Record<string, unknown>;
 
+function safeHttpsUrl(url?: string): string | null {
+  if (!url) return null;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" || parsed.protocol === "http:" ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
 function isRecord(v: unknown): v is JsonRecord {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
@@ -157,9 +167,11 @@ function flattenScalarMetrics(obj: unknown, prefix = "", out: Map<string, string
   for (const [k, val] of Object.entries(obj)) {
     if (skipKeys.has(k) || val === null || val === undefined || val === "") continue;
     if (typeof val === "number" && Number.isFinite(val)) {
-      if (!out.has(k)) out.set(k, val);
+      const fullKey = `${prefix}${k}`;
+      if (!out.has(fullKey)) out.set(fullKey, val);
     } else if (typeof val === "string") {
-      if (!out.has(k)) out.set(k, val);
+      const fullKey = `${prefix}${k}`;
+      if (!out.has(fullKey)) out.set(fullKey, val);
     } else if (isRecord(val)) {
       const nextPrefix = k === "data" || k === "CO" || k === "RATIOS" || k === "SHP" ? prefix : `${prefix}${k}_`;
       flattenScalarMetrics(val, nextPrefix, out);
@@ -374,11 +386,9 @@ function extractNewsItems(raw: unknown): DhanNewsItem[] {
           : rawSent.includes("NEG") || rawSent.includes("BEAR")
             ? "NEGATIVE"
             : "NEUTRAL";
+      const rawTs = item.publishTime ?? item.publishedAt ?? item.date ?? item.timestamp ?? item.createdAt;
       const timestamp =
-        typeof (item.publishTime ?? item.publishedAt ?? item.date ?? item.timestamp ?? item.createdAt) === "string" ||
-        typeof (item.publishTime ?? item.publishedAt ?? item.timestamp) === "number"
-          ? String(item.publishTime ?? item.publishedAt ?? item.date ?? item.timestamp ?? item.createdAt)
-          : undefined;
+        typeof rawTs === "string" || typeof rawTs === "number" ? String(rawTs) : undefined;
       const source =
         typeof (item.source ?? item.publisher ?? item.category) === "string"
           ? String(item.source ?? item.publisher ?? item.category)
@@ -416,20 +426,19 @@ export type DhanTab = "auth" | "autosell" | "movers" | "stock" | "news" | "cas";
 function DhanHubContent({ defaultTab }: { defaultTab?: DhanTab }) {
   const searchParams = useSearchParams();
   const rawTab = searchParams.get("tab") as DhanTab | null;
-  const initialTab: DhanTab =
+  const resolvedTab: DhanTab =
     defaultTab ??
     (rawTab && ["auth", "autosell", "movers", "stock", "news", "cas"].includes(rawTab)
       ? rawTab
       : "auth");
-  const [activeTab, setActiveTab] = useState<DhanTab>(initialTab);
-  useEffect(() => {
-    if (defaultTab) {
-      setActiveTab(defaultTab);
-    } else if (rawTab && ["auth", "autosell", "movers", "stock", "news", "cas"].includes(rawTab)) {
-      setActiveTab(rawTab);
-    }
-  }, [rawTab, defaultTab]);
+  const [activeTab, setActiveTab] = useState<DhanTab>(resolvedTab);
+  const [trackedTabKey, setTrackedTabKey] = useState<string>(defaultTab || rawTab || "");
+  if (trackedTabKey !== (defaultTab || rawTab || "")) {
+    setTrackedTabKey(defaultTab || rawTab || "");
+    setActiveTab(resolvedTab);
+  }
   const [status, setStatus] = useState<DhanStatus | null>(null);
+  const [statusError, setStatusError] = useState<string | null>(null);
   const [showCredEditor, setShowCredEditor] = useState(false);
 
   const [clientId, setClientId] = useState("");
@@ -447,7 +456,9 @@ function DhanHubContent({ defaultTab }: { defaultTab?: DhanTab }) {
   const [timeframe, setTimeframe] = useState("D");
   const [companyInfo, setCompanyInfo] = useState<unknown>(null);
   const [dhanTech, setDhanTech] = useState<unknown>(null);
+  const [loadedMeta, setLoadedMeta] = useState<{ symbol: string; timeframe: string } | null>(null);
   const [stockError, setStockError] = useState<string | null>(null);
+  const [stockLoading, setStockLoading] = useState(false);
 
   const [moverSegment, setMoverSegment] = useState("NSE_EQ");
   const [moverInstrument, setMoverInstrument] = useState("EQUITY");
@@ -455,27 +466,44 @@ function DhanHubContent({ defaultTab }: { defaultTab?: DhanTab }) {
   const [moverUniverse, setMoverUniverse] = useState("NIFTY_50");
   const [movers, setMovers] = useState<unknown>(null);
   const [moversError, setMoversError] = useState<string | null>(null);
+  const [moversLoading, setMoversLoading] = useState(false);
 
   const [newsCategory, setNewsCategory] = useState("ALL");
   const [newsUniverse, setNewsUniverse] = useState("");
   const [newsList, setNewsList] = useState<unknown>(null);
   const [newsError, setNewsError] = useState<string | null>(null);
+  const [newsLoading, setNewsLoading] = useState(false);
 
   const [casSymbols, setCasSymbols] = useState("RELIANCE, TCS, HDFCBANK");
   const [casState, setCasState] = useState<CasStatus | null>(null);
   const [loading, setLoading] = useState(false);
+  const [casBusy, setCasBusy] = useState(false);
   const [refreshingToken, setRefreshingToken] = useState(false);
+  const [paperBusySymbol, setPaperBusySymbol] = useState<string | null>(null);
+
+  const stockSeqRef = useRef(0);
+  const moversSeqRef = useRef(0);
+  const newsSeqRef = useRef(0);
+  const autoFetchedRef = useRef<Set<DhanTab>>(new Set());
 
   const refreshStatus = useCallback(async () => {
     try {
-      const [s, c] = (await Promise.all([getDhanStatus(), getCasStatus()])) as [DhanStatus, CasStatus];
-      setStatus(s);
-      setCasState(c);
-      if (!s?.token_active) {
-        setShowCredEditor(true);
+      const [sRes, cRes] = await Promise.allSettled([getDhanStatus(), getCasStatus()]);
+      if (sRes.status === "fulfilled") {
+        const s = sRes.value as DhanStatus;
+        setStatus(s);
+        setStatusError(null);
+        if (!s?.token_active) {
+          setShowCredEditor(true);
+        }
+      } else {
+        setStatusError(errorMessage(sRes.reason, "Failed to read Dhan status"));
+      }
+      if (cRes.status === "fulfilled") {
+        setCasState(cRes.value as CasStatus);
       }
     } catch (err) {
-      console.warn("[Dhan] Status refresh failed:", err);
+      setStatusError(errorMessage(err, "Status refresh failed"));
     }
   }, []);
 
@@ -484,35 +512,58 @@ function DhanHubContent({ defaultTab }: { defaultTab?: DhanTab }) {
   }, [refreshStatus]);
 
   useVisibleInterval(() => {
+    void refreshStatus();
+  }, 30_000);
+
+  useEffect(() => {
+    const onRefreshed = () => void refreshStatus();
+    window.addEventListener("aquapro:data-refreshed", onRefreshed);
+    return () => window.removeEventListener("aquapro:data-refreshed", onRefreshed);
+  }, [refreshStatus]);
+
+  useVisibleInterval(() => {
     void getCasStatus()
       .then((res) => setCasState(res as CasStatus))
       .catch(() => {});
-  }, casState?.running ? 2000 : null);
+  }, activeTab === "cas" && casState?.running ? 2000 : null);
 
-  async function handleFetchStockData(symOverride?: string, tfOverride?: string) {
+  const handleFetchStockData = useCallback(async (symOverride?: string, tfOverride?: string) => {
     const targetSym = (symOverride ?? symbol).trim().toUpperCase();
+    const targetTf = tfOverride ?? timeframe;
     if (!targetSym) return;
-    setLoading(true);
+    const seq = ++stockSeqRef.current;
+    setStockLoading(true);
     setStockError(null);
     try {
-      const [ci, ti] = await Promise.all([
+      const [ciRes, tiRes] = await Promise.allSettled([
         getDhanCompanyInfo(targetSym),
-        getDhanTechnicals(targetSym, tfOverride ?? timeframe),
+        getDhanTechnicals(targetSym, targetTf),
       ]);
-      setCompanyInfo(ci);
-      setDhanTech(ti);
-    } catch (err: unknown) {
-      const msg = errorMessage(err, "Failed to fetch Dhan stock data");
-      setStockError(msg);
-      toast.error(msg);
-      void refreshStatus();
+      if (seq !== stockSeqRef.current) return;
+      const errs: string[] = [];
+      if (ciRes.status === "fulfilled") setCompanyInfo(ciRes.value);
+      else {
+        setCompanyInfo(null);
+        errs.push(`Fundamentals: ${errorMessage(ciRes.reason, "failed")}`);
+      }
+      if (tiRes.status === "fulfilled") setDhanTech(tiRes.value);
+      else {
+        setDhanTech(null);
+        errs.push(`Technicals: ${errorMessage(tiRes.reason, "failed")}`);
+      }
+      setLoadedMeta({ symbol: targetSym, timeframe: targetTf });
+      if (errs.length > 0) {
+        setStockError(errs.join(" · "));
+        if (errs.length === 2) toast.error(errs.join(" · "));
+      }
     } finally {
-      setLoading(false);
+      if (seq === stockSeqRef.current) setStockLoading(false);
     }
-  }
+  }, [symbol, timeframe]);
 
-  async function handleFetchMovers() {
-    setLoading(true);
+  const handleFetchMovers = useCallback(async () => {
+    const seq = ++moversSeqRef.current;
+    setMoversLoading(true);
     setMoversError(null);
     try {
       const res = await getDhanMarketMovers({
@@ -522,19 +573,22 @@ function DhanHubContent({ defaultTab }: { defaultTab?: DhanTab }) {
         universe: moverSegment.includes("EQ") ? moverUniverse : undefined,
         limit: 20,
       });
+      if (seq !== moversSeqRef.current) return;
       setMovers(res);
     } catch (err: unknown) {
+      if (seq !== moversSeqRef.current) return;
       const msg = errorMessage(err, "Market Movers request failed");
       setMoversError(msg);
       toast.error(msg);
       void refreshStatus();
     } finally {
-      setLoading(false);
+      if (seq === moversSeqRef.current) setMoversLoading(false);
     }
-  }
+  }, [moverSegment, moverInstrument, moverCategory, moverUniverse, refreshStatus]);
 
-  async function handleFetchNews() {
-    setLoading(true);
+  const handleFetchNews = useCallback(async () => {
+    const seq = ++newsSeqRef.current;
+    setNewsLoading(true);
     setNewsError(null);
     try {
       const res = await getDhanNews({
@@ -542,28 +596,37 @@ function DhanHubContent({ defaultTab }: { defaultTab?: DhanTab }) {
         universe: newsUniverse || undefined,
         limit: 20,
       });
+      if (seq !== newsSeqRef.current) return;
       setNewsList(res);
     } catch (err: unknown) {
+      if (seq !== newsSeqRef.current) return;
       const msg = errorMessage(err, "Dhan News request failed");
       setNewsError(msg);
       toast.error(msg);
       void refreshStatus();
     } finally {
-      setLoading(false);
+      if (seq === newsSeqRef.current) setNewsLoading(false);
     }
-  }
+  }, [newsCategory, newsUniverse, refreshStatus]);
+
+  // Lazy auto-fetch on deep-linked tab once Dhan status is active
+  useEffect(() => {
+    if (!status?.token_active) return;
+    if (activeTab === "movers" && movers === null && !autoFetchedRef.current.has("movers")) {
+      autoFetchedRef.current.add("movers");
+      void handleFetchMovers();
+    } else if (activeTab === "stock" && companyInfo === null && dhanTech === null && !autoFetchedRef.current.has("stock")) {
+      autoFetchedRef.current.add("stock");
+      void handleFetchStockData();
+    } else if (activeTab === "news" && newsList === null && !autoFetchedRef.current.has("news")) {
+      autoFetchedRef.current.add("news");
+      void handleFetchNews();
+    }
+  }, [status?.token_active, activeTab, movers, companyInfo, dhanTech, newsList, handleFetchMovers, handleFetchStockData, handleFetchNews]);
 
   function handleTabChange(next: string) {
     const tab = (next as DhanTab) || "auth";
     setActiveTab(tab);
-    if (!status?.token_active) return;
-    if (tab === "movers" && movers === null && !loading) {
-      void handleFetchMovers();
-    } else if (tab === "stock" && companyInfo === null && dhanTech === null && !loading) {
-      void handleFetchStockData();
-    } else if (tab === "news" && newsList === null && !loading) {
-      void handleFetchNews();
-    }
   }
 
   async function handleQuickTokenRefresh() {
@@ -572,7 +635,7 @@ function DhanHubContent({ defaultTab }: { defaultTab?: DhanTab }) {
       const res = status?.can_auto_refresh
         ? ((await authDhanTotp({})) as DhanActionResponse)
         : ((await renewDhanToken()) as DhanActionResponse);
-      setStatus(res.dhan ?? null);
+      if (res.dhan) setStatus(res.dhan);
       toast.success("DhanHQ v2 token refreshed & verified");
       void refreshStatus();
     } catch (err: unknown) {
@@ -593,7 +656,7 @@ function DhanHubContent({ defaultTab }: { defaultTab?: DhanTab }) {
         api_key: apiKey || undefined,
         api_secret: apiSecret || undefined,
       })) as DhanActionResponse;
-      setStatus(res.dhan ?? null);
+      if (res.dhan) setStatus(res.dhan);
       setAccessToken("");
       toast.success("DhanHQ v2 credentials saved (server-side only)");
       void refreshStatus();
@@ -610,7 +673,7 @@ function DhanHubContent({ defaultTab }: { defaultTab?: DhanTab }) {
         pin: pin || undefined,
         totp_code: totpCode || undefined,
       })) as DhanActionResponse;
-      setStatus(res.dhan ?? null);
+      if (res.dhan) setStatus(res.dhan);
       setTotpCode("");
       toast.success("DhanHQ v2 authenticated via PIN + TOTP");
       void refreshStatus();
@@ -640,7 +703,7 @@ function DhanHubContent({ defaultTab }: { defaultTab?: DhanTab }) {
     if (!tokenId.trim()) return;
     try {
       const res = (await consumeDhanConsent({ token_id: tokenId.trim() })) as DhanActionResponse;
-      setStatus(res.dhan ?? null);
+      if (res.dhan) setStatus(res.dhan);
       setTokenId("");
       toast.success("DhanHQ v2 token activated via consent!");
       void refreshStatus();
@@ -652,7 +715,7 @@ function DhanHubContent({ defaultTab }: { defaultTab?: DhanTab }) {
   async function handleRenew() {
     try {
       const res = (await renewDhanToken()) as DhanActionResponse;
-      setStatus(res.dhan ?? null);
+      if (res.dhan) setStatus(res.dhan);
       toast.success("Access token renewed");
       void refreshStatus();
     } catch (err: unknown) {
@@ -672,6 +735,7 @@ function DhanHubContent({ defaultTab }: { defaultTab?: DhanTab }) {
   }
 
   async function handleStartCas() {
+    setCasBusy(true);
     try {
       const syms = casSymbols.split(",").map((s) => s.trim().toUpperCase()).filter(Boolean);
       const res = (await startCasFeed(syms)) as CasStatus;
@@ -679,10 +743,13 @@ function DhanHubContent({ defaultTab }: { defaultTab?: DhanTab }) {
       toast.success("CAS Live Feed started");
     } catch (err: unknown) {
       toast.error(errorMessage(err, "Failed to start CAS Live Feed"));
+    } finally {
+      setCasBusy(false);
     }
   }
 
   async function handleStartCasUniverse() {
+    setCasBusy(true);
     try {
       const res = (await startCasFeed([], "nifty100_plus_csv")) as CasStatus;
       setCasState(res);
@@ -691,16 +758,21 @@ function DhanHubContent({ defaultTab }: { defaultTab?: DhanTab }) {
       );
     } catch (err: unknown) {
       toast.error(errorMessage(err, "Failed to subscribe NIFTY 100 + My CSV to CAS Feed"));
+    } finally {
+      setCasBusy(false);
     }
   }
 
   async function handleStopCas() {
+    setCasBusy(true);
     try {
       const res = (await stopCasFeed()) as CasStatus;
       setCasState(res);
       toast.info("CAS Live Feed stopped");
     } catch (err: unknown) {
       toast.error(errorMessage(err, "Failed to stop CAS Live Feed"));
+    } finally {
+      setCasBusy(false);
     }
   }
 
@@ -730,8 +802,17 @@ function DhanHubContent({ defaultTab }: { defaultTab?: DhanTab }) {
       : casState?.snapshots_count) ?? snapshotList.length;
 
   const companyMetrics = useMemo(() => flattenScalarMetrics(companyInfo), [companyInfo]);
+  const companyMetricsNorm = useMemo(() => {
+    const m = new Map<string, { rawKey: string; value: string | number }>();
+    for (const [k, v] of companyMetrics.entries()) {
+      const norm = k.toLowerCase().replace(/[^a-z0-9]/g, "");
+      if (!m.has(norm)) m.set(norm, { rawKey: k, value: v });
+    }
+    return m;
+  }, [companyMetrics]);
   const technicalRows = useMemo(() => extractTechnicalRows(dhanTech), [dhanTech]);
   const moverRows = useMemo(() => extractMoversRows(movers), [movers]);
+  const hasOi = useMemo(() => moverRows.some((r) => r.oi !== null), [moverRows]);
   const parsedNews = useMemo(() => extractNewsItems(newsList), [newsList]);
 
   const highlightMetricKeys = [
@@ -744,6 +825,16 @@ function DhanHubContent({ defaultTab }: { defaultTab?: DhanTab }) {
     ["FII_HOLDING", "FII Holding %"],
     ["DII_HOLDING", "DII Holding %"],
   ] as const;
+
+  const matchedHighlightRawKeys = useMemo(() => {
+    const s = new Set<string>();
+    for (const [k] of highlightMetricKeys) {
+      const hit = companyMetricsNorm.get(k.toLowerCase().replace(/[^a-z0-9]/g, ""));
+      if (hit) s.add(hit.rawKey);
+    }
+    return s;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [companyMetricsNorm]);
 
   return (
     <div className="p-3 sm:p-5 space-y-4 max-w-[1440px] mx-auto">
@@ -794,6 +885,18 @@ function DhanHubContent({ defaultTab }: { defaultTab?: DhanTab }) {
           )}
         </div>
       </div>
+
+      {statusError && (
+        <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-700 dark:text-rose-300 flex flex-wrap items-center justify-between gap-2">
+          <span className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            {statusError}
+          </span>
+          <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => void refreshStatus()}>
+            Retry Status
+          </Button>
+        </div>
+      )}
 
       {tokenExpiredOrInvalid && (
         <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-sm flex flex-wrap items-center justify-between gap-3">
@@ -1018,11 +1121,15 @@ function DhanHubContent({ defaultTab }: { defaultTab?: DhanTab }) {
                 </div>
                 {consentUrl && (
                   <div className="p-3 rounded bg-muted space-y-2 text-xs">
-                    <div>
+                    <div className="break-all">
                       Open consent URL:{" "}
-                      <a className="underline text-cyan-500" href={consentUrl} target="_blank" rel="noreferrer">
-                        {consentUrl}
-                      </a>
+                      {safeHttpsUrl(consentUrl) ? (
+                        <a className="underline text-cyan-600 dark:text-cyan-400 break-all" href={safeHttpsUrl(consentUrl)!} target="_blank" rel="noreferrer">
+                          {consentUrl}
+                        </a>
+                      ) : (
+                        <span className="font-mono break-all text-muted-foreground">{consentUrl}</span>
+                      )}
                     </div>
                     <div className="flex gap-2">
                       <Input
@@ -1095,8 +1202,8 @@ function DhanHubContent({ defaultTab }: { defaultTab?: DhanTab }) {
                   </select>
                 )}
               </div>
-              <Button size="sm" className="h-8 text-xs gap-1.5" onClick={() => void handleFetchMovers()} disabled={loading}>
-                {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+              <Button size="sm" className="h-8 text-xs gap-1.5" onClick={() => void handleFetchMovers()} disabled={moversLoading}>
+                {moversLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
                 Load Movers
               </Button>
             </CardContent>
@@ -1111,15 +1218,16 @@ function DhanHubContent({ defaultTab }: { defaultTab?: DhanTab }) {
 
           {moverRows.length > 0 ? (
             <Card className="py-0 overflow-hidden">
-              <Table>
-                <TableHeader>
+              <div className="overflow-x-auto">
+              <Table className="min-w-[620px]">
+                <TableHeader className="sticky top-0 z-10 bg-card">
                   <TableRow className="bg-muted/35">
                     <TableHead className="w-10 text-xs">#</TableHead>
                     <TableHead className="text-xs">Stock</TableHead>
                     <TableHead className="text-xs text-right">LTP</TableHead>
                     <TableHead className="text-xs text-right">Change %</TableHead>
                     <TableHead className="text-xs text-right">Volume</TableHead>
-                    {moverRows.some((r) => r.oi !== null) && (
+                    {hasOi && (
                       <TableHead className="text-xs text-right">Open Interest</TableHead>
                     )}
                     <TableHead className="text-xs text-right">Actions</TableHead>
@@ -1149,13 +1257,13 @@ function DhanHubContent({ defaultTab }: { defaultTab?: DhanTab }) {
                       <TableCell className="text-right font-mono text-xs tabular-nums text-muted-foreground">
                         {row.volume !== null ? row.volume.toLocaleString("en-IN") : "—"}
                       </TableCell>
-                      {moverRows.some((r) => r.oi !== null) && (
+                      {hasOi && (
                         <TableCell className="text-right font-mono text-xs tabular-nums text-muted-foreground">
                           {row.oi !== null ? row.oi.toLocaleString("en-IN") : "—"}
                         </TableCell>
                       )}
                       <TableCell className="text-right">
-                        <div className="inline-flex items-center gap-1">
+                        <div className="inline-flex items-center gap-1 whitespace-nowrap">
                           <Link
                             href={`/charts?ticker=${encodeURIComponent(row.symbol)}`}
                             className={buttonVariants({ variant: "outline", size: "sm", className: "h-7 px-2 text-xs gap-1" })}
@@ -1167,7 +1275,9 @@ function DhanHubContent({ defaultTab }: { defaultTab?: DhanTab }) {
                             variant="secondary"
                             size="sm"
                             className="h-7 px-2 text-xs gap-1"
+                            disabled={paperBusySymbol === row.symbol}
                             onClick={() => {
+                              setPaperBusySymbol(row.symbol);
                               void openPaperTrade({
                                 ticker: row.symbol,
                                 source: "scanner",
@@ -1175,7 +1285,8 @@ function DhanHubContent({ defaultTab }: { defaultTab?: DhanTab }) {
                                 signal: (row.changePct ?? 0) >= 0 ? "BUY" : "SELL",
                               })
                                 .then(() => toast.success(`Opened virtual paper trade on ${row.symbol}`))
-                                .catch((e) => toast.error(errorMessage(e, "Failed to open paper trade")));
+                                .catch((e) => toast.error(errorMessage(e, "Failed to open paper trade")))
+                                .finally(() => setPaperBusySymbol(null));
                             }}
                           >
                             <FlaskConical className="h-3 w-3" /> Paper
@@ -1192,15 +1303,18 @@ function DhanHubContent({ defaultTab }: { defaultTab?: DhanTab }) {
                   ))}
                 </TableBody>
               </Table>
+              </div>
             </Card>
           ) : (
-            movers === null && (
-              <Card className="border-dashed">
-                <CardContent className="py-10 text-center text-xs text-muted-foreground">
-                  {loading ? "Loading live Dhan market movers..." : "Click \"Load Movers\" above to fetch live NSE/BSE movers."}
-                </CardContent>
-              </Card>
-            )
+            <Card className="border-dashed">
+              <CardContent className="py-10 text-center text-xs text-muted-foreground">
+                {moversLoading
+                  ? "Loading live Dhan market movers..."
+                  : movers === null
+                    ? "Click \"Load Movers\" above to fetch live NSE/BSE movers."
+                    : "No market movers returned for this segment/category right now."}
+              </CardContent>
+            </Card>
           )}
 
         </TabsContent>
@@ -1237,9 +1351,9 @@ function DhanHubContent({ defaultTab }: { defaultTab?: DhanTab }) {
                 size="sm"
                 className="h-8 text-xs gap-1.5"
                 onClick={() => void handleFetchStockData()}
-                disabled={loading}
+                disabled={stockLoading}
               >
-                {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+                {stockLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
                 Fetch Fundamentals &amp; 24 Indicators
               </Button>
             </CardContent>
@@ -1257,13 +1371,14 @@ function DhanHubContent({ defaultTab }: { defaultTab?: DhanTab }) {
               {/* Company Fundamentals & Shareholding */}
               <Card className="lg:col-span-5">
                 <CardHeader className="pb-2">
-                  <CardTitle className="text-base">{symbol} — Fundamentals &amp; Shareholding</CardTitle>
+                  <CardTitle className="text-base">{loadedMeta?.symbol ?? symbol} — Fundamentals &amp; Shareholding</CardTitle>
                 </CardHeader>
                 <CardContent className="space-y-3">
                   <div className="grid grid-cols-2 gap-2 text-xs">
                     {highlightMetricKeys.map(([k, label]) => {
-                      const val = companyMetrics.get(k);
-                      if (val === undefined) return null;
+                      const hit = companyMetricsNorm.get(k.toLowerCase().replace(/[^a-z0-9]/g, ""));
+                      if (!hit) return null;
+                      const val = hit.value;
                       return (
                         <div key={k} className="rounded-lg border border-border bg-muted/20 p-2.5">
                           <div className="text-[11px] text-muted-foreground">{label}</div>
@@ -1279,7 +1394,7 @@ function DhanHubContent({ defaultTab }: { defaultTab?: DhanTab }) {
                     <Table>
                       <TableBody>
                         {Array.from(companyMetrics.entries())
-                          .filter(([k]) => !highlightMetricKeys.some(([hk]) => hk === k))
+                          .filter(([k]) => !matchedHighlightRawKeys.has(k))
                           .slice(0, 24)
                           .map(([k, v]) => (
                             <TableRow key={k}>
@@ -1299,13 +1414,13 @@ function DhanHubContent({ defaultTab }: { defaultTab?: DhanTab }) {
               <Card className="lg:col-span-7">
                 <CardHeader className="pb-2">
                   <CardTitle className="text-base">
-                    {symbol} — Dhan Server-Side Technicals ({timeframe === "D" ? "Daily" : `${timeframe}m`})
+                    {loadedMeta?.symbol ?? symbol} — Dhan Server-Side Technicals ({(loadedMeta?.timeframe ?? timeframe) === "D" ? "Daily" : `${loadedMeta?.timeframe ?? timeframe}m`})
                   </CardTitle>
                 </CardHeader>
                 <CardContent className="p-0">
-                  <div className="max-h-[460px] overflow-y-auto">
-                    <Table>
-                      <TableHeader>
+                  <div className="max-h-[460px] overflow-auto">
+                    <Table className="min-w-[460px]">
+                      <TableHeader className="sticky top-0 z-10 bg-card">
                         <TableRow className="bg-muted/35">
                           <TableHead className="text-xs">Indicator</TableHead>
                           <TableHead className="text-xs">Reading / Levels</TableHead>
@@ -1332,16 +1447,15 @@ function DhanHubContent({ defaultTab }: { defaultTab?: DhanTab }) {
               </Card>
             </div>
           ) : (
-            companyInfo === null &&
-            dhanTech === null && (
-              <Card className="border-dashed">
-                <CardContent className="py-10 text-center text-xs text-muted-foreground">
-                  {loading
-                    ? `Fetching ${symbol} company fundamentals & 24 technical indicators...`
-                    : "Select a symbol and click \"Fetch Fundamentals & 24 Indicators\"."}
-                </CardContent>
-              </Card>
-            )
+            <Card className="border-dashed">
+              <CardContent className="py-10 text-center text-xs text-muted-foreground">
+                {stockLoading
+                  ? `Fetching ${symbol} company fundamentals & 24 technical indicators...`
+                  : companyInfo === null && dhanTech === null
+                    ? "Select a symbol and click \"Fetch Fundamentals & 24 Indicators\"."
+                    : `No fundamentals or technical indicator rows returned for ${loadedMeta?.symbol ?? symbol}.`}
+              </CardContent>
+            </Card>
           )}
 
         </TabsContent>
@@ -1374,8 +1488,8 @@ function DhanHubContent({ defaultTab }: { defaultTab?: DhanTab }) {
                   <option value="WATCHLIST">My Dhan Watchlist</option>
                 </select>
               </div>
-              <Button size="sm" className="h-8 text-xs gap-1.5" onClick={() => void handleFetchNews()} disabled={loading}>
-                {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+              <Button size="sm" className="h-8 text-xs gap-1.5" onClick={() => void handleFetchNews()} disabled={newsLoading}>
+                {newsLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
                 Refresh News
               </Button>
             </CardContent>
@@ -1423,9 +1537,9 @@ function DhanHubContent({ defaultTab }: { defaultTab?: DhanTab }) {
                           </Badge>
                         ))}
                       </div>
-                      {item.url && (
+                      {safeHttpsUrl(item.url) && (
                         <a
-                          href={item.url}
+                          href={safeHttpsUrl(item.url)!}
                           target="_blank"
                           rel="noreferrer"
                           className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
@@ -1439,13 +1553,15 @@ function DhanHubContent({ defaultTab }: { defaultTab?: DhanTab }) {
               ))}
             </div>
           ) : (
-            newsList === null && (
-              <Card className="border-dashed">
-                <CardContent className="py-10 text-center text-xs text-muted-foreground">
-                  {loading ? "Loading Dhan sentiment headlines..." : "Click \"Refresh News\" above to fetch latest headlines."}
-                </CardContent>
-              </Card>
-            )
+            <Card className="border-dashed">
+              <CardContent className="py-10 text-center text-xs text-muted-foreground">
+                {newsLoading
+                  ? "Loading Dhan sentiment headlines..."
+                  : newsList === null
+                    ? "Click \"Refresh News\" above to fetch latest headlines."
+                    : "No Dhan sentiment news returned for this filter."}
+              </CardContent>
+            </Card>
           )}
 
         </TabsContent>
@@ -1462,19 +1578,20 @@ function DhanHubContent({ defaultTab }: { defaultTab?: DhanTab }) {
                   onChange={(e) => setCasSymbols(e.target.value)}
                   placeholder="RELIANCE, TCS, HDFCBANK"
                 />
-                <Button size="sm" className="h-8 text-xs" onClick={() => void handleStartCas()}>
+                <Button size="sm" className="h-8 text-xs" onClick={() => void handleStartCas()} disabled={casBusy}>
                   Start CAS WebSocket
                 </Button>
                 <Button
                   size="sm"
                   variant="secondary"
                   className="h-8 text-xs"
+                  disabled={casBusy}
                   onClick={() => void handleStartCasUniverse()}
                   title="Stream Closing Auction order-book imbalance for your NIFTY 100 + My CSV list directly into Live Signals & BTST predictions"
                 >
                   Subscribe NIFTY 100 + My CSV
                 </Button>
-                <Button size="sm" variant="destructive" className="h-8 text-xs" onClick={() => void handleStopCas()}>
+                <Button size="sm" variant="destructive" className="h-8 text-xs" onClick={() => void handleStopCas()} disabled={casBusy}>
                   Stop CAS Feed
                 </Button>
                 <Badge variant={casState?.connected ? "default" : "outline"}>
@@ -1526,12 +1643,14 @@ function DhanHubContent({ defaultTab }: { defaultTab?: DhanTab }) {
                     const imb = Number(snap.imbalance_quantity ?? 0);
                     const buyQ = Number(snap.total_buy_quantity ?? 0);
                     const sellQ = Number(snap.total_sell_quantity ?? 0);
-                    const bsRatio = buyQ > 0 ? Number((buyQ / Math.max(sellQ, 1)).toFixed(2)) : 0;
+                    const bsRatioRaw = sellQ > 0 ? Number((buyQ / sellQ).toFixed(2)) : buyQ > 0 ? null : 0;
+                    const bsLabel = bsRatioRaw === null ? "Buy Only" : `${bsRatioRaw}x`;
+                    const bsRatio = bsRatioRaw ?? 5;
                     const iepNum = Number(snap.iep ?? snap.indicative_value ?? snap.ltp ?? 0);
                     const refNum = Number(snap.reference_price ?? 0);
                     const iepGapPct = iepNum > 0 && refNum > 0 ? ((iepNum - refNum) / refNum) * 100 : 0;
                     const isBullBtst = (bsRatio >= 1.35 && buyQ >= 500) || (imb > 0 && iepGapPct >= 0.3);
-                    const isBearClose = (bsRatio > 0 && bsRatio <= 0.74 && sellQ >= 500) || (imb < 0 && iepGapPct <= -0.3);
+                    const isBearClose = (bsRatioRaw !== null && bsRatioRaw > 0 && bsRatioRaw <= 0.74 && sellQ >= 500) || (imb < 0 && iepGapPct <= -0.3);
                     const estNextOpen =
                       iepNum > 0
                         ? Number(
@@ -1556,18 +1675,18 @@ function DhanHubContent({ defaultTab }: { defaultTab?: DhanTab }) {
                                 variant="outline"
                                 className="text-[10px] border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
                               >
-                                BTST Bullish ({bsRatio}x)
+                                BTST Bullish ({bsLabel})
                               </Badge>
                             ) : isBearClose ? (
                               <Badge
                                 variant="outline"
                                 className="text-[10px] border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300"
                               >
-                                Bearish Close ({bsRatio}x)
+                                Bearish Close ({bsLabel})
                               </Badge>
                             ) : buyQ > 0 || sellQ > 0 ? (
                               <Badge variant="outline" className="text-[10px]">
-                                B/S {bsRatio}x
+                                B/S {bsLabel}
                               </Badge>
                             ) : null}
                             {snap.exchange_segment && (

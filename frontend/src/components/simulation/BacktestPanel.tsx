@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   compareObVsAtrBacktest,
@@ -30,7 +30,7 @@ import {
   inferStrategyTags,
 } from "@/components/signals/UnifiedSignalView";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import {
@@ -78,6 +78,12 @@ export interface BacktestPanelProps {
   }) => void;
 }
 
+function csvCell(v: unknown): string {
+  const s = v == null ? "" : String(v);
+  if (/[",\r\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+  return s;
+}
+
 export function BacktestPanel({
   activeUniverse,
   bt_history,
@@ -97,6 +103,7 @@ export function BacktestPanel({
   const [bt_end, setBtEnd] = useState(() => isoToday());
   const [bt_interval, setBtInterval] = useState(5);
   const [bt_running, setBtRunning] = useState(false);
+  const [bt_loadingRun, setBtLoadingRun] = useState(false);
   const [bt_result, setBtResult] = useState<RecommenderBacktestResult | null>(null);
   const [obCompareLoading, setObCompareLoading] = useState(false);
   const [obCompareResult, setObCompareResult] = useState<ObCompareResult | null>(null);
@@ -112,6 +119,7 @@ export function BacktestPanel({
   const [btRowsSort, setBtRowsSort] = useState<SortState<string> | null>(null);
   const [btHistorySort, setBtHistorySort] = useState<SortState<string> | null>(null);
   const autoLoadedRunRef = useRef<string | null>(null);
+  const loadSeqRef = useRef(0);
 
   const loadPaperData = async () => {
     onPaperTradeOpened();
@@ -143,16 +151,18 @@ export function BacktestPanel({
     }
     setBtRunning(true);
     setBtResult(null);
+    setObCompareResult(null);
     setBtSelectedDate("ALL");
     setBtSignalFilter("ALL");
     setBtTickerSearch("");
     setBtShowAllRows(false);
+    const clampedInterval = Math.min(90, Math.max(1, Math.round(Number(bt_interval) || 1)));
     try {
       const result = (await runRecommenderBacktest({
         universe: bt_universe,
         start_date: bt_start || undefined,
         end_date: bt_end || undefined,
-        interval_days: bt_interval,
+        interval_days: clampedInterval,
         interval: bt_timeframe,
         sl_mode: bt_slMode,
       })) as RecommenderBacktestResult;
@@ -180,12 +190,13 @@ export function BacktestPanel({
     }
     setObCompareLoading(true);
     setObCompareResult(null);
+    const clampedInterval = Math.min(90, Math.max(1, Math.round(Number(bt_interval) || 1)));
     try {
       const cmp = (await compareObVsAtrBacktest({
         universe: bt_universe,
         start_date: bt_start || undefined,
         end_date: bt_end || undefined,
-        interval_days: bt_interval,
+        interval_days: clampedInterval,
         interval: bt_timeframe,
       })) as ObCompareResult;
       setObCompareResult(cmp);
@@ -205,17 +216,21 @@ export function BacktestPanel({
   };
 
   const handleLoadHistoricalRun = useCallback(async (runId: string) => {
+    const seq = ++loadSeqRef.current;
+    setBtLoadingRun(true);
     try {
       const data = (await getRecommenderBacktestResult(runId)) as RecommenderBacktestResult;
+      if (seq !== loadSeqRef.current) return;
       setBtSelectedDate("ALL");
       setBtSignalFilter("ALL");
       setBtTickerSearch("");
       setBtShowAllRows(false);
-      if (data.interval) setBtTimeframe(data.interval);
       setBtResult(data);
       onBacktestLoaded(runId);
     } catch {
-      toast.error("Failed to load backtest");
+      if (seq === loadSeqRef.current) toast.error("Failed to load backtest");
+    } finally {
+      if (seq === loadSeqRef.current) setBtLoadingRun(false);
     }
   }, [onBacktestLoaded]);
 
@@ -249,8 +264,8 @@ export function BacktestPanel({
           r.trough_bar ?? "", r.recovery_bar ?? "", r.peak_pct ?? "", r.peak_bar ?? "",
           r.return_1d ?? "", r.return_3d ?? "", r.return_5d ?? "", r.return_10d ?? "",
           r.return_15d ?? "", r.return_30d ?? "",
-          `"${(r.triggered_signals || []).map((s) => s.type).join(" | ").replace(/"/g, '""')}"`,
-        ].join(",")
+          (r.triggered_signals || []).map((s) => s.type).join(" | "),
+        ].map(csvCell).join(",")
       ),
     ];
     const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
@@ -259,7 +274,7 @@ export function BacktestPanel({
     a.href = url;
     a.download = `aquapro-backtest-${bt_result?.run_id || "signals"}-${bt_selectedDate}.csv`;
     a.click();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const handleExportByDateCsv = (dateRowsToExport: BacktestDateSummary[]) => {
@@ -280,7 +295,7 @@ export function BacktestPanel({
           d.count_10d, d.win_rate_10d ?? "", d.avg_return_10d ?? "",
           d.count_15d, d.win_rate_15d ?? "", d.avg_return_15d ?? "",
           d.count_30d, d.win_rate_30d ?? "", d.avg_return_30d ?? "",
-        ].join(",")
+        ].map(csvCell).join(",")
       ),
     ];
     const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
@@ -289,8 +304,116 @@ export function BacktestPanel({
     a.href = url;
     a.download = `aquapro-backtest-${bt_result?.run_id || "dates"}-by-date-${bt_selectedDate}.csv`;
     a.click();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
+
+  const btMemo = useMemo(() => {
+    if (!bt_result) return null;
+    const allRows = bt_result.rows || [];
+    const availableDates = Array.from(new Set(allRows.map((r) => r.trade_date))).sort();
+    const searchQ = bt_tickerSearch.trim().toUpperCase();
+    const filteredRows = allRows.filter((r) => {
+      if (bt_selectedDate !== "ALL" && r.trade_date !== bt_selectedDate) return false;
+      if (bt_signalFilter !== "ALL" && r.signal !== bt_signalFilter) return false;
+      if (searchQ && !r.ticker.toUpperCase().includes(searchQ)) return false;
+      return true;
+    });
+    const hasActiveFilter = bt_selectedDate !== "ALL" || bt_signalFilter !== "ALL" || searchQ.length > 0;
+    let filteredByDate: BacktestDateSummary[];
+    if (bt_signalFilter === "ALL" && !searchQ && bt_result.by_date) {
+      filteredByDate = bt_selectedDate === "ALL"
+        ? bt_result.by_date
+        : bt_result.by_date.filter((d) => d.trade_date === bt_selectedDate);
+    } else {
+      const grouped = new Map<string, RecommenderBacktestRow[]>();
+      for (const r of filteredRows) {
+        const list = grouped.get(r.trade_date);
+        if (list) list.push(r);
+        else grouped.set(r.trade_date, [r]);
+      }
+      const calcHorizon = (rowsForDate: RecommenderBacktestRow[], key: "return_5d" | "return_10d" | "return_15d" | "return_30d") => {
+        const vals = rowsForDate.map((r) => r[key]).filter((v): v is number => v != null);
+        if (vals.length === 0) return { count: 0, wins: 0, win_rate: null, avg_return: null };
+        const wins = vals.filter((v) => v > 0).length;
+        const avg = vals.reduce((s, v) => s + v, 0) / vals.length;
+        return {
+          count: vals.length,
+          wins,
+          win_rate: Math.round((wins / vals.length) * 1000) / 10,
+          avg_return: Math.round(avg * 100) / 100,
+        };
+      };
+      filteredByDate = Array.from(grouped.keys())
+        .sort()
+        .map((trade_date) => {
+          const dRows = grouped.get(trade_date) || [];
+          const h5 = calcHorizon(dRows, "return_5d");
+          const h10 = calcHorizon(dRows, "return_10d");
+          const h15 = calcHorizon(dRows, "return_15d");
+          const h30 = calcHorizon(dRows, "return_30d");
+          return {
+            trade_date,
+            signals: dRows.length,
+            bullish: dRows.filter((r) => r.signal === "STRONG BUY" || r.signal === "BUY").length,
+            bearish: dRows.filter((r) => r.signal === "STRONG SELL" || r.signal === "SELL").length,
+            count_5d: h5.count,
+            wins_5d: h5.wins,
+            win_rate_5d: h5.win_rate,
+            avg_return_5d: h5.avg_return,
+            count_10d: h10.count,
+            wins_10d: h10.wins,
+            win_rate_10d: h10.win_rate,
+            avg_return_10d: h10.avg_return,
+            count_15d: h15.count,
+            wins_15d: h15.wins,
+            win_rate_15d: h15.win_rate,
+            avg_return_15d: h15.avg_return,
+            count_30d: h30.count,
+            wins_30d: h30.wins,
+            win_rate_30d: h30.win_rate,
+            avg_return_30d: h30.avg_return,
+          };
+        });
+    }
+    const sortedByDate = sortRows(filteredByDate, btDateSort, (d, key) => {
+      switch (key) {
+        case "trade_date": return d.trade_date;
+        case "signals": return d.signals;
+        case "bull_bear": return d.bullish - d.bearish;
+        case "wr_5d": return d.win_rate_5d;
+        case "wr_10d": return d.win_rate_10d;
+        case "wr_15d": return d.win_rate_15d;
+        case "wr_30d": return d.win_rate_30d;
+        default: return null;
+      }
+    });
+    const sortedRows = sortRows(filteredRows, btRowsSort, (r, key) => {
+      switch (key) {
+        case "trade_date": return r.trade_date;
+        case "ticker": return r.ticker;
+        case "signal": return SIGNAL_RANK[r.signal] ?? r.signal;
+        case "score": return r.score;
+        case "entry_price": return r.entry_price;
+        case "stop_loss": return r.stop_loss;
+        case "target_1": return r.target_1;
+        case "target_2": return r.target_2;
+        case "outcome":
+          return r.trade_outcome
+            ? (OUTCOME_RANK[r.trade_outcome] ?? 0) * 10000 +
+              (r.trade_outcome === "STOP_HIT" ? (r.bars_to_outcome ?? 0) : -(r.bars_to_outcome ?? 0))
+            : null;
+        case "dip_peak": return r.peak_pct ?? r.max_favorable_pct;
+        case "return_1d": return r.return_1d;
+        case "return_3d": return r.return_3d;
+        case "return_5d": return r.return_5d;
+        case "return_10d": return r.return_10d;
+        case "return_15d": return r.return_15d;
+        case "return_30d": return r.return_30d;
+        default: return null;
+      }
+    });
+    return { allRows, availableDates, hasActiveFilter, filteredByDate, sortedByDate, sortedRows };
+  }, [bt_result, bt_selectedDate, bt_signalFilter, bt_tickerSearch, btDateSort, btRowsSort]);
 
   return (
     <div className="space-y-4">
@@ -387,11 +510,12 @@ export function BacktestPanel({
                       <><Play className="h-3.5 w-3.5 mr-1.5" />Run Backtest (₹0)</>
                     )}
                   </Button>
-                  <Link href="/predictor?tab=accuracy_scan">
-                    <Button type="button" variant="outline" size="sm" className="h-8 text-xs gap-1.5 border-primary/40">
-                      <Target className="h-3.5 w-3.5 text-primary" />
-                      5-Model &amp; ZigZag Backtest
-                    </Button>
+                  <Link
+                    href="/predictor?tab=accuracy_scan"
+                    className={buttonVariants({ variant: "outline", size: "sm", className: "h-8 text-xs gap-1.5 border-primary/40" })}
+                  >
+                    <Target className="h-3.5 w-3.5 text-primary" />
+                    5-Model &amp; ZigZag Backtest
                   </Link>
                 </div>
               </div>
@@ -428,7 +552,7 @@ export function BacktestPanel({
                         min={1}
                         max={90}
                         value={bt_interval}
-                        onChange={(e) => setBtInterval(Math.max(1, Number(e.target.value) || 1))}
+                        onChange={(e) => setBtInterval(Math.min(90, Math.max(1, Number(e.target.value) || 1)))}
                         className="w-16 h-8 text-xs"
                         disabled={bt_running}
                       />
@@ -541,114 +665,19 @@ export function BacktestPanel({
             </Card>
           )}
 
+          {bt_loadingRun && (
+            <div className="rounded-lg border border-border bg-card px-4 py-3 text-xs text-muted-foreground flex items-center gap-2">
+              <Loader2 className="h-4 w-4 animate-spin" />
+              Loading historical backtest run...
+            </div>
+          )}
+
           {/* Result */}
-          {bt_result && (() => {
+          {bt_result && btMemo && (() => {
             const isIntradayRun = bt_result.interval === "2h" || bt_result.interval === "4h";
             const barUnit = isIntradayRun ? "b" : "d";
             const tfBadge = (bt_result.interval || "1d").toUpperCase();
-
-            const allRows = bt_result.rows || [];
-            const availableDates = Array.from(new Set(allRows.map((r) => r.trade_date))).sort();
-            const searchQ = bt_tickerSearch.trim().toUpperCase();
-            const filteredRows = allRows.filter((r) => {
-              if (bt_selectedDate !== "ALL" && r.trade_date !== bt_selectedDate) return false;
-              if (bt_signalFilter !== "ALL" && r.signal !== bt_signalFilter) return false;
-              if (searchQ && !r.ticker.toUpperCase().includes(searchQ)) return false;
-              return true;
-            });
-            const hasActiveFilter = bt_selectedDate !== "ALL" || bt_signalFilter !== "ALL" || searchQ.length > 0;
-            const filteredByDate: BacktestDateSummary[] = (() => {
-              if (bt_signalFilter === "ALL" && !searchQ && bt_result.by_date) {
-                return bt_selectedDate === "ALL"
-                  ? bt_result.by_date
-                  : bt_result.by_date.filter((d) => d.trade_date === bt_selectedDate);
-              }
-              const grouped = new Map<string, RecommenderBacktestRow[]>();
-              for (const r of filteredRows) {
-                const list = grouped.get(r.trade_date);
-                if (list) list.push(r);
-                else grouped.set(r.trade_date, [r]);
-              }
-              const calcHorizon = (rowsForDate: RecommenderBacktestRow[], key: "return_5d" | "return_10d" | "return_15d" | "return_30d") => {
-                const vals = rowsForDate.map((r) => r[key]).filter((v): v is number => v != null);
-                if (vals.length === 0) return { count: 0, wins: 0, win_rate: null, avg_return: null };
-                const wins = vals.filter((v) => v > 0).length;
-                const avg = vals.reduce((s, v) => s + v, 0) / vals.length;
-                return {
-                  count: vals.length,
-                  wins,
-                  win_rate: Math.round((wins / vals.length) * 1000) / 10,
-                  avg_return: Math.round(avg * 100) / 100,
-                };
-              };
-              return Array.from(grouped.keys())
-                .sort()
-                .map((trade_date) => {
-                  const dRows = grouped.get(trade_date) || [];
-                  const h5 = calcHorizon(dRows, "return_5d");
-                  const h10 = calcHorizon(dRows, "return_10d");
-                  const h15 = calcHorizon(dRows, "return_15d");
-                  const h30 = calcHorizon(dRows, "return_30d");
-                  return {
-                    trade_date,
-                    signals: dRows.length,
-                    bullish: dRows.filter((r) => r.signal === "STRONG BUY" || r.signal === "BUY").length,
-                    bearish: dRows.filter((r) => r.signal === "STRONG SELL" || r.signal === "SELL").length,
-                    count_5d: h5.count,
-                    wins_5d: h5.wins,
-                    win_rate_5d: h5.win_rate,
-                    avg_return_5d: h5.avg_return,
-                    count_10d: h10.count,
-                    wins_10d: h10.wins,
-                    win_rate_10d: h10.win_rate,
-                    avg_return_10d: h10.avg_return,
-                    count_15d: h15.count,
-                    wins_15d: h15.wins,
-                    win_rate_15d: h15.win_rate,
-                    avg_return_15d: h15.avg_return,
-                    count_30d: h30.count,
-                    wins_30d: h30.wins,
-                    win_rate_30d: h30.win_rate,
-                    avg_return_30d: h30.avg_return,
-                  };
-                });
-            })();
-            const sortedByDate = sortRows(filteredByDate, btDateSort, (d, key) => {
-              switch (key) {
-                case "trade_date": return d.trade_date;
-                case "signals": return d.signals;
-                case "bull_bear": return d.bullish - d.bearish;
-                case "wr_5d": return d.win_rate_5d ?? d.avg_return_5d;
-                case "wr_10d": return d.win_rate_10d ?? d.avg_return_10d;
-                case "wr_15d": return d.win_rate_15d ?? d.avg_return_15d;
-                case "wr_30d": return d.win_rate_30d ?? d.avg_return_30d;
-                default: return null;
-              }
-            });
-            const sortedRows = sortRows(filteredRows, btRowsSort, (r, key) => {
-              switch (key) {
-                case "trade_date": return r.trade_date;
-                case "ticker": return r.ticker;
-                case "signal": return SIGNAL_RANK[r.signal] ?? r.signal;
-                case "score": return r.score;
-                case "entry_price": return r.entry_price;
-                case "stop_loss": return r.stop_loss;
-                case "target_1": return r.target_1;
-                case "target_2": return r.target_2;
-                case "outcome":
-                  return r.trade_outcome
-                    ? (OUTCOME_RANK[r.trade_outcome] ?? 0) * 10000 - (r.bars_to_outcome ?? 0)
-                    : null;
-                case "dip_peak": return r.peak_pct ?? r.max_favorable_pct;
-                case "return_1d": return r.return_1d;
-                case "return_3d": return r.return_3d;
-                case "return_5d": return r.return_5d;
-                case "return_10d": return r.return_10d;
-                case "return_15d": return r.return_15d;
-                case "return_30d": return r.return_30d;
-                default: return null;
-              }
-            });
+            const { allRows, availableDates, hasActiveFilter, filteredByDate, sortedByDate, sortedRows } = btMemo;
             const visibleRows = bt_showAllRows ? sortedRows : sortedRows.slice(0, 200);
             const horizonKeys = ["1d", "3d", "5d", "10d", "15d", "30d"] as const;
             const tStats = bt_result.target_stats;
@@ -857,15 +886,15 @@ export function BacktestPanel({
                               !hasData
                                 ? "text-muted-foreground"
                                 : winRate >= 55
-                                ? "text-green-600"
+                                ? "text-green-600 dark:text-green-400"
                                 : winRate < 45
-                                ? "text-red-600"
+                                ? "text-red-600 dark:text-red-400"
                                 : ""
                             }`}
                           >
                             {hasData ? `${winRate}%` : "—"}
                           </p>
-                          <p className={`text-xs font-medium ${!hasData ? "text-muted-foreground" : avgRet >= 0 ? "text-green-600" : "text-red-600"}`}>
+                          <p className={`text-xs font-medium ${!hasData ? "text-muted-foreground" : avgRet >= 0 ? "text-green-600 dark:text-green-400" : "text-red-600 dark:text-red-400"}`}>
                             {hasData ? `avg ${avgRet >= 0 ? "+" : ""}${avgRet}%` : "pending"}
                           </p>
                           <p className="text-[10px] text-muted-foreground mt-0.5">
@@ -991,10 +1020,10 @@ export function BacktestPanel({
                                   }
                                   return (
                                     <TableCell key={hk} className="text-right text-xs">
-                                      <span className={`font-semibold ${h.win_rate >= 55 ? "text-green-600" : h.win_rate < 45 ? "text-red-600" : ""}`}>
+                                      <span className={`font-semibold ${h.win_rate >= 55 ? "text-green-600 dark:text-green-400" : h.win_rate < 45 ? "text-red-600 dark:text-red-400" : ""}`}>
                                         {h.win_rate}%
                                       </span>
-                                      <span className={`ml-1.5 ${h.avg_return >= 0 ? "text-green-600" : "text-red-600"}`}>
+                                      <span className={`ml-1.5 ${h.avg_return >= 0 ? "text-green-600 dark:text-green-400" : "text-red-600 dark:text-red-400"}`}>
                                         ({h.avg_return >= 0 ? "+" : ""}{h.avg_return}%)
                                       </span>
                                     </TableCell>
@@ -1016,10 +1045,10 @@ export function BacktestPanel({
                       case "strategy": return s.strategy;
                       case "signals": return s.signals;
                       case "stop_rec": return s.stop_recovery_rate;
-                      case "wr_5d": return s.win_rate_5d ?? s.avg_return_5d;
-                      case "wr_10d": return s.win_rate_10d ?? s.avg_return_10d;
-                      case "wr_15d": return s.win_rate_15d ?? s.avg_return_15d;
-                      case "wr_30d": return s.win_rate_30d ?? s.avg_return_30d;
+                        case "wr_5d": return s.win_rate_5d;
+                        case "wr_10d": return s.win_rate_10d;
+                        case "wr_15d": return s.win_rate_15d;
+                        case "wr_30d": return s.win_rate_30d;
                       default: return null;
                     }
                   });
@@ -1045,8 +1074,8 @@ export function BacktestPanel({
                         </div>
                       </CardHeader>
                       <CardContent className="p-0">
-                        <div className="max-h-[300px] overflow-auto [&_[data-slot=table-container]]:overflow-visible">
-                          <Table>
+                      <div className="max-h-[300px] overflow-auto [&_[data-slot=table-container]]:overflow-visible">
+                        <Table className="min-w-[680px]">
                             <TableHeader className="sticky top-0 z-10 bg-card shadow-[inset_0_-1px_0_hsl(var(--border))]">
                               <TableRow>
                                 <SortableHead label="Strategy Driver" sortKey="strategy" sort={btStrategySort} onSort={(k, d) => setBtStrategySort((p) => toggleSort(p, k, d))} />
@@ -1090,10 +1119,10 @@ export function BacktestPanel({
                                         <span className="text-muted-foreground">—</span>
                                       ) : (
                                         <>
-                                          <span className={`font-semibold ${wr >= 55 ? "text-green-600" : wr < 45 ? "text-red-600" : ""}`}>
+                                          <span className={`font-semibold ${wr >= 55 ? "text-green-600 dark:text-green-400" : wr < 45 ? "text-red-600 dark:text-red-400" : ""}`}>
                                             {wr}%
                                           </span>
-                                          <span className={`ml-1.5 ${avg >= 0 ? "text-green-600" : "text-red-600"}`}>
+                                          <span className={`ml-1.5 ${avg >= 0 ? "text-green-600 dark:text-green-400" : "text-red-600 dark:text-red-400"}`}>
                                             ({avg >= 0 ? "+" : ""}{avg}%)
                                           </span>
                                         </>
@@ -1151,8 +1180,8 @@ export function BacktestPanel({
                         </div>
                       </CardHeader>
                       <CardContent className="p-0">
-                        <div className="max-h-[340px] overflow-auto [&_[data-slot=table-container]]:overflow-visible">
-                          <Table>
+                      <div className="max-h-[340px] overflow-auto [&_[data-slot=table-container]]:overflow-visible">
+                        <Table className="min-w-[860px]">
                             <TableHeader className="sticky top-0 z-10 bg-card shadow-[inset_0_-1px_0_hsl(var(--border))]">
                               <TableRow>
                                 <SortableHead label="Ticker" sortKey="ticker" sort={btTickerSort} onSort={(k, d) => setBtTickerSort((p) => toggleSort(p, k, d))} />
@@ -1230,7 +1259,7 @@ export function BacktestPanel({
                 })()}
 
                 {/* Progressive Disclosure Toggle for Detailed Dates & Trade-by-Trade Rows */}
-                <div className="flex items-center justify-between rounded-xl border border-border bg-card px-4 py-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-4 py-2.5">
                   <div>
                     <p className="text-xs sm:text-sm font-semibold">
                       Detailed Signal Dates, Trade-by-Trade Ledger &amp; CSV Export
@@ -1289,7 +1318,7 @@ export function BacktestPanel({
                             <option value="STRONG SELL">STRONG SELL</option>
                           </select>
                           <div className="relative">
-                            <Search className="h-3 w-3 absolute left-2 top-2.5 text-muted-foreground" />
+                            <Search className="h-3 w-3 absolute left-2 top-1/2 -translate-y-1/2 text-muted-foreground" />
                             <Input
                               value={bt_tickerSearch}
                               onChange={(e) => setBtTickerSearch(e.target.value)}
@@ -1335,7 +1364,7 @@ export function BacktestPanel({
                     </CardHeader>
                     <CardContent className="p-0">
                       <div className="max-h-[280px] overflow-auto [&_[data-slot=table-container]]:overflow-visible">
-                        <Table>
+                        <Table className="min-w-[660px]">
                           <TableHeader className="sticky top-0 z-10 bg-card shadow-[inset_0_-1px_0_hsl(var(--border))]">
                             <TableRow>
                               <SortableHead label={isIntradayRun ? "Signal Bar" : "Signal Date"} sortKey="trade_date" sort={btDateSort} onSort={(k, d) => setBtDateSort((p) => toggleSort(p, k, d))} defaultDir="desc" />
@@ -1366,8 +1395,8 @@ export function BacktestPanel({
                                     <TableCell className="font-mono text-xs font-medium">{d.trade_date}</TableCell>
                                     <TableCell className="text-right text-xs">{d.signals}</TableCell>
                                     <TableCell className="text-right text-xs">
-                                      <span className="text-green-600">{d.bullish}</span> /{" "}
-                                      <span className="text-red-600">{d.bearish}</span>
+                                      <span className="text-green-600 dark:text-green-400">{d.bullish}</span> /{" "}
+                                      <span className="text-red-600 dark:text-red-400">{d.bearish}</span>
                                     </TableCell>
                                     {(
                                       [
@@ -1382,10 +1411,10 @@ export function BacktestPanel({
                                           <span className="text-muted-foreground">—</span>
                                         ) : (
                                           <>
-                                            <span className={`font-semibold ${wr >= 55 ? "text-green-600" : wr < 45 ? "text-red-600" : ""}`}>
+                                            <span className={`font-semibold ${wr >= 55 ? "text-green-600 dark:text-green-400" : wr < 45 ? "text-red-600 dark:text-red-400" : ""}`}>
                                               {wr}%
                                             </span>
-                                            <span className={`ml-1.5 ${avg >= 0 ? "text-green-600" : "text-red-600"}`}>
+                                            <span className={`ml-1.5 ${avg >= 0 ? "text-green-600 dark:text-green-400" : "text-red-600 dark:text-red-400"}`}>
                                               ({avg >= 0 ? "+" : ""}{avg}%)
                                             </span>
                                           </>
@@ -1449,7 +1478,7 @@ export function BacktestPanel({
                             <option value="STRONG SELL">STRONG SELL</option>
                           </select>
                           <div className="relative">
-                            <Search className="h-3 w-3 absolute left-2 top-2.5 text-muted-foreground" />
+                            <Search className="h-3 w-3 absolute left-2 top-1/2 -translate-y-1/2 text-muted-foreground" />
                             <Input
                               value={bt_tickerSearch}
                               onChange={(e) => setBtTickerSearch(e.target.value)}
@@ -1471,7 +1500,7 @@ export function BacktestPanel({
                     </CardHeader>
                     <CardContent className="p-0">
                       <div className={`${bt_showAllRows ? "max-h-[680px]" : "max-h-[440px]"} overflow-auto [&_[data-slot=table-container]]:overflow-visible`}>
-                        <Table>
+                        <Table className="min-w-[1180px]">
                           <TableHeader className="sticky top-0 z-10 bg-card shadow-[inset_0_-1px_0_hsl(var(--border))]">
                             <TableRow>
                               <SortableHead label={isIntradayRun ? "Bar Time" : "Date"} sortKey="trade_date" sort={btRowsSort} onSort={(k, d) => setBtRowsSort((p) => toggleSort(p, k, d))} defaultDir="desc" />
@@ -1683,7 +1712,7 @@ export function BacktestPanel({
                         </Table>
                       </div>
                       {sortedRows.length > 200 && (
-                        <div className="px-3 py-2 border-t bg-muted/20 flex items-center justify-between gap-2 text-xs">
+                        <div className="px-3 py-2 border-t bg-muted/20 flex flex-wrap items-center justify-between gap-2 text-xs">
                           <span className="text-muted-foreground font-mono">
                             Showing {visibleRows.length} of {sortedRows.length} signals
                           </span>
@@ -1747,7 +1776,7 @@ export function BacktestPanel({
                 </CardHeader>
                 <CardContent className="p-0">
                   <div className="max-h-[360px] overflow-auto [&_[data-slot=table-container]]:overflow-visible">
-                    <Table>
+                    <Table className="min-w-[820px]">
                       <TableHeader className="sticky top-0 z-10 bg-card shadow-[inset_0_-1px_0_hsl(var(--border))]">
                         <TableRow>
                           <SortableHead label="Run ID" sortKey="run_id" sort={btHistorySort} onSort={(k, d) => setBtHistorySort((p) => toggleSort(p, k, d))} />
@@ -1789,13 +1818,13 @@ export function BacktestPanel({
                               <TableCell className={`text-right text-xs font-mono ${t1Pct == null ? "text-muted-foreground" : t1Pct >= 50 ? "text-emerald-500 font-semibold" : "text-amber-500"}`}>
                                 {t1Pct == null ? "—" : `${t1Pct}%`}
                               </TableCell>
-                              <TableCell className={`text-right text-xs ${h.avg_return_5d == null ? "text-muted-foreground" : h.avg_return_5d >= 0 ? "text-green-600" : "text-red-600"}`}>
+                              <TableCell className={`text-right text-xs ${h.avg_return_5d == null ? "text-muted-foreground" : h.avg_return_5d >= 0 ? "text-green-600 dark:text-green-400" : "text-red-600 dark:text-red-400"}`}>
                                 {h.avg_return_5d == null ? "—" : `${h.avg_return_5d >= 0 ? "+" : ""}${h.avg_return_5d.toFixed(2)}%`}
                               </TableCell>
-                              <TableCell className={`text-right text-xs ${h.avg_return_15d == null ? "text-muted-foreground" : h.avg_return_15d >= 0 ? "text-green-600" : "text-red-600"}`}>
+                              <TableCell className={`text-right text-xs ${h.avg_return_15d == null ? "text-muted-foreground" : h.avg_return_15d >= 0 ? "text-green-600 dark:text-green-400" : "text-red-600 dark:text-red-400"}`}>
                                 {h.avg_return_15d == null ? "—" : `${h.avg_return_15d >= 0 ? "+" : ""}${h.avg_return_15d.toFixed(2)}%`}
                               </TableCell>
-                              <TableCell className={`text-right text-xs ${h.avg_return_30d == null ? "text-muted-foreground" : h.avg_return_30d >= 0 ? "text-green-600" : "text-red-600"}`}>
+                              <TableCell className={`text-right text-xs ${h.avg_return_30d == null ? "text-muted-foreground" : h.avg_return_30d >= 0 ? "text-green-600 dark:text-green-400" : "text-red-600 dark:text-red-400"}`}>
                                 {h.avg_return_30d == null ? "—" : `${h.avg_return_30d >= 0 ? "+" : ""}${h.avg_return_30d.toFixed(2)}%`}
                               </TableCell>
                               <TableCell className="text-xs text-muted-foreground">{formatISTDateTime(h.created_at)}</TableCell>

@@ -1,13 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { getQuantLabOverview, getQuantPairs } from "@/lib/api";
 import { useRecommendationWorkflowStore } from "@/lib/store";
 import { GlobalUniverseBar } from "@/components/GlobalUniverseBar";
 import { TickerSearch } from "@/components/TickerSearch";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { errorMessage } from "@/lib/utils";
@@ -247,12 +247,20 @@ function EquityCurveSvg({
             </g>
           ))}
           {series.map((s) => {
+            let started = false;
             const path = data
               .map((row, i) => {
-                const v = Number(row[s.key] ?? 100);
-                return `${i === 0 ? "M" : "L"}${toX(i).toFixed(1)},${toY(v).toFixed(1)}`;
+                const raw = row[s.key];
+                if (raw == null || raw === "") return "";
+                const v = Number(raw);
+                if (!Number.isFinite(v)) return "";
+                const cmd = started ? "L" : "M";
+                started = true;
+                return `${cmd}${toX(i).toFixed(1)},${toY(v).toFixed(1)}`;
               })
+              .filter(Boolean)
               .join(" ");
+            if (!path) return null;
             return (
               <path
                 key={s.key}
@@ -292,7 +300,8 @@ function PairZScoreSvg({ series }: { series: Array<{ d: string; z: number }> }) 
   const path = series.map((p, i) => `${i === 0 ? "M" : "L"}${toX(i).toFixed(1)},${toY(p.z).toFixed(1)}`).join(" ");
 
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-[170px] select-none">
+    <div className="w-full overflow-x-auto">
+    <svg viewBox={`0 0 ${W} ${H}`} className="w-full min-w-[520px] h-[170px] select-none">
       {[2, 0, -2].map((lvl) => (
         <g key={lvl}>
           <line
@@ -317,6 +326,7 @@ function PairZScoreSvg({ series }: { series: Array<{ d: string; z: number }> }) 
         {series[series.length - 1].d}
       </text>
     </svg>
+    </div>
   );
 }
 
@@ -330,23 +340,35 @@ export function QuantStrategiesLab() {
 
   const [overview, setOverview] = useState<QuantOverview | null>(null);
   const [loadingOv, setLoadingOv] = useState<boolean>(true);
+  const [ovError, setOvError] = useState<string | null>(null);
 
   const [pairsData, setPairsData] = useState<PairsResponse | null>(null);
   const [loadingPairs, setLoadingPairs] = useState<boolean>(false);
+  const [pairsError, setPairsError] = useState<string | null>(null);
   const [sectorFilter, setSectorFilter] = useState<string>("");
   const [legY, setLegY] = useState<string>("HDFCBANK");
   const [legX, setLegX] = useState<string>("ICICIBANK");
+  const [requestedCustomPair, setRequestedCustomPair] = useState<string | null>(null);
+
+  const ovSeqRef = useRef(0);
+  const pairsSeqRef = useRef(0);
 
   const loadOverview = useCallback(
     async (force = false) => {
+      const seq = ++ovSeqRef.current;
       setLoadingOv(true);
+      setOvError(null);
       try {
         const res = (await getQuantLabOverview(universe, targetVol, force)) as QuantOverview;
+        if (seq !== ovSeqRef.current) return;
         setOverview(res);
       } catch (e) {
-        toast.error(errorMessage(e, "Failed to run Quant Factor backtests"));
+        if (seq !== ovSeqRef.current) return;
+        const msg = errorMessage(e, "Failed to run Quant Factor backtests");
+        setOvError(msg);
+        toast.error(msg);
       } finally {
-        setLoadingOv(false);
+        if (seq === ovSeqRef.current) setLoadingOv(false);
       }
     },
     [universe, targetVol],
@@ -354,7 +376,10 @@ export function QuantStrategiesLab() {
 
   const loadPairs = useCallback(
     async (opts?: { sector?: string; symA?: string; symB?: string; force?: boolean }) => {
+      const seq = ++pairsSeqRef.current;
       setLoadingPairs(true);
+      setPairsError(null);
+      if (opts?.symA && opts?.symB) setRequestedCustomPair(`${opts.symA}/${opts.symB}`);
       try {
         const res = (await getQuantPairs(universe, {
           sector: opts?.sector ?? (sectorFilter || undefined),
@@ -362,11 +387,15 @@ export function QuantStrategiesLab() {
           symB: opts?.symB ?? legX,
           forceRefresh: opts?.force,
         })) as PairsResponse;
+        if (seq !== pairsSeqRef.current) return;
         setPairsData(res);
       } catch (e) {
-        toast.error(errorMessage(e, "Failed to scan NSE sector pairs"));
+        if (seq !== pairsSeqRef.current) return;
+        const msg = errorMessage(e, "Failed to scan NSE sector pairs");
+        setPairsError(msg);
+        toast.error(msg);
       } finally {
-        setLoadingPairs(false);
+        if (seq === pairsSeqRef.current) setLoadingPairs(false);
       }
     },
     [universe, sectorFilter, legY, legX],
@@ -375,6 +404,14 @@ export function QuantStrategiesLab() {
   useEffect(() => {
     void loadOverview(false);
   }, [loadOverview]);
+
+  useEffect(() => {
+    setPairsData(null);
+    if (tab === "pairs") {
+      void loadPairs();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [universe]);
 
   useEffect(() => {
     if (tab === "pairs" && !pairsData && !loadingPairs) {
@@ -409,11 +446,9 @@ export function QuantStrategiesLab() {
             5Y cost-adjusted NSE backtests &amp; live signals: Residual Momentum, 52W High Drift, Low-Vol/BAB, 5D Reversal, Sector Pairs, Vol Targeting &amp; Turn-of-Month.
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          <Link href="/strategies">
-            <Button variant="outline" size="sm" className="h-8 text-xs">
-              ← Core Strategies
-            </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link href="/strategies" className={buttonVariants({ variant: "outline", size: "sm", className: "h-8 text-xs" })}>
+            ← Core Strategies
           </Link>
           <Button
             type="button"
@@ -491,6 +526,15 @@ export function QuantStrategiesLab() {
           <Loader2 className="h-5 w-5 animate-spin" />
           Running 5-year cost-net factor backtests across NSE universe...
         </div>
+      ) : !overview && ovError ? (
+        <Card className="border-rose-500/40 bg-rose-500/[0.04]">
+          <CardContent className="p-8 text-center space-y-3">
+            <p className="text-sm text-rose-500">{ovError}</p>
+            <Button type="button" size="sm" variant="outline" onClick={() => void loadOverview(true)}>
+              Retry Factor Backtest
+            </Button>
+          </CardContent>
+        </Card>
       ) : (
         <>
           {/* TAB 1: FACTOR ROTATION */}
@@ -725,6 +769,27 @@ export function QuantStrategiesLab() {
                     </Button>
                   </div>
 
+                  {pairsError && (
+                    <div className="rounded-lg border border-rose-500/35 bg-rose-500/10 p-3 text-xs text-rose-700 dark:text-rose-300 flex flex-wrap items-center justify-between gap-2">
+                      <span>{pairsError}</span>
+                      <Button type="button" size="sm" variant="outline" className="h-7 text-xs" onClick={() => void loadPairs({ force: true })}>
+                        Retry
+                      </Button>
+                    </div>
+                  )}
+
+                  {loadingPairs && !pairsData && (
+                    <div className="py-8 flex items-center justify-center gap-2 text-xs text-muted-foreground">
+                      <Loader2 className="h-4 w-4 animate-spin" /> Scanning NSE sector pairs...
+                    </div>
+                  )}
+
+                  {pairsData && pairsData.custom_pair === null && requestedCustomPair && (
+                    <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300">
+                      Pair <strong>{requestedCustomPair}</strong> has insufficient overlapping history in this universe.
+                    </div>
+                  )}
+
                   {pairsData?.custom_pair && (
                     <div className="rounded-lg border border-primary/30 bg-primary/5 p-3.5 space-y-2.5">
                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -747,8 +812,13 @@ export function QuantStrategiesLab() {
                   )}
 
                   {pairsData && (
+                    pairsData.pairs.length === 0 ? (
+                      <div className="py-8 text-center text-xs text-muted-foreground rounded-lg border border-dashed">
+                        No sector pairs matched this filter/universe.
+                      </div>
+                    ) : (
                     <div className="rounded-lg border overflow-x-auto">
-                      <Table>
+                      <Table className="min-w-[760px]">
                         <TableHeader>
                           <TableRow className="text-[11px]">
                             <TableHead>Pair (Y / X)</TableHead>
@@ -797,6 +867,7 @@ export function QuantStrategiesLab() {
                         </TableBody>
                       </Table>
                     </div>
+                    )
                   )}
                 </CardContent>
               </Card>
@@ -804,6 +875,11 @@ export function QuantStrategiesLab() {
           )}
 
           {/* TAB 3: VOLATILITY TARGETING + 210-DMA REGIME + SECTOR RISK PARITY */}
+          {tab === "vol" && vt?.error && (
+            <Card className="border-rose-500/40 bg-rose-500/[0.04]">
+              <CardContent className="p-6 text-sm text-rose-500">{vt.error}</CardContent>
+            </Card>
+          )}
           {tab === "vol" && vt && !vt.error && (
             <div className="space-y-4">
               <Card>
@@ -918,7 +994,7 @@ export function QuantStrategiesLab() {
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <Card>
                   <CardHeader className="pb-2">
-                    <CardTitle className="text-sm flex items-center justify-between">
+                    <CardTitle className="text-sm flex flex-wrap items-center justify-between gap-2">
                       <span>Turn-of-Month Effect (Last Day + First 3 Days)</span>
                       <Badge variant={st.turn_of_month.currently_in_window ? "default" : "outline"}>
                         {st.turn_of_month.currently_in_window ? "IN WINDOW NOW" : `Day ${st.turn_of_month.trading_day_of_month} of Month`}
@@ -951,15 +1027,15 @@ export function QuantStrategiesLab() {
                     </CardTitle>
                   </CardHeader>
                   <CardContent className="space-y-2 text-xs">
-                    <div className="grid grid-cols-3 gap-2 font-mono">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 font-mono">
                       <div className="rounded border p-2.5">
                         <div className="text-[10px] text-muted-foreground">Overnight (C→O)</div>
-                        <div className="text-base font-bold text-cyan-400">{st.overnight_vs_intraday.nifty50_overnight.cagr_pct}%</div>
+                        <div className="text-base font-bold text-cyan-600 dark:text-cyan-400">{st.overnight_vs_intraday.nifty50_overnight.cagr_pct}%</div>
                         <div className="text-[10px] text-muted-foreground">Sharpe {st.overnight_vs_intraday.nifty50_overnight.sharpe}</div>
                       </div>
                       <div className="rounded border p-2.5">
                         <div className="text-[10px] text-muted-foreground">Intraday (O→C)</div>
-                        <div className="text-base font-bold text-amber-400">{st.overnight_vs_intraday.nifty50_intraday.cagr_pct}%</div>
+                        <div className="text-base font-bold text-amber-600 dark:text-amber-400">{st.overnight_vs_intraday.nifty50_intraday.cagr_pct}%</div>
                         <div className="text-[10px] text-muted-foreground">Sharpe {st.overnight_vs_intraday.nifty50_intraday.sharpe}</div>
                       </div>
                       <div className="rounded border p-2.5">

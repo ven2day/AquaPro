@@ -135,19 +135,26 @@ export function AlphaBlotter({
 
   const watchSet = useMemo(() => new Set(watchlist.map((w) => w.ticker.toUpperCase())), [watchlist]);
 
+  const cmpNum = (av: number | null | undefined, bv: number | null | undefined, desc: boolean) => {
+    const aOk = av != null && Number.isFinite(av);
+    const bOk = bv != null && Number.isFinite(bv);
+    if (!aOk && !bOk) return 0;
+    if (!aOk) return 1;
+    if (!bOk) return -1;
+    return desc ? (bv as number) - (av as number) : (av as number) - (bv as number);
+  };
+
   const longRows = useMemo(() => {
     const q = query.trim().toUpperCase();
     const list = [...(recs?.strong_buys || []), ...(recs?.buys || [])];
     const filtered = q
-      ? list.filter((p) => p.ticker.includes(q) || (p.sector || "").toUpperCase().includes(q))
+      ? list.filter((p) => p.ticker.toUpperCase().includes(q) || (p.sector || "").toUpperCase().includes(q))
       : list;
     return filtered.sort((a, b) => {
-      let d = 0;
-      if (sortKey === "chg") d = (a.change_pct ?? -99) - (b.change_pct ?? -99);
-      else if (sortKey === "ml") d = (a.swing_forecast?.prob_up_10d ?? -1) - (b.swing_forecast?.prob_up_10d ?? -1);
-      else if (sortKey === "rr") d = (a.trade_plan?.rr_ratio ?? -1) - (b.trade_plan?.rr_ratio ?? -1);
-      else d = a.score - b.score;
-      return sortDesc ? -d : d;
+      if (sortKey === "chg") return cmpNum(a.change_pct, b.change_pct, sortDesc);
+      if (sortKey === "ml") return cmpNum(a.swing_forecast?.prob_up_10d, b.swing_forecast?.prob_up_10d, sortDesc);
+      if (sortKey === "rr") return cmpNum(a.trade_plan?.rr_ratio, b.trade_plan?.rr_ratio, sortDesc);
+      return cmpNum(a.score, b.score, sortDesc);
     });
   }, [recs, query, sortKey, sortDesc]);
 
@@ -155,30 +162,25 @@ export function AlphaBlotter({
     const q = query.trim().toUpperCase();
     const list = [...(recs?.strong_sells || []), ...(recs?.sells || [])];
     const filtered = q
-      ? list.filter((p) => p.ticker.includes(q) || (p.sector || "").toUpperCase().includes(q))
+      ? list.filter((p) => p.ticker.toUpperCase().includes(q) || (p.sector || "").toUpperCase().includes(q))
       : list;
     return filtered.sort((a, b) => {
-      let d = 0;
-      if (sortKey === "chg") d = (a.change_pct ?? 99) - (b.change_pct ?? 99);
-      else if (sortKey === "ml") d = (a.swing_forecast?.prob_up_10d ?? 100) - (b.swing_forecast?.prob_up_10d ?? 100);
-      else d = a.score - b.score;
-      return sortDesc ? d : -d;
+      if (sortKey === "chg") return cmpNum(a.change_pct, b.change_pct, sortDesc);
+      if (sortKey === "ml") return cmpNum(a.swing_forecast?.prob_up_10d, b.swing_forecast?.prob_up_10d, sortDesc);
+      if (sortKey === "rr") return cmpNum(a.trade_plan?.rr_ratio, b.trade_plan?.rr_ratio, sortDesc);
+      return cmpNum(Math.abs(a.score ?? 0), Math.abs(b.score ?? 0), sortDesc);
     });
   }, [recs, query, sortKey, sortDesc]);
 
   const bottomRows = useMemo(() => {
     const q = query.trim().toUpperCase();
     const filtered = q
-      ? bottoms.filter((b) => b.ticker.includes(q) || (b.sector || "").toUpperCase().includes(q))
+      ? bottoms.filter((b) => b.ticker.toUpperCase().includes(q) || (b.sector || "").toUpperCase().includes(q))
       : bottoms;
     return [...filtered].sort((a, b) => {
-      const d =
-        sortKey === "rr"
-          ? (a.trade_plan?.rr_ratio ?? -1) - (b.trade_plan?.rr_ratio ?? -1)
-          : sortKey === "chg"
-            ? a.chg_pct - b.chg_pct
-            : a.bottom_score - b.bottom_score;
-      return sortDesc ? -d : d;
+      if (sortKey === "rr") return cmpNum(a.trade_plan?.rr_ratio, b.trade_plan?.rr_ratio, sortDesc);
+      if (sortKey === "chg") return cmpNum(a.chg_pct, b.chg_pct, sortDesc);
+      return cmpNum(a.bottom_score, b.bottom_score, sortDesc);
     });
   }, [bottoms, query, sortKey, sortDesc]);
 
@@ -231,20 +233,26 @@ export function AlphaBlotter({
   return (
     <div className="rounded-lg border border-border/80 bg-card/95 flex flex-col h-[568px] overflow-hidden">
       {/* Mode Switcher Bar */}
-      <div className="flex items-center justify-between gap-1 px-2 py-1.5 border-b border-border/70 bg-muted/25">
-        <div className="flex items-center gap-0.5 font-mono text-[11px]">
+      <div className="flex items-center justify-between gap-1 px-2 py-1.5 border-b border-border/70 bg-muted/25 overflow-x-auto">
+        <div className="flex items-center gap-0.5 font-mono text-[11px] shrink-0">
           {(
             [
               ["long", `LONG ${longRows.length}`, "text-emerald-500"],
               ["short", `SHORT ${shortRows.length}`, "text-rose-500"],
-              ["bottoms", `BOTTOM ${bottoms.length}`, "text-sky-400"],
-              ["watchlist", `WATCH ${watchlist.length}`, "text-foreground"],
+              ["bottoms", `BOTTOM ${bottomRows.length}`, "text-sky-400"],
+              ["watchlist", `WATCH ${watchRows.length}`, "text-foreground"],
             ] as const
           ).map(([k, lbl, activeColor]) => (
             <button
               key={k}
               type="button"
-              onClick={() => setMode(k)}
+              onClick={() => {
+                setMode(k);
+                if ((k === "bottoms" && sortKey === "ml") || ((k === "long" || k === "short") && sortKey === "rr")) {
+                  setSortKey("score");
+                  setSortDesc(true);
+                }
+              }}
               className={`px-2 py-1 rounded transition-colors ${
                 mode === k
                   ? `bg-background border border-border font-bold shadow-xs ${activeColor}`
@@ -373,21 +381,26 @@ export function AlphaBlotter({
                       )}
                     </div>
                     <div className="text-[10px] text-muted-foreground truncate">
-                      {b.range_pos_1y_pct.toFixed(0)}% of 1Y{b.turnaround?.confirm_count != null ? ` · ${b.turnaround.confirm_count}/5` : ""}
+                      {Number.isFinite(b.range_pos_1y_pct) ? `${b.range_pos_1y_pct.toFixed(0)}% of 1Y` : "—"}
+                      {b.turnaround?.confirm_count != null ? ` · ${b.turnaround.confirm_count}/5` : ""}
                     </div>
                   </div>
                   <div className="col-span-2 text-right">
-                    <div className="text-xs font-semibold">₹{b.price.toFixed(0)}</div>
-                    <div className={`text-[10px] ${b.chg_pct >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
-                      {b.chg_pct >= 0 ? "+" : ""}{b.chg_pct.toFixed(1)}%
+                    <div className="text-xs font-semibold">
+                      {Number.isFinite(b.price) ? `₹${b.price.toFixed(0)}` : "—"}
+                    </div>
+                    <div className={`text-[10px] ${(b.chg_pct ?? 0) >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
+                      {Number.isFinite(b.chg_pct) ? `${b.chg_pct >= 0 ? "+" : ""}${b.chg_pct.toFixed(1)}%` : "—"}
                     </div>
                   </div>
                   <div className="col-span-2 text-right">
                     <div className="text-[11px] text-emerald-500">
-                      {b.bottom_support != null ? `₹${b.bottom_support.toFixed(0)}` : "—"}
+                      {b.bottom_support != null && Number.isFinite(b.bottom_support) ? `₹${b.bottom_support.toFixed(0)}` : "—"}
                     </div>
                     <div className="text-[10px] text-muted-foreground">
-                      {b.dist_bottom_pct != null ? `+${b.dist_bottom_pct.toFixed(1)}%` : "—"}
+                      {b.dist_bottom_pct != null && Number.isFinite(b.dist_bottom_pct)
+                        ? `${b.dist_bottom_pct >= 0 ? "+" : ""}${b.dist_bottom_pct.toFixed(1)}%`
+                        : "—"}
                     </div>
                   </div>
                   <div className="col-span-2 text-right text-[11px] text-foreground">
@@ -509,9 +522,11 @@ export function AlphaBlotter({
                   </div>
                 </div>
                 <div className="col-span-3 text-right">
-                  <div className="text-xs font-semibold">₹{p.price.toLocaleString("en-IN", { maximumFractionDigits: 1 })}</div>
+                  <div className="text-xs font-semibold">
+                    {Number.isFinite(p.price) ? `₹${p.price.toLocaleString("en-IN", { maximumFractionDigits: 1 })}` : "—"}
+                  </div>
                   <div className={`text-[10px] ${chg >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
-                    {chg >= 0 ? "+" : ""}{chg.toFixed(2)}%
+                    {Number.isFinite(chg) ? `${chg >= 0 ? "+" : ""}${chg.toFixed(2)}%` : "—"}
                   </div>
                 </div>
                 <div className="col-span-2 text-right">
@@ -520,7 +535,7 @@ export function AlphaBlotter({
                       isLong ? "text-emerald-500" : "text-rose-500"
                     }`}
                   >
-                    {p.score >= 0 ? "+" : ""}{p.score.toFixed(1)}
+                    {Number.isFinite(p.score) ? `${p.score >= 0 ? "+" : ""}${p.score.toFixed(1)}` : "—"}
                   </span>
                   <div className="text-[9px] text-muted-foreground">
                     R {p.rsi != null ? Math.round(p.rsi) : "—"}

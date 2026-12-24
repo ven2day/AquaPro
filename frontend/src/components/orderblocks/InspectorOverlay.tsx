@@ -2,7 +2,9 @@
 
 import { useState } from "react";
 import { Calculator, CandlestickChart, Layers, Target, X } from "lucide-react";
+import Link from "next/link";
 import { Button } from "@/components/ui/button";
+import { DecisionVerdictBadge } from "@/components/decision/DecisionVerdictBadge";
 import { MiniOBCandleChart } from "./HeroTradeTicket";
 import {
   formatInr,
@@ -17,6 +19,13 @@ interface InspectorOverlayProps {
   rank?: number | null;
   totalSide?: number;
   paperBusy?: boolean;
+  deskVerdict?: {
+    action: string;
+    action_label: string;
+    conviction_pct: number;
+    gates_passed: number;
+    summary: string;
+  } | null;
   onClose: () => void;
   onOpenFullChart: (item: OrderBlockItem) => void;
   onOpenPaperTrade: (item: OrderBlockItem) => void;
@@ -29,6 +38,7 @@ export function InspectorOverlay({
   rank,
   totalSide,
   paperBusy = false,
+  deskVerdict,
   onClose,
   onOpenFullChart,
   onOpenPaperTrade,
@@ -143,6 +153,28 @@ export function InspectorOverlay({
             </span>
           </div>
         </div>
+
+        {/* Canonical 4-Gate Desk Call */}
+        {deskVerdict && (
+          <div className="mb-2 rounded-md border border-primary/30 bg-primary/5 px-2.5 py-1.5 flex items-center justify-between gap-2 text-[10px]">
+            <div className="min-w-0 flex items-center gap-1.5">
+              <DecisionVerdictBadge
+                action={deskVerdict.action}
+                label={`Desk: ${deskVerdict.action_label}`}
+                conviction={deskVerdict.conviction_pct}
+              />
+              <span className="font-mono text-slate-600 dark:text-slate-300 truncate">
+                {deskVerdict.gates_passed}/4 · {deskVerdict.summary}
+              </span>
+            </div>
+            <Link
+              href={`/predictor?symbol=${encodeURIComponent(item.ticker)}`}
+              className="shrink-0 font-mono font-semibold text-primary hover:underline"
+            >
+              Proof →
+            </Link>
+          </div>
+        )}
 
         {/* 2-Column Telemetry Grid matching Screenshot Inspector */}
         <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 border-y border-slate-200 dark:border-white/10 py-2 text-[11px] font-mono tabular-nums">

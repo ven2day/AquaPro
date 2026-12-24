@@ -131,6 +131,8 @@ export const STRATEGY_NAMES: Record<string, string> = {
   sector_leader: "Sector Rotation Leader",
   delivery_accumulation: "Institutional Accumulation",
   volatility_squeeze: "Volatility Squeeze",
+  lgbm_v2: "LightGBM v2 (OOS)",
+  zigzag_swing: "ZigZag Swing AI",
   orb_breakout: "ORB Breakout (Intraday)",
   vwap_bounce: "VWAP Bounce (Intraday)",
   intraday_momentum: "Intraday Momentum (15m)",

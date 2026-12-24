@@ -47,11 +47,11 @@ export function DeskOpsRail({
   const rt = autoScan?.runtime;
 
   return (
-    <div className="rounded-lg border border-border/80 bg-card/95 flex flex-col h-[328px] overflow-hidden divide-y divide-border/70">
+    <div className="rounded-lg border border-border/80 bg-card/95 flex flex-col min-h-[328px] overflow-hidden divide-y divide-border/70">
       {/* 1. Zero-AI Auto-Scan Engine */}
       <div className="px-3 py-2.5 space-y-2">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-xs font-semibold flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
+          <span className="text-xs font-semibold flex items-center gap-1.5 truncate">
             <Cpu className="h-3.5 w-3.5 text-primary" />
             Auto-Scan Daemon
           </span>
@@ -114,7 +114,7 @@ export function DeskOpsRail({
             {mktEvents.slice(0, 2).map((ev, i) => (
               <div key={`m-${i}`} className="flex items-center justify-between text-[10px] font-mono">
                 <span className="truncate text-foreground">{ev.name}</span>
-                <span className="text-amber-400 shrink-0 ml-2">{ev.date.slice(5)}</span>
+                <span className="text-amber-400 shrink-0 ml-2">{ev.date ? String(ev.date).slice(5) : "—"}</span>
               </div>
             ))}
             {earnEvents.slice(0, 2).map((er, i) => (
@@ -125,7 +125,7 @@ export function DeskOpsRail({
                 className="w-full flex items-center justify-between text-[10px] font-mono hover:text-primary"
               >
                 <span className="truncate">{er.ticker} Results</span>
-                <span className="text-muted-foreground shrink-0 ml-2">{er.event_date.slice(5)}</span>
+                <span className="text-muted-foreground shrink-0 ml-2">{er.event_date ? String(er.event_date).slice(5) : "—"}</span>
               </button>
             ))}
           </div>
@@ -153,12 +153,12 @@ export function DeskOpsRail({
                 className="flex items-center justify-between rounded px-2 py-1 bg-muted/25 hover:bg-muted/50 text-[11px] font-mono transition-colors"
               >
                 <div className="flex items-center gap-2 min-w-0">
-                  <span className="font-bold text-foreground">{a.ticker}</span>
-                  <span className="text-[10px] text-muted-foreground">{a.trade_date}</span>
+                  <span className="font-bold text-foreground truncate">{a.ticker}</span>
+                  <span className="text-[10px] text-muted-foreground shrink-0">{a.trade_date}</span>
                 </div>
                 <Badge
                   variant="outline"
-                  className={`text-[9px] px-1 py-0 ${
+                  className={`shrink-0 text-[9px] px-1 py-0 ${
                     a.signal?.includes("BUY")
                       ? "border-emerald-500/40 text-emerald-500"
                       : a.signal?.includes("SELL")

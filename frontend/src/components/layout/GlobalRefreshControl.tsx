@@ -50,11 +50,23 @@ export function GlobalRefreshControl({ compact = false }: { compact?: boolean })
   const [open, setOpen] = useState(false);
   const [showSymbols, setShowSymbols] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
+  const lastRefreshMarkerRef = useRef<string | null>(null);
 
   const loadStatus = useCallback(async () => {
     try {
       const res = (await getMarketDataFreshness(universe, period, interval)) as FreshnessResponse;
       setReport(res);
+      const marker = `${res?.universe_coverage?.newest_fetched_at || ""}|${res?.effective_refreshed_at_ist || ""}`;
+      if (lastRefreshMarkerRef.current !== null && marker !== lastRefreshMarkerRef.current) {
+        invalidateApiCache("/api/recommend");
+        invalidateApiCache("/api/orderblocks");
+        invalidateApiCache("/api/strategies/support-resistance");
+        invalidateApiCache("/api/daily-verdict");
+        invalidateApiCache("/api/watchlist");
+        invalidateApiCache("/api/predictor");
+        window.dispatchEvent(new Event("aquapro:data-refreshed"));
+      }
+      lastRefreshMarkerRef.current = marker;
     } catch {
       // ignore transient error
     }
@@ -67,7 +79,7 @@ export function GlobalRefreshControl({ compact = false }: { compact?: boolean })
   const isMarketOpen = Boolean(report?.market_open);
   useVisibleInterval(() => {
     void loadStatus();
-  }, isMarketOpen ? 30_000 : 60_000);
+  }, isMarketOpen ? 15_000 : 30_000);
 
   useEffect(() => {
     const onDown = (e: MouseEvent) => {

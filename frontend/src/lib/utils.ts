@@ -13,11 +13,18 @@ export function errorMessage(error: unknown, fallback: string): string {
 function parseTimestamp(value: string | number | Date): Date | null {
   if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value;
   if (typeof value === "number") {
-    const d = new Date(value);
+    const ms = value > 0 && value < 1e11 ? value * 1000 : value;
+    const d = new Date(ms);
     return Number.isNaN(d.getTime()) ? null : d;
   }
   const s = String(value || "").trim();
   if (!s) return null;
+  if (/^\d{10,13}$/.test(s)) {
+    const num = Number(s);
+    const ms = s.length <= 10 ? num * 1000 : num;
+    const d = new Date(ms);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
   // SQLite CURRENT_TIMESTAMP "YYYY-MM-DD HH:MM:SS" has no timezone and is UTC
   const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(s)
     ? `${s.replace(" ", "T")}Z`

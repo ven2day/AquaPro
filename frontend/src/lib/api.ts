@@ -85,29 +85,48 @@ const getCache = new Map<string, { expiresAt: number; data: unknown }>();
 const inFlightGet = new Map<string, Promise<unknown>>();
 
 function defaultGetCacheTtlMs(path: string): number {
-  if (path.includes("force_refresh=true") || path.includes("live=true") || path.startsWith("/api/dhan/cas/status")) {
+  if (
+    path.includes("force_refresh=true") ||
+    path.includes("live=true") ||
+    path.startsWith("/api/dhan/cas/status") ||
+    path.startsWith("/api/dhan/auto-sell") ||
+    path.startsWith("/api/dhan/holdings") ||
+    path.startsWith("/api/dhan/orders") ||
+    path.startsWith("/api/dhan/status") ||
+    path.startsWith("/api/kite/holdings") ||
+    path.startsWith("/api/kite/orders") ||
+    path.startsWith("/api/kite/status") ||
+    path.startsWith("/api/positions") ||
+    path.startsWith("/api/simulation/paper-trades") ||
+    path.startsWith("/api/market-data/quote") ||
+    path.startsWith("/api/market-data/market-status") ||
+    path.startsWith("/api/performance/forward/status") ||
+    path.startsWith("/api/settings/ollama/models") ||
+    path.startsWith("/api/settings/ai-ops") ||
+    path.startsWith("/api/regime/signal-performance")
+  ) {
     return 0;
   }
   if (path.startsWith("/api/auth/status")) return 120_000;
   if (path.startsWith("/api/universes") || path.startsWith("/api/news/sources") || path.startsWith("/api/strategies/cyclical") || path.startsWith("/api/strategies/quant")) {
     return 120_000;
   }
-  if (path.startsWith("/api/regime/") || path.startsWith("/api/settings/ai-ops") || path.startsWith("/api/predictor/scorecard")) {
-    return 60_000;
+  if (path.startsWith("/api/regime/") || path.startsWith("/api/predictor/scorecard")) {
+    return 30_000;
   }
   if (
     path.startsWith("/api/strategies/support-resistance") ||
     path.startsWith("/api/recommend") ||
     path.startsWith("/api/orderblocks/terminal") ||
     path.startsWith("/api/predictor/top-setups") ||
-    path.startsWith("/api/daily-verdict")
+    path.startsWith("/api/daily-verdict") ||
+    path.startsWith("/api/decision/") ||
+    path.startsWith("/api/market-data/freshness") ||
+    path.startsWith("/api/watchlist")
   ) {
-    return 30_000;
+    return 5_000;
   }
-  if (path.startsWith("/api/market-data/market-status") || path.startsWith("/api/market-data/freshness") || path.startsWith("/api/watchlist")) {
-    return 10_000;
-  }
-  return 15_000;
+  return 10_000;
 }
 
 export function invalidateApiCache(prefix = "") {
@@ -467,7 +486,10 @@ export const getSeasonalOpportunities = (universe = "nifty100_plus_csv", years =
   return fetchAPI(`/api/strategies/cyclical/opportunities?${q.toString()}`, { timeoutMs: 150000 });
 };
 export const backtestSeasonal = (ticker: string, buyMonths: string, sellMonths: string, years = 5) =>
-  fetchAPI(`/api/strategies/cyclical/backtest-seasonal?ticker=${ticker}&buy_months=${buyMonths}&sell_months=${sellMonths}&years=${years}`, { method: "POST" });
+  fetchAPI(
+    `/api/strategies/cyclical/backtest-seasonal?ticker=${encodeURIComponent(ticker)}&buy_months=${encodeURIComponent(buyMonths)}&sell_months=${encodeURIComponent(sellMonths)}&years=${years}`,
+    { method: "POST" },
+  );
 export const getQuantLabOverview = (universe = "unified", targetVolPct = 15, forceRefresh = false) =>
   fetchAPI(
     `/api/strategies/quant/overview?universe=${encodeURIComponent(universe)}&target_vol_pct=${targetVolPct}${forceRefresh ? "&force_refresh=true" : ""}`,
@@ -820,6 +842,34 @@ export const upsertCustomUniverse = (data: { name: string; csv_text?: string; sy
   fetchAPI(`/api/universes/custom`, { method: "POST", body: JSON.stringify(data) });
 export const deleteCustomUniverse = (slug: string) =>
   fetchAPI(`/api/universes/custom/${encodeURIComponent(slug)}`, { method: "DELETE" });
+
+// Unified 4-Gate Decision Desk
+export const getDecisionBoard = (
+  universe = "unified",
+  budget = 50000,
+  forceRefresh = false,
+) => {
+  const q = new URLSearchParams({
+    universe,
+    budget: String(budget),
+    ...(forceRefresh ? { force_refresh: "true" } : {}),
+  });
+  return fetchAPI(`/api/decision/board?${q.toString()}`, { timeoutMs: 60000 });
+};
+
+export const getSymbolDecision = (
+  symbol: string,
+  universe = "unified",
+  budget = 50000,
+  forceRefresh = false,
+) => {
+  const q = new URLSearchParams({
+    universe,
+    budget: String(budget),
+    ...(forceRefresh ? { force_refresh: "true" } : {}),
+  });
+  return fetchAPI(`/api/decision/symbol/${encodeURIComponent(symbol)}?${q.toString()}`, { timeoutMs: 30000 });
+};
 
 // WebSocket
 export function connectAnalysisWS<T = unknown>(taskId: string, onEvent: (event: T) => void): WebSocket {

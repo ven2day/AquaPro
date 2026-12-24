@@ -22,7 +22,7 @@ from fastapi.responses import JSONResponse, ORJSONResponse
 from contextlib import asynccontextmanager
 from backend.db import ensure_db, get_db
 from backend.auth import AuthMiddleware, allowed_origins
-from backend.routers import admin as admin_router, market_data, analysis, watchlist, strategies, performance, recommender, settings as settings_router, news as news_router, simulation as simulation_router, insights as insights_router, fii_dii as fii_dii_router, calendar as calendar_router, concentration as concentration_router, daily_verdict as daily_verdict_router, signal_performance as signal_performance_router, regime as regime_router, shadow_trades as shadow_trades_router, memory as memory_router, auth as auth_router, equity_portfolio as equity_portfolio_router, positions as positions_router, telegram as telegram_router, aquapro as aquapro_router, dhan as dhan_router, kite as kite_router, auto_scanner as auto_scanner_router, orderblocks as orderblocks_router, universes as universes_router, predictor as predictor_router
+from backend.routers import admin as admin_router, market_data, analysis, watchlist, strategies, performance, recommender, settings as settings_router, news as news_router, simulation as simulation_router, insights as insights_router, fii_dii as fii_dii_router, calendar as calendar_router, concentration as concentration_router, daily_verdict as daily_verdict_router, decision as decision_router, signal_performance as signal_performance_router, regime as regime_router, shadow_trades as shadow_trades_router, memory as memory_router, auth as auth_router, equity_portfolio as equity_portfolio_router, positions as positions_router, telegram as telegram_router, aquapro as aquapro_router, dhan as dhan_router, kite as kite_router, auto_scanner as auto_scanner_router, orderblocks as orderblocks_router, universes as universes_router, predictor as predictor_router
 from backend.auto_scanner import start_auto_scanner_loop, stop_auto_scanner_loop
 from backend.auto_sell import start_auto_sell_loop, stop_auto_sell_loop
 from backend.market_cache import start_live_cache_refresher, stop_live_cache_refresher
@@ -34,6 +34,7 @@ async def _run_staggered_warmup(spacing_seconds: float = 6.0) -> None:
     """Staggered, idempotent startup cache warmer spaced off boot & live-refresh ticks."""
     from backend.cyclical import _OPPORTUNITIES_CACHE, _SECTOR_ROTATION_CACHE, warm_cyclical_caches
     from backend.daily_verdict import _mem_get_verdict, compute_daily_verdict
+    from backend.decision_desk import _mem_get as _mem_get_decision, build_decision_board
     from backend.fast_store import fast_get
     from backend import nse_delivery
     from backend.recommender import recommend
@@ -66,6 +67,10 @@ async def _run_staggered_warmup(spacing_seconds: float = 6.0) -> None:
         (
             lambda: bool(_mem_get_verdict("daily_verdict:unified") or fast_get("daily_verdict:unified")),
             lambda: compute_daily_verdict(universe="unified"),
+        ),
+        (
+            lambda: _mem_get_decision("decision_board:v1:unified:50000") is not None,
+            lambda: build_decision_board(universe="unified", budget=50000.0, force_refresh=False),
         ),
         (
             lambda: fast_get(f"ob_terminal_base:{unified_slug}:1d:1") is not None,
@@ -298,6 +303,7 @@ app.include_router(fii_dii_router.router)
 app.include_router(calendar_router.router)
 app.include_router(concentration_router.router)
 app.include_router(daily_verdict_router.router)
+app.include_router(decision_router.router)
 app.include_router(signal_performance_router.router)
 app.include_router(signal_performance_router.legacy_redirect_router)
 app.include_router(regime_router.router)

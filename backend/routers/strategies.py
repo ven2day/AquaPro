@@ -1,6 +1,6 @@
 """Strategy endpoints — Support/Resistance, Pivot Points, and strategy-based signals."""
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, HTTPException, Query
 import os
 import pandas as pd
 from backend.market_cache import get_history, get_history_meta, is_nse_open
@@ -291,8 +291,13 @@ def run_seasonal_backtest(
     years: int = Query(5),
 ):
     """Backtest a seasonal buy/sell strategy. FREE — no AI cost, pure price math."""
-    buy = [int(m.strip()) for m in buy_months.split(",")]
-    sell = [int(m.strip()) for m in sell_months.split(",")]
+    try:
+        buy = [int(m.strip()) for m in buy_months.split(",") if m.strip()]
+        sell = [int(m.strip()) for m in sell_months.split(",") if m.strip()]
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="buy_months and sell_months must be comma-separated integers 1-12") from exc
+    if not buy or not sell or any(m < 1 or m > 12 for m in buy + sell):
+        raise HTTPException(status_code=400, detail="buy_months and sell_months must contain valid month numbers 1-12")
     return backtest_seasonal_strategy(ticker, buy, sell, years)
 
 

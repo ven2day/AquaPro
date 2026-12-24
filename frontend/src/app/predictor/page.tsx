@@ -13,6 +13,7 @@ import { useRecommendationWorkflowStore } from "@/lib/store";
 import { GlobalUniverseBar } from "@/components/GlobalUniverseBar";
 import { TickerSearch } from "@/components/TickerSearch";
 import { PositionSizeCalculator } from "@/components/PositionSizeCalculator";
+import { useVisibleInterval } from "@/hooks/useVisibleInterval";
 import {
   UnifiedQuantBrain,
   type UnifiedQuantPayload,
@@ -254,18 +255,21 @@ function PredictorPageInner() {
   const loadSymbolAll = useCallback(
     async (
       targetSym: string,
-      opts?: { h?: 5 | 10 | 20; m?: "trades" | "all_bars"; forceRefresh?: boolean },
+      opts?: { h?: 5 | 10 | 20; m?: "trades" | "all_bars"; forceRefresh?: boolean; silent?: boolean },
     ) => {
       const clean = targetSym.trim().toUpperCase();
       if (!clean) return;
       const h = opts?.h ?? horizon;
       const m = opts?.m ?? mode;
-      setSymbolInput(clean);
-      setActiveSymbol(clean);
-      workflow.setSelectedTicker(clean);
-      setLoadingUnified(true);
-      setUnifiedError(null);
-      setLoadingPred(true);
+      const silent = Boolean(opts?.silent);
+      if (!silent) {
+        setSymbolInput(clean);
+        setActiveSymbol(clean);
+        workflow.setSelectedTicker(clean);
+        setLoadingUnified(true);
+        setUnifiedError(null);
+        setLoadingPred(true);
+      }
 
       try {
         const [uniRes, mlRes] = await Promise.all([
@@ -275,12 +279,16 @@ function PredictorPageInner() {
         setUnifiedData(uniRes);
         if (mlRes) setSwingPred(mlRes);
       } catch (err) {
-        const msg = errorMessage(err, `Failed to load unified models for ${clean}`);
-        setUnifiedError(msg);
-        toast.error(msg);
+        if (!silent) {
+          const msg = errorMessage(err, `Failed to load unified models for ${clean}`);
+          setUnifiedError(msg);
+          toast.error(msg);
+        }
       } finally {
-        setLoadingUnified(false);
-        setLoadingPred(false);
+        if (!silent) {
+          setLoadingUnified(false);
+          setLoadingPred(false);
+        }
       }
     },
     [horizon, mode, workflow],
@@ -317,6 +325,21 @@ function PredictorPageInner() {
   useEffect(() => {
     void fetchTopSetups(universe);
   }, [universe, fetchTopSetups]);
+
+  useVisibleInterval(() => {
+    void fetchTopSetups(universe);
+    if (activeSymbol) void loadSymbolAll(activeSymbol, { silent: true });
+  }, 30_000);
+
+  useEffect(() => {
+    const onRefreshed = () => {
+      void fetchTopSetups(universe);
+      void fetchScorecard();
+      if (activeSymbol) void loadSymbolAll(activeSymbol, { silent: true });
+    };
+    window.addEventListener("aquapro:data-refreshed", onRefreshed);
+    return () => window.removeEventListener("aquapro:data-refreshed", onRefreshed);
+  }, [universe, activeSymbol, fetchTopSetups, fetchScorecard, loadSymbolAll]);
 
   const handleRetrain = async () => {
     setTrainingModel(true);
@@ -474,6 +497,7 @@ function PredictorPageInner() {
             </div>
           ) : unifiedData ? (
             <UnifiedQuantBrain
+              key={unifiedData.symbol}
               data={unifiedData}
               periodKey={periodKey}
               onPeriodChange={setPeriodKey}

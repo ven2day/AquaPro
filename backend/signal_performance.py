@@ -574,7 +574,8 @@ def apply_tuned_weights(
             continue
         if only_keys is not None and s["weight_key"] not in only_keys:
             continue
-        if s["delta"] == 0:
+        cur_live = float(new_weights.get(s["weight_key"], s["current_weight"]))
+        if abs(float(s["suggested_weight"]) - cur_live) < 0.05:
             continue
         new_weights[s["weight_key"]] = s["suggested_weight"]
         applied.append({
@@ -718,6 +719,9 @@ def apply_regime_weights(
         applied_per_regime[regime] = []
         regime_dict = new_regime_weights.setdefault(regime, {})
         for key, info in overrides.items():
+            cur_r = regime_dict.get(key)
+            if cur_r is not None and abs(float(info["suggested"]) - float(cur_r)) < 0.05:
+                continue
             regime_dict[key] = info["suggested"]
             applied_per_regime[regime].append({
                 "key": key, "to": info["suggested"], "delta": info["delta"],
