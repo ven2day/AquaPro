@@ -8,8 +8,9 @@ import yfinance as yf
 import uuid
 from datetime import datetime, timedelta, date
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from backend.market_cache import get_history, is_bar_forming, prefetch_histories
+from backend.market_cache import get_cached_history_only, get_history, is_bar_forming, prefetch_histories
 from backend.orderblocks import locate_actionable_order_block
+from backend.signal_primitives import compute_atr14
 from tradingagents.utils.ticker import InvalidTickerError, normalize_ticker
 
 _ORIG_YF_TICKER = yf.Ticker
@@ -18,6 +19,7 @@ from backend.scanner import UNIVERSES
 from backend.db import (
     add_paper_trade,
     list_paper_trades,
+    update_paper_trade_current_prices,
     update_paper_trade_prices,
     update_paper_trade_status,
     save_recommender_backtest_row,
@@ -77,19 +79,78 @@ def open_paper_trade(
     stop_loss: float | None = None,
     target_1: float | None = None,
     target_2: float | None = None,
+    quantity: int | None = None,
+    capital_inr: float | None = None,
     notes: str = None,  # type: ignore[assignment]  # TODO: fix pre-existing mypy error
 ) -> dict:
     """Open a new paper trade at current market price for a given timeframe (1d, 4h, or 2h)."""
     tf = _normalize_timeframe(timeframe)
     symbol = normalize_ticker(ticker)
-    current_price, err = _fetch_latest_close(symbol, timeframe=tf)
-    if err or current_price is None:
-        return {"ok": False, "error": err or f"No price data for {symbol}"}
+    hist_df = None
+    if getattr(yf, "Ticker", None) is _ORIG_YF_TICKER:
+        try:
+            hist_df = get_history(symbol, period="3mo" if tf in ("2h", "4h") else "3mo", interval=tf)
+            if hist_df is None or hist_df.empty:
+                hist_df = get_history(symbol, period="5d")
+        except Exception:
+            hist_df = None
 
-    # Determine direction from signal
+    current_price: float | None = None
+    if hist_df is not None and not hist_df.empty:
+        current_price = float(hist_df.iloc[-1]["Close"])
+    else:
+        current_price, err = _fetch_latest_close(symbol, timeframe=tf)
+        if err or current_price is None:
+            return {"ok": False, "error": err or f"No price data for {symbol}"}
+
+    entry_px = round(float(current_price), 2)
     direction = "SHORT" if signal and signal.upper() in ("SELL", "STRONG SELL", "UNDERWEIGHT", "SHORT") else "LONG"
 
-    # Auto-populate strategy name from source if not given
+    # Compute share quantity & capital allocation
+    if quantity is not None and int(quantity) >= 1:
+        qty = int(quantity)
+    elif capital_inr is not None and float(capital_inr) > 0 and entry_px > 0:
+        qty = max(1, int(float(capital_inr) // entry_px))
+    else:
+        qty = 1
+    cap_val = round(qty * entry_px, 2)
+
+    # Auto-derive ATR risk brackets if SL/Targets not explicitly provided
+    eff_sl = stop_loss
+    eff_t1 = target_1
+    eff_t2 = target_2
+    if eff_sl is None or eff_t1 is None:
+        atr14 = entry_px * 0.02
+        if hist_df is not None and len(hist_df) >= 15:
+            try:
+                atr_val = compute_atr14(
+                    hist_df["High"].to_numpy(dtype=float),
+                    hist_df["Low"].to_numpy(dtype=float),
+                    hist_df["Close"].to_numpy(dtype=float),
+                    period=14,
+                )
+                if atr_val > 0 and math.isfinite(atr_val):
+                    atr14 = float(atr_val)
+            except Exception:
+                pass
+        risk = max(1.5 * atr14, entry_px * 0.015)
+        if direction == "LONG":
+            if eff_sl is None:
+                eff_sl = round(max(0.05, entry_px - risk), 2)
+            r_unit = max(entry_px - float(eff_sl), entry_px * 0.008)
+            if eff_t1 is None:
+                eff_t1 = round(entry_px + 1.5 * r_unit, 2)
+            if eff_t2 is None:
+                eff_t2 = round(entry_px + 2.5 * r_unit, 2)
+        else:
+            if eff_sl is None:
+                eff_sl = round(entry_px + risk, 2)
+            r_unit = max(float(eff_sl) - entry_px, entry_px * 0.008)
+            if eff_t1 is None:
+                eff_t1 = round(max(0.05, entry_px - 1.5 * r_unit), 2)
+            if eff_t2 is None:
+                eff_t2 = round(max(0.05, entry_px - 2.5 * r_unit), 2)
+
     if not strategy:
         strategy = SOURCE_STRATEGY_MAP.get(source, source)
 
@@ -104,10 +165,13 @@ def open_paper_trade(
         "confidence": confidence,
         "success_probability": success_probability,
         "triggered_signals": triggered_signals,
-        "entry_price": round(current_price, 2),
-        "stop_loss": stop_loss,
-        "target_1": target_1,
-        "target_2": target_2,
+        "entry_price": entry_px,
+        "quantity": qty,
+        "capital_inr": cap_val,
+        "current_price": entry_px,
+        "stop_loss": eff_sl,
+        "target_1": eff_t1,
+        "target_2": eff_t2,
         "notes": notes,
     })
 
@@ -117,7 +181,12 @@ def open_paper_trade(
         "ticker": ticker.upper(),
         "direction": direction,
         "timeframe": tf,
-        "entry_price": round(current_price, 2),
+        "entry_price": entry_px,
+        "quantity": qty,
+        "capital_inr": cap_val,
+        "stop_loss": eff_sl,
+        "target_1": eff_t1,
+        "target_2": eff_t2,
         "strategy": strategy,
     }
 
@@ -140,15 +209,19 @@ def close_paper_trade(trade_id: int) -> dict:
     multiplier = 1 if direction == "LONG" else -1
     pnl_pct = round(multiplier * (current_price - entry) / entry * 100, 2) if entry else 0
 
-    # Update the trade — store close price in notes
+    # Update the trade with structured close fields (and preserve legacy close summary in notes)
     with get_db() as conn:
         conn.execute(
             """UPDATE paper_trades SET
                 status = 'manually_closed',
+                current_price = ?,
+                close_price = ?,
+                closed_pnl_pct = ?,
+                closed_at = datetime('now'),
                 notes = COALESCE(notes, '') || '\nClosed at Rs.' || ? || ' on ' || date('now') || '. P&L: ' || ? || '%',
                 updated_at = datetime('now')
                WHERE id = ?""",
-            (current_price, pnl_pct, trade_id),
+            (current_price, current_price, pnl_pct, current_price, pnl_pct, trade_id),
         )
 
     # Also refresh any pending horizon prices
@@ -222,6 +295,25 @@ def refresh_paper_trade_prices(trade_id: int = None) -> dict:  # type: ignore[as
             except Exception:
                 pass
 
+    # Batch-fetch live/latest closes for active trades in parallel (not one by one)
+    active_trades = [t for t in all_trades if t["status"] == "active"]
+    if active_trades and getattr(yf, "Ticker", None) is _ORIG_YF_TICKER:
+        try:
+            active_syms = list({normalize_ticker(t["ticker"]) for t in active_trades})
+            prefetched = prefetch_histories(active_syms, period="1mo", interval="1d", max_workers=6, force_refresh=False)
+            live_updates: dict[int, float] = {}
+            for tr in active_trades:
+                try:
+                    sym = normalize_ticker(tr["ticker"])
+                except InvalidTickerError:
+                    continue
+                df_p = prefetched.get(sym)
+                if df_p is not None and not df_p.empty:
+                    live_updates[tr["id"]] = round(float(df_p["Close"].iloc[-1]), 2)
+            update_paper_trade_current_prices(live_updates)
+        except Exception:
+            pass
+
     updated_count = 0
     for trade in trades:
         try:
@@ -272,9 +364,70 @@ def refresh_paper_trade_prices(trade_id: int = None) -> dict:  # type: ignore[as
     }
 
 
+def _cached_price_for_trade(ticker: str, fallback: float | None) -> float | None:
+    """Fast non-blocking RAM/DB lookup for mark-to-market live price without network calls."""
+    try:
+        sym = normalize_ticker(ticker)
+        df = get_cached_history_only(sym, period="1y", interval="1d")
+        if df is None or df.empty:
+            df = get_cached_history_only(sym, period="1mo", interval="1d")
+        if df is not None and not df.empty:
+            val = float(df["Close"].iloc[-1])
+            if math.isfinite(val) and val > 0:
+                return round(val, 2)
+    except Exception:
+        pass
+    return round(float(fallback), 2) if fallback is not None else None
+
+
+def enrich_paper_trades(trades: list[dict], *, use_cached_live: bool = True) -> list[dict]:
+    """Attach mark-to-market `current_price`, `live_pnl_pct`, `live_pnl_inr`, and SL/T1 progress cleanly."""
+    cached_px_map: dict[str, float | None] = {}
+    out: list[dict] = []
+    for raw in trades:
+        tr = dict(raw)
+        entry = float(tr.get("entry_price") or 0.0)
+        qty = max(1, int(tr.get("quantity") or 1))
+        tr["quantity"] = qty
+        cap = float(tr.get("capital_inr") or (qty * entry if entry > 0 else 0.0))
+        tr["capital_inr"] = round(cap, 2)
+        direction = str(tr.get("direction") or "LONG").upper()
+        mult = -1.0 if direction == "SHORT" else 1.0
+        status = str(tr.get("status") or "active")
+
+        if status == "active":
+            cur = tr.get("current_price")
+            if use_cached_live:
+                tkr = str(tr.get("ticker") or "")
+                if tkr not in cached_px_map:
+                    cached_px_map[tkr] = _cached_price_for_trade(tkr, cur or entry)
+                cur = cached_px_map[tkr] or cur or entry
+            else:
+                cur = cur or entry
+            cur_f = round(float(cur), 2) if cur is not None else round(entry, 2)
+            tr["current_price"] = cur_f
+            pnl_pct = round(mult * (cur_f - entry) / entry * 100.0, 2) if entry > 0 else 0.0
+            pnl_inr = round(mult * (cur_f - entry) * qty, 2)
+            tr["live_pnl_pct"] = pnl_pct
+            tr["live_pnl_inr"] = pnl_inr
+        else:
+            close_px = tr.get("close_price") or tr.get("price_30d") or tr.get("price_15d") or tr.get("price_10d") or tr.get("price_5d") or tr.get("price_3d") or tr.get("price_1d") or tr.get("current_price") or entry
+            close_f = round(float(close_px), 2) if close_px is not None else round(entry, 2)
+            tr["close_price"] = close_f
+            tr["current_price"] = close_f
+            c_pct = tr.get("closed_pnl_pct")
+            if c_pct is None and entry > 0:
+                c_pct = round(mult * (close_f - entry) / entry * 100.0, 2)
+            tr["closed_pnl_pct"] = c_pct
+            tr["live_pnl_pct"] = c_pct
+            tr["live_pnl_inr"] = round(mult * (close_f - entry) * qty, 2)
+        out.append(tr)
+    return out
+
+
 def paper_trading_stats() -> dict:
-    """Aggregate stats across all paper trades (+1d/+3d/+5d/+10d/+15d/+30d)."""
-    trades = list_paper_trades()
+    """Aggregate stats across all paper trades (+1d/+3d/+5d/+10d/+15d/+30d + live MTM summary)."""
+    trades = enrich_paper_trades(list_paper_trades())
 
     def compute_stats(horizon: str):
         key = f"pnl_{horizon}_pct"
@@ -291,10 +444,29 @@ def paper_trading_stats() -> dict:
             "worst": round(min(t[key] for t in valid), 2),
         }
 
+    active_list = [t for t in trades if t["status"] == "active"]
+    closed_list = [t for t in trades if t["status"] != "active"]
+    deployed = round(sum(float(t.get("capital_inr") or 0.0) for t in active_list), 2)
+    unrl_inr = round(sum(float(t.get("live_pnl_inr") or 0.0) for t in active_list), 2)
+    unrl_pct = round((unrl_inr / deployed * 100.0), 2) if deployed > 0 else 0.0
+    real_inr = round(sum(float(t.get("live_pnl_inr") or 0.0) for t in closed_list), 2)
+    closed_wins = sum(1 for t in closed_list if float(t.get("live_pnl_pct") or 0.0) > 0.0)
+    closed_wr = round((closed_wins / len(closed_list) * 100.0), 1) if closed_list else 0.0
+
     return {
         "total_trades": len(trades),
-        "active": sum(1 for t in trades if t["status"] == "active"),
+        "active": len(active_list),
         "expired": sum(1 for t in trades if t["status"] == "expired"),
+        "live_summary": {
+            "active_count": len(active_list),
+            "closed_count": len(closed_list),
+            "capital_deployed_inr": deployed,
+            "unrealized_pnl_inr": unrl_inr,
+            "unrealized_pnl_pct": unrl_pct,
+            "realized_pnl_inr": real_inr,
+            "net_pnl_inr": round(unrl_inr + real_inr, 2),
+            "closed_win_rate": closed_wr,
+        },
         "horizon_1d": compute_stats("1d"),
         "horizon_3d": compute_stats("3d"),
         "horizon_5d": compute_stats("5d"),

@@ -55,7 +55,7 @@ def scan_support_resistance_universe(
     bottom_only: bool = Query(False, description="When true, return only true bottom support setups (hide mid-range/sideways)"),
     sort_by: str = Query("buy_score", description="buy_score, bottom_score, dist_bottom, dist_1y_low, dist_support, upside_r1, rr_ratio, support_strength, shares_affordable, price, change_pct, ticker, sector"),
     order: str = Query("desc", description="asc or desc"),
-    verdict: str = Query("ALL", description="ALL, BOTTOM_BUY, BUY_NOW, NEAR_SUPPORT, or WAIT_PULLBACK"),
+    verdict: str = Query("ALL", description="ALL, BOTTOM_BUY, CONFIRMED_BOTTOM, PULLBACK_BUY, WATCH_FLOOR, FALLING_KNIFE, BUY_NOW, NEAR_SUPPORT, or WAIT_PULLBACK"),
     sector: str = Query("ALL", description="Sector filter or ALL"),
     force_refresh: bool = Query(False),
 ):

@@ -91,6 +91,15 @@ _UNIVERSE_AUDIT_CACHE: dict[tuple[str, int, str], tuple[float, dict[str, Any]]] 
 _AUDIT_TTL_SEC = 900.0
 
 
+def _effective_audit_ttl_sec() -> float:
+    try:
+        from backend.market_cache import is_nse_open
+
+        return max(_AUDIT_TTL_SEC, 600.0 if is_nse_open() else 7200.0)
+    except Exception:
+        return max(_AUDIT_TTL_SEC, 3600.0)
+
+
 def _clean_base_symbol(ticker: str) -> str:
     s = str(ticker or "").strip().upper()
     for sfx in (".NS", ".BO", "-EQ", "-BE"):
@@ -1335,8 +1344,8 @@ def audit_symbol_signal_accuracy(
 
 
 _WARMING_UNIVERSE_KEYS: set[tuple[str, int, str]] = set()
-_UNIVERSE_DISK_TTL_SEC = 7200
-_SYNC_COLD_CAP = 80
+_UNIVERSE_DISK_TTL_SEC = 14400
+_SYNC_COLD_CAP = 20
 
 
 def audit_universe_signal_accuracy(
@@ -1365,10 +1374,11 @@ def audit_universe_signal_accuracy(
     disk_key = f"symbol_audit:univ:v2:{eff_universe}:{eff_horizon}:{eff_mode}"
     now_mono = time.monotonic()
 
+    ttl_sec = _effective_audit_ttl_sec()
     if not force_refresh:
         with _AUDIT_CACHE_LOCK:
             cached = _UNIVERSE_AUDIT_CACHE.get(cache_key)
-            if cached and (now_mono - cached[0]) < _AUDIT_TTL_SEC:
+            if cached and (now_mono - cached[0]) < ttl_sec:
                 if not cached[1].get("partial") or not full_scan:
                     return cached[1]
         if not os.environ.get("PYTEST_CURRENT_TEST"):
@@ -1661,7 +1671,7 @@ def audit_universe_signal_accuracy(
 
 def warm_universe_audit_cache() -> None:
     """Startup background warmer so large universes (`unified`, `nifty100_plus_csv`) load instantaneously."""
-    for u in ("nifty100_plus_csv", "unified"):
+    for u in ("unified", "nifty100_plus_csv"):
         try:
             audit_universe_signal_accuracy(u, horizon=10, mode="trades", full_scan=True)
         except Exception:

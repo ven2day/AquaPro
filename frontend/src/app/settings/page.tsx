@@ -37,8 +37,8 @@ export default function SettingsPage() {
 
   if (!config) {
     return (
-      <div className="p-5 max-w-7xl mx-auto">
-        <p className="text-sm text-muted-foreground">Loading settings...</p>
+      <div className="p-3.5 max-w-[1720px] mx-auto">
+        <p className="text-xs font-mono text-muted-foreground">Loading settings...</p>
       </div>
     );
   }
@@ -56,19 +56,22 @@ export default function SettingsPage() {
   ];
 
   return (
-    <div className="p-4 sm:p-5 space-y-3.5 max-w-7xl mx-auto">
-      {/* Compact Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-bold tracking-tight">Settings</h1>
-          <p className="text-xs text-muted-foreground">
-            LLM key &amp; models, AI Ops budget, and runtime guardrails
-          </p>
+    <div className="p-2.5 sm:p-3.5 space-y-2.5 max-w-[1720px] mx-auto">
+      {/* Compact Terminal Header */}
+      <div className="rounded-md border border-border/80 bg-card/95 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <ShieldCheck className="h-4 w-4 text-primary shrink-0" />
+          <h1 className="text-sm font-bold uppercase tracking-wider font-mono">
+            System Settings &amp; AI Ops
+          </h1>
         </div>
+        <span className="text-[10px] font-mono text-muted-foreground hidden md:inline">
+          LLM keys · AI budget ledger · broker setup · guardrails
+        </span>
       </div>
 
       {/* Top Row: Models & Keys (left) + Runtime Configuration (right) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-stretch">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-stretch">
         <div className="lg:col-span-7">
           <LLMSettings />
         </div>
@@ -113,7 +116,7 @@ export default function SettingsPage() {
         <button
           type="button"
           onClick={() => setShowCostGuide((v) => !v)}
-          className="w-full flex items-center justify-between gap-3 px-6 py-3 text-left hover:bg-muted/20 transition-colors rounded-xl"
+          className="w-full flex items-center justify-between gap-3 px-3 py-2 text-left hover:bg-muted/20 transition-colors rounded-md"
         >
           <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
             <span className="text-sm font-semibold">Gemini API Cost Reference</span>

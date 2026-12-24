@@ -9,7 +9,6 @@ import {
   TrendingUp,
   AlertTriangle,
   ShieldX,
-  Loader2,
   CheckCircle2,
   XCircle,
   ChevronDown,
@@ -40,27 +39,31 @@ const verdictStyles: Record<string, {
   text: string;
   icon: LucideIcon;
   pillBg: string;
+  iconWrap: string;
 }> = {
   GREEN: {
-    bg: "!bg-gradient-to-br from-green-50 to-emerald-50 dark:from-green-950/50 dark:to-emerald-950/40",
-    border: "border-green-300 dark:border-green-800",
-    text: "text-green-800 dark:text-green-300",
+    bg: "bg-card/95",
+    border: "border-border border-l-4 border-l-emerald-500",
+    text: "text-emerald-600 dark:text-emerald-400",
     icon: TrendingUp,
-    pillBg: "bg-green-600",
+    pillBg: "bg-emerald-600",
+    iconWrap: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30",
   },
   YELLOW: {
-    bg: "!bg-gradient-to-br from-yellow-50 to-amber-50 dark:from-yellow-950/50 dark:to-amber-950/40",
-    border: "border-yellow-300 dark:border-yellow-800",
-    text: "text-yellow-900 dark:text-yellow-300",
+    bg: "bg-card/95",
+    border: "border-border border-l-4 border-l-amber-500",
+    text: "text-amber-600 dark:text-amber-400",
     icon: AlertTriangle,
-    pillBg: "bg-yellow-600",
+    pillBg: "bg-amber-600",
+    iconWrap: "bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30",
   },
   RED: {
-    bg: "!bg-gradient-to-br from-red-50 to-rose-50 dark:from-red-950/50 dark:to-rose-950/40",
-    border: "border-red-300 dark:border-red-800",
-    text: "text-red-900 dark:text-red-300",
+    bg: "bg-card/95",
+    border: "border-border border-l-4 border-l-rose-500",
+    text: "text-rose-600 dark:text-rose-400",
     icon: ShieldX,
-    pillBg: "bg-red-600",
+    pillBg: "bg-rose-600",
+    iconWrap: "bg-rose-500/15 text-rose-600 dark:text-rose-400 border border-rose-500/30",
   },
 };
 
@@ -103,10 +106,22 @@ export function DailyVerdict({ universe = "nifty100" }: { universe?: string }) {
 
   if (loading) {
     return (
-      <Card className="border border-border">
-        <CardContent className="px-3.5 py-2.5 flex items-center gap-2.5 text-xs text-muted-foreground">
-          <Loader2 className="h-4 w-4 animate-spin" />
-          Computing today&apos;s trading verdict ({universe.toUpperCase()})...
+      <Card className="py-0 border border-border border-l-4 border-l-muted-foreground/30">
+        <CardContent className="px-3.5 py-2.5 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 flex-1">
+            <div className="h-7 w-7 rounded-lg bg-muted animate-pulse shrink-0" />
+            <div className="space-y-1.5 flex-1 max-w-xl">
+              <div className="flex items-center gap-2">
+                <div className="h-3.5 w-24 rounded bg-muted animate-pulse" />
+                <div className="h-3.5 w-16 rounded bg-muted animate-pulse" />
+                <div className="h-3.5 w-48 rounded bg-muted animate-pulse hidden sm:block" />
+              </div>
+              <div className="h-3 w-64 rounded bg-muted/70 animate-pulse" />
+            </div>
+          </div>
+          <span className="text-[11px] font-mono text-muted-foreground shrink-0">
+            Computing {universe.toUpperCase()}…
+          </span>
         </CardContent>
       </Card>
     );
@@ -148,7 +163,7 @@ export function DailyVerdict({ universe = "nifty100" }: { universe?: string }) {
         {/* Compact single-strip header */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-start gap-2.5 min-w-0 flex-1">
-            <div className={`${style.pillBg} text-white rounded-lg p-1.5 shrink-0 mt-0.5`}>
+            <div className={`${style.iconWrap} rounded-lg p-1.5 shrink-0 mt-0.5`}>
               <Icon className="h-4 w-4" aria-hidden="true" />
             </div>
             <div className="min-w-0 flex-1">

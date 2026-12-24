@@ -103,6 +103,14 @@ export interface PaperTrade {
   // left in place, so check Array.isArray before reading it as a list.
   triggered_signals: TriggeredSignal[] | string | null;
   entry_price: number;
+  quantity?: number | null;
+  capital_inr?: number | null;
+  current_price?: number | null;
+  close_price?: number | null;
+  closed_pnl_pct?: number | null;
+  closed_at?: string | null;
+  live_pnl_pct?: number | null;
+  live_pnl_inr?: number | null;
   stop_loss?: number | null;
   target_1?: number | null;
   target_2?: number | null;
@@ -144,10 +152,22 @@ export interface HorizonStats {
 export type Horizon = "1d" | "3d" | "5d" | "10d" | "15d" | "30d";
 
 // GET /api/simulation/paper-trades/stats → paper_trading_stats()
+export interface PaperLiveSummary {
+  active_count: number;
+  closed_count: number;
+  capital_deployed_inr: number;
+  unrealized_pnl_inr: number;
+  unrealized_pnl_pct: number;
+  realized_pnl_inr: number;
+  net_pnl_inr: number;
+  closed_win_rate: number;
+}
+
 export type PaperTradingStats = {
   total_trades: number;
   active: number;
   expired: number;
+  live_summary?: PaperLiveSummary;
 } & Record<`horizon_${Horizon}`, HorizonStats>;
 
 // POST /api/simulation/paper-trades/refresh → refresh_paper_trade_prices()
@@ -578,98 +598,220 @@ export function SortableHead<K extends string>({
 
 export function PaperTradeRow({
   t,
+  selected = false,
+  onToggleSelect,
   showAllHorizons,
+  closing = false,
   onClose,
   onDelete,
   onInspectChart,
 }: {
   t: PaperTrade;
+  selected?: boolean;
+  onToggleSelect?: (id: number) => void;
   showAllHorizons: boolean;
+  closing?: boolean;
   onClose: (id: number) => void;
   onDelete: (id: number) => void;
   onInspectChart: (trade: PaperTrade) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const src = sourceConfig[t.source] || sourceConfig.manual;
   const tf = (t.timeframe || "1d").toUpperCase();
   const sigList = Array.isArray(t.triggered_signals) ? t.triggered_signals : [];
   const tags = inferStrategyTags(sigList);
   const effectiveSignal = t.signal || (t.direction === "SHORT" ? "SELL" : "BUY");
   const hasDetails = sigList.length > 0 || t.notes || t.strategy || t.stop_loss != null;
-  const colCount = showAllHorizons ? 14 : 11;
+  const colCount = showAllHorizons ? 15 : 10;
+
+  const qty = Math.max(1, Number(t.quantity || 1));
+  const curPx = t.status === "active"
+    ? (t.current_price ?? t.entry_price)
+    : (t.close_price ?? t.current_price ?? t.entry_price);
+  const cap = Number(t.capital_inr || qty * t.entry_price);
+  const livePct = t.live_pnl_pct ?? t.closed_pnl_pct ?? t.pnl_5d_pct ?? 0;
+  const liveInr = t.live_pnl_inr ?? (curPx - t.entry_price) * qty * (t.direction === "SHORT" ? -1 : 1);
+  const isPositive = livePct > 0;
+  const isNegative = livePct < 0;
+
+  // Compute progress between SL (0%) -> Target 1 (100%)
+  let bracketPct: number | null = null;
+  let bracketState: "AT TARGET" | "AT STOP" | "IN RANGE" | null = null;
+  if (t.stop_loss != null && t.target_1 != null && t.target_1 !== t.stop_loss) {
+    if (t.direction === "SHORT") {
+      bracketPct = Math.max(0, Math.min(100, ((t.stop_loss - curPx) / (t.stop_loss - t.target_1)) * 100));
+      if (curPx <= t.target_1) bracketState = "AT TARGET";
+      else if (curPx >= t.stop_loss) bracketState = "AT STOP";
+      else bracketState = "IN RANGE";
+    } else {
+      bracketPct = Math.max(0, Math.min(100, ((curPx - t.stop_loss) / (t.target_1 - t.stop_loss)) * 100));
+      if (curPx >= t.target_1) bracketState = "AT TARGET";
+      else if (curPx <= t.stop_loss) bracketState = "AT STOP";
+      else bracketState = "IN RANGE";
+    }
+  }
 
   return (
     <>
-      <TableRow className="hover:bg-muted/30">
-        <TableCell>
-          {hasDetails && (
-            <button
-              type="button"
-              onClick={() => setExpanded(!expanded)}
-              aria-label={`Toggle details for ${t.ticker}`}
-              aria-expanded={expanded}
-              className="text-muted-foreground hover:text-foreground"
-            >
-              {expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-            </button>
-          )}
-        </TableCell>
-        <TableCell className="text-xs whitespace-nowrap text-muted-foreground">{t.entry_date}</TableCell>
-        <TableCell>
-          <div className="flex items-center gap-1.5">
-            <span className="font-semibold text-sm">{t.ticker}</span>
-            <Badge variant="outline" className="text-[10px] font-mono uppercase px-1.5 py-0">
-              {tf}
-            </Badge>
+      <TableRow className={`hover:bg-muted/35 transition-colors ${selected ? "bg-primary/5" : ""}`}>
+        <TableCell className="w-8 pr-1">
+          <div className="flex items-center gap-1">
+            {onToggleSelect && (
+              <input
+                type="checkbox"
+                checked={selected}
+                onChange={() => onToggleSelect(t.id)}
+                aria-label={`Select ${t.ticker}`}
+                className="h-3.5 w-3.5 rounded border-border accent-primary cursor-pointer"
+              />
+            )}
+            {hasDetails && (
+              <button
+                type="button"
+                onClick={() => setExpanded(!expanded)}
+                aria-label={`Toggle details for ${t.ticker}`}
+                aria-expanded={expanded}
+                className="text-muted-foreground hover:text-foreground"
+              >
+                {expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+              </button>
+            )}
           </div>
         </TableCell>
-        <TableCell>
-          <CanonicalSignalBadge direction={effectiveSignal} size="xs" />
+        <TableCell className="text-[11px] whitespace-nowrap text-muted-foreground font-mono">
+          {t.entry_date}
         </TableCell>
         <TableCell>
-          {tags.length > 0 ? (
-            <StrategyTagPills tags={tags} max={3} />
+          <div className="flex items-center gap-1.5">
+            <span className="font-semibold text-xs sm:text-sm">{t.ticker}</span>
+            <Badge variant="outline" className="text-[10px] font-mono uppercase px-1 py-0">
+              {tf}
+            </Badge>
+            <CanonicalSignalBadge direction={effectiveSignal} size="xs" />
+          </div>
+          <div className="text-[11px] text-muted-foreground truncate max-w-[180px] mt-0.5">
+            {tags.length > 0 ? tags.slice(0, 2).join(" · ") : (t.strategy || src.label)}
+          </div>
+        </TableCell>
+        <TableCell className="text-right text-xs font-mono tabular-nums whitespace-nowrap">
+          <div className="font-medium text-foreground">{qty} sh</div>
+          <div className="text-[10px] text-muted-foreground">₹{Math.round(cap).toLocaleString("en-IN")}</div>
+        </TableCell>
+        <TableCell className="text-right text-xs font-mono tabular-nums whitespace-nowrap">
+          <div className="text-muted-foreground">₹{t.entry_price.toLocaleString("en-IN", { maximumFractionDigits: 2 })}</div>
+          <div className={`font-semibold ${isPositive ? "text-emerald-600 dark:text-emerald-400" : isNegative ? "text-rose-600 dark:text-rose-400" : "text-foreground"}`}>
+            → ₹{curPx.toLocaleString("en-IN", { maximumFractionDigits: 2 })}
+          </div>
+        </TableCell>
+        <TableCell className="text-right whitespace-nowrap tabular-nums">
+          <div className={`text-xs sm:text-sm font-bold font-mono ${isPositive ? "text-emerald-600 dark:text-emerald-400" : isNegative ? "text-rose-600 dark:text-rose-400" : "text-muted-foreground"}`}>
+            {liveInr >= 0 ? "+" : "−"}₹{Math.abs(Math.round(liveInr)).toLocaleString("en-IN")}
+          </div>
+          <div className={`text-[11px] font-mono ${isPositive ? "text-emerald-600/90 dark:text-emerald-400/90" : isNegative ? "text-rose-600/90 dark:text-rose-400/90" : "text-muted-foreground"}`}>
+            {livePct >= 0 ? "+" : ""}{livePct.toFixed(2)}%
+          </div>
+        </TableCell>
+        <TableCell className="min-w-[135px]">
+          {t.stop_loss != null && t.target_1 != null && bracketPct != null ? (
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[10px] font-mono text-muted-foreground">
+                <span className="text-rose-500">SL ₹{t.stop_loss}</span>
+                {bracketState && bracketState !== "IN RANGE" ? (
+                  <span className={bracketState === "AT TARGET" ? "text-emerald-500 font-semibold" : "text-rose-500 font-semibold"}>
+                    {bracketState}
+                  </span>
+                ) : null}
+                <span className="text-emerald-500">T1 ₹{t.target_1}</span>
+              </div>
+              <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all ${
+                    bracketPct >= 75 ? "bg-emerald-500" : bracketPct <= 25 ? "bg-rose-500" : "bg-sky-500"
+                  }`}
+                  style={{ width: `${bracketPct}%` }}
+                />
+              </div>
+            </div>
           ) : (
-            <span className="text-xs text-muted-foreground">{src.label}</span>
+            <span className="text-[11px] text-muted-foreground font-mono">No bracket</span>
           )}
         </TableCell>
-        <TableCell className="text-right text-sm font-mono tabular-nums">₹{t.entry_price}</TableCell>
         {showAllHorizons && (
           <>
-            <TableCell className="text-right text-sm tabular-nums"><PnLCell value={t.pnl_1d_pct} /></TableCell>
-            <TableCell className="text-right text-sm tabular-nums"><PnLCell value={t.pnl_3d_pct} /></TableCell>
+            <TableCell className="text-right text-xs tabular-nums"><PnLCell value={t.pnl_1d_pct} /></TableCell>
+            <TableCell className="text-right text-xs tabular-nums"><PnLCell value={t.pnl_3d_pct} /></TableCell>
+            <TableCell className="text-right text-xs tabular-nums"><PnLCell value={t.pnl_5d_pct} /></TableCell>
+            <TableCell className="text-right text-xs tabular-nums"><PnLCell value={t.pnl_10d_pct} /></TableCell>
+            <TableCell className="text-right text-xs tabular-nums"><PnLCell value={t.pnl_15d_pct} /></TableCell>
+            <TableCell className="text-right text-xs tabular-nums"><PnLCell value={t.pnl_30d_pct} /></TableCell>
           </>
         )}
-        <TableCell className="text-right text-sm tabular-nums"><PnLCell value={t.pnl_5d_pct} /></TableCell>
-        {showAllHorizons && (
-          <TableCell className="text-right text-sm tabular-nums"><PnLCell value={t.pnl_10d_pct} /></TableCell>
-        )}
-        <TableCell className="text-right text-sm tabular-nums"><PnLCell value={t.pnl_15d_pct} /></TableCell>
-        <TableCell className="text-right text-sm tabular-nums"><PnLCell value={t.pnl_30d_pct} /></TableCell>
         <TableCell>
-          <Badge variant="outline" className="text-[10px] uppercase">
+          <Badge
+            variant="outline"
+            className={`text-[10px] uppercase font-mono ${
+              t.status === "active"
+                ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                : t.status === "manually_closed"
+                  ? "border-sky-500/35 bg-sky-500/10 text-sky-700 dark:text-sky-300"
+                  : "text-muted-foreground"
+            }`}
+          >
             {t.status === "manually_closed" ? "closed" : t.status}
           </Badge>
         </TableCell>
         <TableCell>
-          <div className="flex gap-1 justify-end">
+          <div className="flex gap-1 justify-end items-center">
             <Button
+              type="button"
               size="sm"
               variant="ghost"
-              className="h-6 w-6 p-0"
+              className="h-7 w-7 p-0"
               onClick={() => onInspectChart(t)}
-              title="View 2H / 4H / 1D bars"
+              title="Inspect candlestick chart + SL/T1 lines"
             >
               <CandlestickChart className="h-3.5 w-3.5" />
             </Button>
             {t.status === "active" && (
-              <Button size="sm" variant="ghost" className="h-6 w-6 p-0" onClick={() => onClose(t.id)} title="Close trade">
-                <X className="h-3.5 w-3.5" />
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={closing}
+                className="h-7 px-2 text-[11px] font-mono hover:border-amber-500/50 hover:text-amber-600"
+                onClick={() => onClose(t.id)}
+                title="Close paper trade at current market price"
+              >
+                {closing ? "Closing…" : "Exit"}
               </Button>
             )}
-            <Button size="sm" variant="ghost" className="h-6 w-6 p-0 text-red-600" onClick={() => onDelete(t.id)} title="Delete">
-              <Trash2 className="h-3.5 w-3.5" />
-            </Button>
+            {confirmDelete ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="destructive"
+                className="h-7 px-2 text-[11px]"
+                onClick={() => {
+                  setConfirmDelete(false);
+                  onDelete(t.id);
+                }}
+                onMouseLeave={() => setConfirmDelete(false)}
+              >
+                Confirm?
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="h-7 w-7 p-0 text-muted-foreground hover:text-rose-500"
+                onClick={() => setConfirmDelete(true)}
+                title="Delete trade"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </Button>
+            )}
           </div>
         </TableCell>
       </TableRow>

@@ -230,6 +230,15 @@ def compute_support_resistance_zones(
             max_bounce_pct = max(0.0, float((np.max(fwd_max_20[hit_idxs]) - lvl) / lvl * 100.0)) if lvl > 0 else 0.0
             prior_res_touches = int(np.sum((closes[hit_idxs] < lvl) & (highs[hit_idxs] >= lvl - cluster_tol)))
             prior_sup_touches = int(np.sum((closes[hit_idxs] > lvl) & (lows[hit_idxs] <= lvl + cluster_tol)))
+            bounce_decay = False
+            mature_hits = hit_idxs[hit_idxs <= max(0, n - 10)]
+            if mature_hits.size >= 3 and lvl > 0:
+                bounces = np.maximum(0.0, (fwd_max_20[mature_hits] - lvl) / lvl * 100.0)
+                half = mature_hits.size // 2
+                early_b = float(np.mean(bounces[:half]))
+                late_b = float(np.mean(bounces[half:]))
+                if early_b >= 4.0 and late_b < early_b * 0.65:
+                    bounce_decay = True
         else:
             touches = len(pts)
             weighted_score = float(len(pts)) * 0.5
@@ -238,6 +247,7 @@ def compute_support_resistance_zones(
             prior_res_touches = 0
             prior_sup_touches = 0
             max_bounce_pct = 0.0
+            bounce_decay = False
 
         confluences: list[str] = []
         if pivots:
@@ -298,6 +308,7 @@ def compute_support_resistance_zones(
             "side": "resistance" if is_resistance else "support",
             "range_position_pct": range_position_pct,
             "max_bounce_pct": round(max_bounce_pct, 2),
+            "bounce_decay": bounce_decay,
             "is_sideways_noise": is_sideways_noise,
             "is_bottom_floor": is_bottom_floor,
         })
@@ -364,10 +375,31 @@ def evaluate_bottom_support_setup(
     pivots: Optional[dict[str, float]] = None,
     order_blocks: Optional[list[dict[str, Any]]] = None,
     vp_metrics: Optional[dict[str, Any]] = None,
+    deliv_zscore: Optional[float] = None,
+    deliv_tag: Optional[str] = None,
+    sector_quadrant: Optional[str] = None,
+    hmm_state: Optional[str] = None,
+    mansfield_rs_pct: Optional[float] = None,
+    smc_event: Optional[str] = None,
+    bearish_news: bool = False,
+    earnings_soon: bool = False,
 ) -> dict[str, Any]:
-    """Identify true multi-month bottom support floors, rejecting mid-range shelves & sideways noise."""
+    """Identify true multi-month bottom support floors, rejecting mid-range shelves, sideways noise, and falling knives."""
+    from backend.signal_primitives import (
+        evaluate_bottom_turnaround,
+        evaluate_breakdown_risk,
+        evaluate_extension_gate,
+    )
+
+    opens_f = np.asarray(hist_full["Open"], dtype=float) if "Open" in hist_full.columns else np.asarray(hist_full["Close"], dtype=float)
     highs_f = np.asarray(hist_full["High"], dtype=float)
     lows_f = np.asarray(hist_full["Low"], dtype=float)
+    closes_f = np.asarray(hist_full["Close"], dtype=float)
+    vols_f = (
+        np.asarray(hist_full["Volume"].fillna(0), dtype=float)
+        if "Volume" in hist_full.columns
+        else np.zeros(len(closes_f), dtype=float)
+    )
     low_1y = float(np.min(lows_f))
     high_1y = float(np.max(highs_f))
     span_1y = max(high_1y - low_1y, 1e-9)
@@ -401,7 +433,29 @@ def evaluate_bottom_support_setup(
     in_bottom_zone = range_pos_1y_pct <= 35.0
     floor_held = dist_bottom_pct is not None and dist_bottom_pct >= -0.5
 
-    is_bottom_support = bool(
+    # Type B — Quality Uptrend Pullback: healthy stock near/above flat-or-rising 200 SMA, pulled back 8-20% off high onto SMA50/200/Bull OB
+    sma50 = float(np.mean(closes_f[-50:])) if len(closes_f) >= 50 else None
+    sma200 = float(np.mean(closes_f[-200:])) if len(closes_f) >= 200 else None
+    sma200_prev = float(np.mean(closes_f[-220:-20])) if len(closes_f) >= 220 else sma200
+    near_ma_support = bool(
+        (sma50 and sma50 > 0 and -2.0 <= (price - sma50) / sma50 * 100.0 <= 3.5)
+        or (sma200 and sma200 > 0 and -2.0 <= (price - sma200) / sma200 * 100.0 <= 3.5)
+    )
+    ob_support_hit = bool(
+        best_bull_ob
+        and not best_bull_ob.get("invalidated")
+        and float(best_bull_ob.get("dist_pct") or 99.0) <= 3.0
+    )
+    is_pullback_zone = bool(
+        (not is_sideways_flat)
+        and sma200 is not None
+        and price >= sma200 * 0.98
+        and (sma200_prev is None or sma200 >= sma200_prev * 0.99)
+        and (8.0 <= drawdown_1y_high_pct <= 24.0)
+        and (near_ma_support or ob_support_hit)
+    )
+
+    structural_bottom = bool(
         (not is_sideways_flat)
         and in_bottom_zone
         and bottom_floor is not None
@@ -411,8 +465,81 @@ def evaluate_bottom_support_setup(
         and (floor_range_pos_pct is not None and floor_range_pos_pct <= 30.0)
     )
 
+    # Three-layer checks: Extension (No-Top), Turnaround (Anti-Knife Confirmation), Breakdown Risk (Going-Lower)
+    ext_info = evaluate_extension_gate(
+        closes_f,
+        highs_f,
+        lows_f,
+        atr14=atr14,
+        rsi14=rsi14,
+        recent_high=float(np.max(highs_f[-61:-1])) if len(highs_f) >= 25 else None,
+        is_intraday=False,
+    )
+    turnaround = evaluate_bottom_turnaround(
+        opens_f,
+        highs_f,
+        lows_f,
+        closes_f,
+        vols_f,
+        floor_level=floor_lvl,
+        atr14=atr14,
+        deliv_zscore=deliv_zscore,
+        deliv_tag=deliv_tag,
+        best_bull_ob=best_bull_ob,
+        sector_quadrant=sector_quadrant,
+        hmm_state=hmm_state,
+        is_bottom_zone=structural_bottom,
+        is_pullback_zone=is_pullback_zone,
+        vol_ratio=vol_ratio,
+    )
+    breakdown_risk = evaluate_breakdown_risk(
+        opens_f,
+        highs_f,
+        lows_f,
+        closes_f,
+        vols_f,
+        floor_level=floor_lvl,
+        atr14=atr14,
+        rsi14=rsi14,
+        bounce_decay=bool(bottom_floor.get("bounce_decay")) if bottom_floor else False,
+        touches=int(bottom_floor.get("strength") or 0) if bottom_floor else 0,
+        deliv_zscore=deliv_zscore,
+        deliv_tag=deliv_tag,
+        smc_event=smc_event,
+        best_bull_ob=best_bull_ob,
+        sector_quadrant=sector_quadrant,
+        mansfield_rs_pct=mansfield_rs_pct,
+        hmm_state=hmm_state,
+        bearish_news=bearish_news,
+        earnings_soon=earnings_soon,
+        bullish_divergence=bool(turnaround.get("bullish_divergence")),
+        vol_ratio=vol_ratio,
+    )
+
+    is_falling_knife = breakdown_risk["grade"] == "FALLING_KNIFE"
+    is_bottom_support = bool(structural_bottom and not is_falling_knife)
+    is_confirmed_bottom = bool(is_bottom_support and turnaround["confirmed"] and not ext_info["is_extended"])
+    is_pullback_buy = bool(is_pullback_zone and turnaround["confirmed"] and not ext_info["is_extended"] and not is_falling_knife)
+
+    if is_falling_knife and (structural_bottom or in_bottom_zone):
+        entry_timing = "FALLING_KNIFE"
+    elif ext_info["is_extended"]:
+        entry_timing = "WAIT_PULLBACK"
+    elif is_confirmed_bottom:
+        entry_timing = "BOTTOM_CONFIRMED"
+    elif is_pullback_buy:
+        entry_timing = "PULLBACK_BUY"
+    elif is_bottom_support or is_pullback_zone:
+        entry_timing = "WATCH_FLOOR"
+    else:
+        entry_timing = "NEUTRAL"
+
     exclusion_reason: Optional[str] = None
-    if is_bottom_support:
+    if is_falling_knife and structural_bottom:
+        bottom_grade = "FALLING_KNIFE"
+        top_r = "; ".join(breakdown_risk["reasons"][:2]) or "High breakdown risk"
+        exclusion_reason = f"Falling knife risk ({breakdown_risk['score']:.0f}/100): {top_r}"
+    elif is_bottom_support:
         bottom_grade = "TRUE_BOTTOM"
     elif is_sideways_flat:
         bottom_grade = "SIDEWAYS"
@@ -479,10 +606,27 @@ def evaluate_bottom_support_setup(
         elif rr_ratio >= 1.4:
             b_score += 6.0
 
+        # Layer 2 & Layer 3 adjustments: reward confirmed reversals, penalize knife/fatigue risk
+        if turnaround["confirm_count"] >= 3:
+            b_score += 12.0
+        elif turnaround["confirm_count"] == 2:
+            b_score += 7.0
+        elif turnaround["confirm_count"] == 0:
+            b_score -= 10.0
+        if breakdown_risk["score"] >= 60.0:
+            b_score -= 35.0
+        elif breakdown_risk["score"] >= 35.0:
+            b_score -= 12.0
+        if bottom_floor.get("bounce_decay"):
+            b_score -= 10.0
+
     bottom_score = round(max(0.0, min(100.0, b_score)), 1)
 
     return {
         "is_bottom_support": is_bottom_support,
+        "is_confirmed_bottom": is_confirmed_bottom,
+        "is_pullback_buy": is_pullback_buy,
+        "entry_timing": entry_timing,
         "bottom_grade": bottom_grade,
         "bottom_score": bottom_score,
         "bottom_support": round(floor_lvl, 2) if floor_lvl is not None else None,
@@ -493,6 +637,9 @@ def evaluate_bottom_support_setup(
         "drawdown_1y_high_pct": drawdown_1y_high_pct,
         "low_1y": round(low_1y, 2),
         "high_1y": round(high_1y, 2),
+        "turnaround": turnaround,
+        "breakdown_risk": breakdown_risk,
+        "extension": ext_info,
         "is_sideways_or_midrange": bottom_grade in ("SIDEWAYS", "MID_RANGE"),
         "bottom_exclusion_reason": exclusion_reason,
     }

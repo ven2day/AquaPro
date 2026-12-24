@@ -23,11 +23,11 @@ export default function AnalysisDetailPage() {
   }, [params.id]);
 
   if (loading) {
-    return <div className="p-6"><p className="text-muted-foreground">Loading analysis...</p></div>;
+    return <div className="p-3.5 max-w-[1720px] mx-auto"><p className="text-xs font-mono text-muted-foreground">Loading analysis...</p></div>;
   }
 
   if (!result || !result.signal) {
-    return <div className="p-6"><p className="text-muted-foreground">Analysis not found or still in progress.</p></div>;
+    return <div className="p-3.5 max-w-[1720px] mx-auto"><p className="text-xs font-mono text-muted-foreground">Analysis not found or still in progress.</p></div>;
   }
 
   const reports: Record<string, string> = {};
@@ -40,11 +40,11 @@ export default function AnalysisDetailPage() {
   if (result.final_trade_decision) reports.final_trade_decision = result.final_trade_decision;
 
   return (
-    <div className="p-6 space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold">{result.ticker} Analysis</h1>
+    <div className="p-2.5 sm:p-3.5 space-y-2.5 max-w-[1720px] mx-auto">
+      <div className="rounded-md border border-border/80 bg-card/95 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 font-mono">
+        <h1 className="text-sm font-bold uppercase tracking-wider">{result.ticker} AI Debate &amp; Analysis</h1>
         {/* The URL's id is the task id; a result still held in backend memory has no task_id field. */}
-        <p className="text-sm text-muted-foreground">Date: {result.trade_date} | Task: {params.id}</p>
+        <p className="text-[10px] text-muted-foreground">DATE {result.trade_date} · TASK {params.id}</p>
       </div>
 
       <DecisionCard signal={result.signal} ticker={result.ticker} duration={result.duration_seconds} />

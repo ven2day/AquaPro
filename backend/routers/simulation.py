@@ -5,6 +5,7 @@ from pydantic import BaseModel
 from backend.simulation import (
     open_paper_trade,
     close_paper_trade as close_paper_trade_fn,
+    enrich_paper_trades,
     refresh_paper_trade_prices,
     paper_trading_stats,
     run_recommender_backtest,
@@ -14,6 +15,7 @@ from backend.simulation import (
     analyze_simulation_with_ai,
 )
 from backend.db import (
+    bulk_delete_paper_trades,
     list_paper_trades,
     update_paper_trade_status,
     delete_paper_trade,
@@ -37,7 +39,14 @@ class OpenTradeRequest(BaseModel):
     stop_loss: float | None = None
     target_1: float | None = None
     target_2: float | None = None
+    quantity: int | None = None
+    capital_inr: float | None = None
     notes: str | None = None
+
+
+class BulkDeleteTradesRequest(BaseModel):
+    ids: list[int] | None = None
+    status: str | None = None
 
 
 class SimulationAdvisorRequest(BaseModel):
@@ -65,15 +74,24 @@ def open_trade(req: OpenTradeRequest):
         stop_loss=req.stop_loss,
         target_1=req.target_1,
         target_2=req.target_2,
+        quantity=req.quantity,
+        capital_inr=req.capital_inr,
         notes=req.notes,  # type: ignore[arg-type]  # TODO: fix pre-existing mypy error
     )
 
 
 @router.get("/paper-trades")
 def list_trades(status: str | None = Query(None, description="active | expired | manually_closed")):
-    """List paper trades (optionally filter by status)."""
-    trades = list_paper_trades(status=status)
+    """List paper trades enriched with mark-to-market live price & P&L."""
+    trades = enrich_paper_trades(list_paper_trades(status=status))
     return {"trades": trades, "count": len(trades)}
+
+
+@router.post("/paper-trades/bulk-delete")
+def bulk_delete_trades(req: BulkDeleteTradesRequest):
+    """Bulk-delete paper trades by ID list or status ('closed', 'expired', 'manually_closed', 'active', 'all')."""
+    deleted = bulk_delete_paper_trades(ids=req.ids, status=req.status)
+    return {"ok": True, "deleted": deleted}
 
 
 @router.post("/paper-trades/refresh")

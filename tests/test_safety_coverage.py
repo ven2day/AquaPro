@@ -995,9 +995,10 @@ def test_market_cache_redis_resampling_and_freshness_paths(tmp_path, monkeypatch
             inc_i, _ = mc.get_history_meta("INFY", period="6mo", interval="1h", ttl_seconds=60)
             assert not inc_i.empty
         # Large gap (>30 days) falls through to full pull
+        idx_old = pd.bdate_range(end=mc.expected_previous_trading_day(datetime.now(mc.IST)) - timedelta(days=45), periods=200)
         old_200 = pd.DataFrame(
-            {"Open": np.full(200, 100.0), "High": np.full(200, 102.0), "Low": np.full(200, 99.0), "Close": np.full(200, 101.0), "Volume": np.full(200, 1000.0)},
-            index=pd.bdate_range(end=mc.expected_previous_trading_day(datetime.now(mc.IST)) - timedelta(days=45), periods=200),
+            {"Open": np.full(len(idx_old), 100.0), "High": np.full(len(idx_old), 102.0), "Low": np.full(len(idx_old), 99.0), "Close": np.full(len(idx_old), 101.0), "Volume": np.full(len(idx_old), 1000.0)},
+            index=idx_old,
         )
         mc._store_cached(("INFY.NS", "2y", "1d"), 1.0, old_200, source="yfinance")
         d_q_client.fetch_ohlcv_dataframe.return_value = df_long
@@ -1005,9 +1006,10 @@ def test_market_cache_redis_resampling_and_freshness_paths(tmp_path, monkeypatch
             full_pull, _ = mc.get_history_meta("INFY", period="2y", interval="1d", ttl_seconds=60)
             assert not full_pull.empty
         # Small 3-day gap exercises incremental delta backfill + merge + overlay (lines 1459-1510)
+        idx_gap3 = pd.bdate_range(end=mc.expected_previous_trading_day(datetime.now(mc.IST)) - timedelta(days=3), periods=200)
         gap3_200 = pd.DataFrame(
-            {"Open": np.full(200, 100.0), "High": np.full(200, 102.0), "Low": np.full(200, 99.0), "Close": np.full(200, 101.0), "Volume": np.full(200, 1000.0)},
-            index=pd.bdate_range(end=mc.expected_previous_trading_day(datetime.now(mc.IST)) - timedelta(days=3), periods=200),
+            {"Open": np.full(len(idx_gap3), 100.0), "High": np.full(len(idx_gap3), 102.0), "Low": np.full(len(idx_gap3), 99.0), "Close": np.full(len(idx_gap3), 101.0), "Volume": np.full(len(idx_gap3), 1000.0)},
+            index=idx_gap3,
         )
         mc._store_cached(("INFY.NS", "5y", "1d"), 1.0, gap3_200, source="yfinance")
         d_q_client.fetch_ohlcv_dataframe.side_effect = [pd.DataFrame(), df_long.tail(10)]

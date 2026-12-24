@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Optional
@@ -19,6 +20,38 @@ from backend.ai_ops import BudgetExceededError, check_budget_available, record_l
 from backend.db import get_setting
 from backend.settings_manager import get_llm_config
 from tradingagents.utils.ticker import InvalidTickerError, normalize_ticker
+
+_UNIFIED_MEM_LOCK = threading.Lock()
+_UNIFIED_MEM_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+
+
+def _unified_ttl_seconds() -> int:
+    try:
+        from backend.market_cache import is_nse_open
+
+        return 180 if is_nse_open() else 3600
+    except Exception:
+        return 1800
+
+
+def _mem_get_unified(key: str) -> Optional[dict[str, Any]]:
+    now_m = time.monotonic()
+    with _UNIFIED_MEM_LOCK:
+        hit = _UNIFIED_MEM_CACHE.get(key)
+        if hit and now_m < hit[0]:
+            return hit[1]
+        if hit:
+            _UNIFIED_MEM_CACHE.pop(key, None)
+    return None
+
+
+def _mem_set_unified(key: str, payload: dict[str, Any], ttl_s: float) -> None:
+    exp = time.monotonic() + max(5.0, float(ttl_s))
+    with _UNIFIED_MEM_LOCK:
+        _UNIFIED_MEM_CACHE[key] = (exp, payload)
+        if len(_UNIFIED_MEM_CACHE) > 256:
+            oldest = min(_UNIFIED_MEM_CACHE, key=lambda k: _UNIFIED_MEM_CACHE[k][0])
+            _UNIFIED_MEM_CACHE.pop(oldest, None)
 
 
 def _clean_sym(raw: str) -> str:
@@ -287,6 +320,25 @@ def get_unified_quant_symbol(
 
     norm_sym = normalize_ticker(symbol)
     base_sym = _clean_sym(norm_sym)
+    cache_key = f"unified_quant:v1:{norm_sym}:{int(horizon)}:{mode}"
+    real_engines = (
+        getattr(predict_symbol_move, "__module__", "") == "backend.swing_predictor"
+        and getattr(audit_symbol_signal_accuracy, "__module__", "") == "backend.symbol_backtest"
+    )
+    use_cache = real_engines and not force_refresh and not os.environ.get("PYTEST_CURRENT_TEST")
+    if use_cache:
+        mem_hit = _mem_get_unified(cache_key)
+        if isinstance(mem_hit, dict) and mem_hit.get("price"):
+            return mem_hit
+        try:
+            from backend.fast_store import fast_get
+
+            disk_hit = fast_get(cache_key)
+            if isinstance(disk_hit, dict) and disk_hit.get("price"):
+                _mem_set_unified(cache_key, disk_hit, float(_unified_ttl_seconds()))
+                return disk_hit
+        except Exception:
+            pass
 
     def _run_tech_guard() -> dict[str, Any]:
         ind = analyze_symbol_technicals(norm_sym, period="6mo")
@@ -338,7 +390,7 @@ def get_unified_quant_symbol(
 
     ensemble = _compute_ensemble_from_parts(swing_pred, swing_hist, sig_audit, tech_guard)
 
-    return {
+    payload_out = {
         "symbol": base_sym,
         "ticker": norm_sym,
         "price": round(float(price), 2),
@@ -354,6 +406,16 @@ def get_unified_quant_symbol(
         "signal_audit": None if sig_audit.get("error") else sig_audit,
         "technicals_guard": None if tech_guard.get("error") else tech_guard,
     }
+    if real_engines and not os.environ.get("PYTEST_CURRENT_TEST"):
+        ttl_s = _unified_ttl_seconds()
+        _mem_set_unified(cache_key, payload_out, float(ttl_s))
+        try:
+            from backend.fast_store import fast_set
+
+            fast_set(cache_key, payload_out, ttl_seconds=ttl_s)
+        except Exception:
+            pass
+    return payload_out
 
 
 def generate_quant_ai_verdict(

@@ -11,6 +11,7 @@ import logging
 import math
 import os
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from typing import Any, Optional
@@ -63,6 +64,39 @@ _TERMINAL_LOCKS_GUARD = threading.Lock()
 _TERMINAL_CACHE_LOCKS: dict[str, threading.Lock] = {}
 _BG_WARM_LOCK = threading.Lock()
 _BG_WARM_INFLIGHT: set[str] = set()
+_OB_MEM_LOCK = threading.Lock()
+_OB_MEM_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+
+
+def _ob_ttl_seconds(iv: str) -> int:
+    if is_market_open():
+        return 180
+    return 3600 if iv == "1d" else 1800
+
+
+def _mem_get_ob(cache_key: str) -> Optional[dict[str, Any]]:
+    now_m = time.monotonic()
+    with _OB_MEM_LOCK:
+        hit = _OB_MEM_CACHE.get(cache_key)
+        if hit and now_m < hit[0]:
+            return hit[1]
+        if hit:
+            _OB_MEM_CACHE.pop(cache_key, None)
+    return None
+
+
+def _mem_set_ob(cache_key: str, payload: dict[str, Any], ttl_seconds: float) -> None:
+    exp = time.monotonic() + max(5.0, float(ttl_seconds))
+    with _OB_MEM_LOCK:
+        _OB_MEM_CACHE[cache_key] = (exp, payload)
+        if len(_OB_MEM_CACHE) > 64:
+            oldest = min(_OB_MEM_CACHE, key=lambda k: _OB_MEM_CACHE[k][0])
+            _OB_MEM_CACHE.pop(oldest, None)
+
+
+def _mem_pop_ob(cache_key: str) -> None:
+    with _OB_MEM_LOCK:
+        _OB_MEM_CACHE.pop(cache_key, None)
 
 
 def _get_terminal_lock(cache_key: str) -> threading.Lock:
@@ -108,6 +142,7 @@ def _schedule_ob_bg_warm(
             try:
                 from backend.fast_store import fast_invalidate
 
+                _mem_pop_ob(cache_key)
                 fast_invalidate(cache_key)
             except Exception:
                 pass
@@ -524,14 +559,24 @@ def get_orderblock_terminal(
     cached_base = None
     use_fast_cache = real_mc and not os.environ.get("PYTEST_CURRENT_TEST")
     if use_fast_cache and not force_refresh:
-        from backend.fast_store import fast_get
-        cached_base = fast_get(cache_key)
+        cached_base = _mem_get_ob(cache_key)
+        if not (isinstance(cached_base, dict) and isinstance(cached_base.get("raw_items"), list)):
+            from backend.fast_store import fast_get
+
+            cached_base = fast_get(cache_key)
+            if isinstance(cached_base, dict) and isinstance(cached_base.get("raw_items"), list):
+                _mem_set_ob(cache_key, cached_base, float(_ob_ttl_seconds(iv)))
 
     if not (isinstance(cached_base, dict) and isinstance(cached_base.get("raw_items"), list)):
         with _get_terminal_lock(cache_key):
             if use_fast_cache and not force_refresh:
-                from backend.fast_store import fast_get
-                cached_base = fast_get(cache_key)
+                cached_base = _mem_get_ob(cache_key)
+                if not (isinstance(cached_base, dict) and isinstance(cached_base.get("raw_items"), list)):
+                    from backend.fast_store import fast_get
+
+                    cached_base = fast_get(cache_key)
+                    if isinstance(cached_base, dict) and isinstance(cached_base.get("raw_items"), list):
+                        _mem_set_ob(cache_key, cached_base, float(_ob_ttl_seconds(iv)))
 
             if not (isinstance(cached_base, dict) and isinstance(cached_base.get("raw_items"), list)):
                 tickers = resolve_universe_tickers(universe, base_universes=UNIVERSES, default_key="nifty100")
@@ -691,16 +736,19 @@ def get_orderblock_terminal(
                     )
 
                 if use_fast_cache and raw_items:
+                    ttl_s = _ob_ttl_seconds(iv)
+                    base_payload = {
+                        "raw_items": _sanitize_json_safe(raw_items),
+                        "dhan_configured": dhan_configured,
+                        "dhan_depth_count": dhan_depth_count,
+                    }
+                    _mem_set_ob(cache_key, base_payload, float(ttl_s))
                     try:
                         from backend.fast_store import fast_set
                         fast_set(
                             cache_key,
-                            {
-                                "raw_items": _sanitize_json_safe(raw_items),
-                                "dhan_configured": dhan_configured,
-                                "dhan_depth_count": dhan_depth_count,
-                            },
-                            ttl_seconds=(120 if is_market_open() else 900),
+                            base_payload,
+                            ttl_seconds=ttl_s,
                         )
                     except Exception:
                         pass

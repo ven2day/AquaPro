@@ -165,9 +165,12 @@ def _save_scan_alerts(scan_id: str, recs: dict[str, Any]) -> list[dict[str, Any]
             ticker = str(item.get("ticker", "")).upper()
             if not ticker or (ticker, horizon_label) in seen_pairs:
                 continue
-            seen_pairs.add((ticker, horizon_label))
             tp = item.get("trade_plan") or {}
             reasons = [s.get("type") for s in (item.get("signals") or []) if s.get("type")]
+            # Skip actively falling NSE Top Losers from Next-Day BUY alerts unless strong reversal score
+            if "Dhan Mover (NSE Top Loser)" in reasons and float(item.get("score") or 0) < 3.5:
+                continue
+            seen_pairs.add((ticker, horizon_label))
             ltp = float(item.get("price") or 0)
             entry_limit = float(tp.get("entry_limit") or ltp)
             stop_loss = float(tp.get("stop_loss") or round(ltp * 0.96, 2))
@@ -239,18 +242,34 @@ def list_scan_alerts(
 
     fetch_cap = max(120, min(500, limit * 15)) if allowed_tickers is not None else max(50, min(500, limit * 8))
     with get_db() as conn:
+        latest_row = conn.execute("SELECT date(MAX(created_at)) AS d FROM auto_scan_alerts").fetchone()
+        latest_day = latest_row["d"] if latest_row and latest_row["d"] else None
         if horizon and horizon.upper() in ("SHORT_TERM", "LONG_TERM"):
-            rows = conn.execute(
-                """SELECT * FROM auto_scan_alerts
-                   WHERE horizon = ?
-                   ORDER BY id DESC LIMIT ?""",
-                (horizon.upper(), fetch_cap),
-            ).fetchall()
+            if latest_day:
+                rows = conn.execute(
+                    """SELECT * FROM auto_scan_alerts
+                       WHERE horizon = ? AND date(created_at) = ?
+                       ORDER BY id DESC LIMIT ?""",
+                    (horizon.upper(), latest_day, fetch_cap),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """SELECT * FROM auto_scan_alerts
+                       WHERE horizon = ?
+                       ORDER BY id DESC LIMIT ?""",
+                    (horizon.upper(), fetch_cap),
+                ).fetchall()
         else:
-            rows = conn.execute(
-                "SELECT * FROM auto_scan_alerts ORDER BY id DESC LIMIT ?",
-                (fetch_cap,),
-            ).fetchall()
+            if latest_day:
+                rows = conn.execute(
+                    "SELECT * FROM auto_scan_alerts WHERE date(created_at) = ? ORDER BY id DESC LIMIT ?",
+                    (latest_day, fetch_cap),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM auto_scan_alerts ORDER BY id DESC LIMIT ?",
+                    (fetch_cap,),
+                ).fetchall()
 
     out = []
     seen_pairs: set[tuple[str, str]] = set()

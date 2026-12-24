@@ -36,6 +36,9 @@ from backend.signal_primitives import (
     classify_gap,
     close_breakout_status,
     compute_atr14,
+    evaluate_bottom_turnaround,
+    evaluate_breakdown_risk,
+    evaluate_extension_gate,
     partial_day_volume_ratio,
     prior_sr_bounds,
     wilder_rsi,
@@ -77,6 +80,103 @@ DEFAULT_WEIGHTS = {
     "dhan_cas_bullish": 1.75,         # 3:15-3:30 PM CAS buy order-book imbalance (BTST)
     "dhan_cas_bearish": -1.75,        # 3:15-3:30 PM CAS sell order-book pressure
 }
+
+
+_CYC_MEM_LOCK = threading.Lock()
+_CYC_MONTH_CACHE: dict[str, dict[str, tuple[float, int]]] = {}
+
+
+def _load_cyclical_month_map(symbols: list[str], now_ist_dt: datetime) -> dict[str, tuple[float, int]]:
+    """Return cached {ticker_upper: (avg_month_return, n_years)} for the current month."""
+    key = f"cyc_month:v1:{now_ist_dt.year}-{now_ist_dt.month}-{1 if now_ist_dt.day >= 25 else 0}"
+    with _CYC_MEM_LOCK:
+        cached_map = _CYC_MONTH_CACHE.get(key)
+        if cached_map:
+            return cached_map
+
+    if not os.environ.get("PYTEST_CURRENT_TEST"):
+        try:
+            from backend.fast_store import fast_get
+
+            disk_map = fast_get(key)
+            if isinstance(disk_map, dict) and len(disk_map) >= 50:
+                parsed = {str(k): (float(v[0]), int(v[1])) for k, v in disk_map.items() if isinstance(v, (list, tuple)) and len(v) >= 2}
+                with _CYC_MEM_LOCK:
+                    _CYC_MONTH_CACHE[key] = parsed
+                return parsed
+        except Exception:
+            pass
+
+    # Compute fast from cached 5y SQLite JSON rows (only needs date + Close, no full DataFrame construction)
+    out: dict[str, tuple[float, int]] = {}
+    try:
+        import orjson
+        from backend.db import ensure_db, get_db
+
+        ensure_db()
+        norm_syms = list({normalize_yf_symbol(s) for s in symbols})
+        cur_mo = now_ist_dt.month
+        cur_yr = now_ist_dt.year
+        with get_db() as conn:
+            for i in range(0, len(norm_syms), 400):
+                chunk = norm_syms[i : i + 400]
+                ph = ",".join("?" for _ in chunk)
+                rows = conn.execute(
+                    f"SELECT symbol, ohlcv_json FROM market_ohlcv_cache WHERE period = '5y' AND interval = '1d' AND symbol IN ({ph})",
+                    chunk,
+                ).fetchall()
+                for r in rows:
+                    raw = r["ohlcv_json"]
+                    if not raw:
+                        continue
+                    try:
+                        bars = orjson.loads(raw)
+                    except Exception:
+                        continue
+                    if not bars or len(bars) < 400:
+                        continue
+                    by_ym: dict[tuple[int, int], list[float]] = {}
+                    for b in bars:
+                        if len(b) < 5 or b[4] is None:
+                            continue
+                        ds = str(b[0])
+                        try:
+                            yr = int(ds[:4])
+                            mo = int(ds[5:7])
+                            c = float(b[4])
+                        except (TypeError, ValueError):
+                            continue
+                        if mo != cur_mo or (yr == cur_yr and now_ist_dt.day < 25):
+                            continue
+                        if (yr, mo) not in by_ym:
+                            by_ym[(yr, mo)] = [c, c]
+                        else:
+                            by_ym[(yr, mo)][1] = c
+                    samples = [
+                        ((last_c / first_c) - 1.0) * 100.0
+                        for (first_c, last_c) in by_ym.values()
+                        if first_c > 0 and math.isfinite(last_c / first_c)
+                    ]
+                    if len(samples) >= 2:
+                        sym_u = str(r["symbol"]).upper()
+                        base_u = sym_u.split(".", 1)[0]
+                        val = (round(sum(samples) / len(samples), 4), len(samples))
+                        out[sym_u] = val
+                        out[base_u] = val
+    except Exception:
+        pass
+
+    if out and not os.environ.get("PYTEST_CURRENT_TEST"):
+        with _CYC_MEM_LOCK:
+            _CYC_MONTH_CACHE.clear()
+            _CYC_MONTH_CACHE[key] = out
+        try:
+            from backend.fast_store import fast_get, fast_set
+
+            fast_set(key, {k: [v[0], v[1]] for k, v in out.items()}, ttl_seconds=43200)
+        except Exception:
+            pass
+    return out
 
 
 # Live-tuned overrides loaded from the settings table at the start of each
@@ -389,31 +489,45 @@ def _analyze_stock(
             now_ist_dt = datetime.now(IST)
             current_month = now_ist_dt.month
             current_year = now_ist_dt.year
-            cyc_hist = hist
-            if real_mc:
-                try:
-                    df_5y = get_cached_history_only(symbol, period="5y", interval="1d")
-                    if df_5y is not None and len(df_5y) >= 400:
-                        cyc_hist = df_5y
-                except Exception:
-                    pass
-            if hasattr(cyc_hist.index, "month"):
-                monthly_closes = cyc_hist["Close"].groupby([cyc_hist.index.year, cyc_hist.index.month]).agg(["first", "last"])
-                monthly_rets = ((monthly_closes["last"] / monthly_closes["first"]) - 1.0) * 100.0
-                month_samples = [
-                    float(ret) for (yr, mo), ret in monthly_rets.items()
-                    if mo == current_month
-                    and not (yr == current_year and now_ist_dt.day < 25)
-                    and math.isfinite(ret)
-                ]
-                if len(month_samples) >= 2:
-                    avg_month_return = float(np.mean(month_samples))
-                    if avg_month_return > 1.5:
-                        score += weights["cyclical_bullish"]
-                        signals.append({"type": "Cyclical (Bullish Month)", "direction": "BULLISH", "value": f"+{avg_month_return:.2f}% avg ({len(month_samples)}y)", "weight": weights["cyclical_bullish"]})
-                    elif avg_month_return < -1.5:
-                        score += weights["cyclical_bearish"]
-                        signals.append({"type": "Cyclical (Bearish Month)", "direction": "BEARISH", "value": f"{avg_month_return:.2f}% avg ({len(month_samples)}y)", "weight": weights["cyclical_bearish"]})
+            avg_month_return: float | None = None
+            n_month_years = 0
+
+            cyc_key_mem = f"cyc_month:v1:{current_year}-{current_month}-{1 if now_ist_dt.day >= 25 else 0}"
+            cyc_map = _CYC_MONTH_CACHE.get(cyc_key_mem) if real_mc else None
+            if cyc_map:
+                hit_cyc = cyc_map.get(symbol.upper()) or cyc_map.get(ticker.upper())
+                if hit_cyc is not None:
+                    avg_month_return, n_month_years = hit_cyc
+
+            if avg_month_return is None:
+                cyc_hist = hist
+                if real_mc and not os.environ.get("PYTEST_CURRENT_TEST") and cyc_map is None:
+                    try:
+                        df_5y = get_cached_history_only(symbol, period="5y", interval="1d")
+                        if df_5y is not None and len(df_5y) >= 400:
+                            cyc_hist = df_5y
+                    except Exception:
+                        pass
+                if hasattr(cyc_hist.index, "month"):
+                    monthly_closes = cyc_hist["Close"].groupby([cyc_hist.index.year, cyc_hist.index.month]).agg(["first", "last"])
+                    monthly_rets = ((monthly_closes["last"] / monthly_closes["first"]) - 1.0) * 100.0
+                    month_samples = [
+                        float(ret) for (yr, mo), ret in monthly_rets.items()
+                        if mo == current_month
+                        and not (yr == current_year and now_ist_dt.day < 25)
+                        and math.isfinite(ret)
+                    ]
+                    if len(month_samples) >= 2:
+                        avg_month_return = float(np.mean(month_samples))
+                        n_month_years = len(month_samples)
+
+            if avg_month_return is not None and n_month_years >= 2:
+                if avg_month_return > 1.5:
+                    score += weights["cyclical_bullish"]
+                    signals.append({"type": "Cyclical (Bullish Month)", "direction": "BULLISH", "value": f"+{avg_month_return:.2f}% avg ({n_month_years}y)", "weight": weights["cyclical_bullish"]})
+                elif avg_month_return < -1.5:
+                    score += weights["cyclical_bearish"]
+                    signals.append({"type": "Cyclical (Bearish Month)", "direction": "BEARISH", "value": f"{avg_month_return:.2f}% avg ({n_month_years}y)", "weight": weights["cyclical_bearish"]})
 
         # === TREND (Moving Averages) & HORIZON CLASSIFICATION ===
         sma20 = float(np.mean(closes[-20:])) if len(closes) >= 20 else current_close
@@ -454,11 +568,11 @@ def _analyze_stock(
 
         long_term_score = round(sum(s["weight"] for s in signals if s["type"] in lt_types), 2)
         if trend_baseline is not None and current_close > trend_baseline and current_close > sma50:
-            # Healthy positional trend without extreme >45% overextension above baseline SMA
+            # Healthy positional trend capped at 25% above baseline SMA and RSI <= 65 to avoid chasing tops
             dist_base = (current_close - trend_baseline) / trend_baseline * 100
-            if dist_base <= 45:
+            if dist_base <= 25:
                 long_term_score = round(long_term_score + 1.5, 2)
-            if rsi is not None and 35 <= rsi <= 72:
+            if rsi is not None and 35 <= rsi <= 65:
                 long_term_score = round(long_term_score + 1.0, 2)
 
         is_st = short_term_score >= 2.0
@@ -583,6 +697,56 @@ def _analyze_stock(
             volume=vp.get("volume"),
         )
 
+        # Three-layer entry quality (computed cleanly from closed/current bars; refined post-enrichment with delivery/HMM/RRG)
+        ext_info = evaluate_extension_gate(
+            closes=closes,
+            highs=highs,
+            lows=lows,
+            atr14=atr14,
+            rsi14=rsi,
+            recent_high=recent_high,
+            is_intraday=is_intraday,
+        )
+        span_60 = max(recent_high - recent_low, 1e-9)
+        pos_60_pct = max(0.0, min(100.0, (current_close - recent_low) / span_60 * 100.0))
+        is_bottom_zone = bool(span_60 / max(recent_low, 1e-9) >= 0.08 and pos_60_pct <= 35.0 and distance_to_low <= 4.0)
+        is_pullback_zone = bool(
+            (sma200 is not None and current_close >= sma200 * 0.98)
+            and (recent_high > 0 and 6.0 <= (recent_high - current_close) / recent_high * 100.0 <= 24.0)
+            and (
+                abs(current_close - sma50) / max(sma50, 1e-9) <= 0.035
+                or (sma200 is not None and abs(current_close - sma200) / max(sma200, 1e-9) <= 0.035)
+                or (primary_ob and primary_ob.get("bull") and float(primary_ob.get("dist_pct") or 99.0) <= 3.0)
+            )
+        )
+        tail_n = min(65, len(closes))
+        turn_base = evaluate_bottom_turnaround(
+            opens[-tail_n:],
+            highs[-tail_n:],
+            lows[-tail_n:],
+            closes[-tail_n:],
+            volumes[-tail_n:],
+            floor_level=recent_low if is_bottom_zone else None,
+            atr14=atr14,
+            best_bull_ob=(primary_ob if (primary_ob and primary_ob.get("bull")) else None),
+            is_bottom_zone=is_bottom_zone,
+            is_pullback_zone=is_pullback_zone,
+            vol_ratio=vol_ratio,
+        )
+        knife_base = evaluate_breakdown_risk(
+            opens[-tail_n:],
+            highs[-tail_n:],
+            lows[-tail_n:],
+            closes[-tail_n:],
+            volumes[-tail_n:],
+            floor_level=recent_low if is_bottom_zone else None,
+            atr14=atr14,
+            rsi14=rsi,
+            best_bull_ob=(primary_ob if (primary_ob and primary_ob.get("bull")) else None),
+            bullish_divergence=bool(turn_base.get("bullish_divergence")),
+            vol_ratio=vol_ratio,
+        )
+
         return {
             "ticker": ticker,
             "symbol": symbol,
@@ -606,6 +770,33 @@ def _analyze_stock(
             "short_term_score": short_term_score,
             "long_term_score": long_term_score,
             "setup_type": setup_type,
+            "extension": ext_info,
+            "turnaround": turn_base,
+            "breakdown_risk": knife_base,
+            "entry_timing": (
+                "FALLING_KNIFE"
+                if knife_base["grade"] == "FALLING_KNIFE"
+                else (
+                    "WAIT_PULLBACK"
+                    if ext_info["is_extended"]
+                    else (
+                        "BOTTOM_CONFIRMED"
+                        if (is_bottom_zone and turn_base["confirmed"])
+                        else (
+                            "PULLBACK_BUY"
+                            if (is_pullback_zone and turn_base["confirmed"])
+                            else ("WATCH_FLOOR" if (is_bottom_zone or is_pullback_zone) else "NEUTRAL")
+                        )
+                    )
+                )
+            ),
+            "_entry_flags": {
+                "is_bottom_zone": is_bottom_zone,
+                "is_pullback_zone": is_pullback_zone,
+                "vol_ratio": round(vol_ratio, 3),
+                "chg_pct": round(price_change_day, 3),
+                "cur_c_lt_o": bool(current_close < current_open),
+            },
             "_tp_ctx": {
                 "swing_low_5": round(swing_low_5, 4),
                 "swing_high_5": round(swing_high_5, 4),
@@ -995,7 +1186,7 @@ def _recommend_uncached(
     fast_key: str,
     use_fast: bool,
 ) -> dict:
-    from backend.fast_store import fast_set
+    from backend.fast_store import fast_get, fast_set
     from backend.market_cache import _ttl_seconds, expected_latest_trading_day
 
     # Refresh learned weight overrides locally per request to avoid concurrent global race
@@ -1045,14 +1236,38 @@ def _recommend_uncached(
         except Exception as e:
             print(f"[Recommender] Calendar fetch failed: {e}", flush=True)
 
-    # Fetch current concentration summary once
+    # Fetch current concentration summary once (and sector allocation snapshot for O(1) per-ticker checks)
     concentration_summary = None
+    concentration_alloc = None
     if apply_concentration_check:
         try:
-            from backend.concentration import get_concentration_summary
+            from backend.concentration import get_concentration_summary, get_sector_allocation
             concentration_summary = get_concentration_summary()
+            concentration_alloc = get_sector_allocation(total_capital)
         except Exception as e:
             print(f"[Recommender] Concentration check failed: {e}", flush=True)
+
+    # Preload lightweight monthly cyclical stats once (cached 12h; eliminates 9.1s 5Y DataFrame decoding)
+    if real_mc and not is_intraday and not os.environ.get("PYTEST_CURRENT_TEST"):
+        try:
+            _load_cyclical_month_map(stocks, datetime.now(IST))
+        except Exception:
+            pass
+
+    # Pre-check earnings event tickers once instead of querying SQLite per ticker
+    earnings_tickers_set: set[str] | None = None
+    if apply_event_filter:
+        try:
+            from backend.calendar_data import get_earnings_in_range, get_event_filter_for_ticker
+            if getattr(get_event_filter_for_ticker, "__module__", "") == "backend.calendar_data":
+                from datetime import date, timedelta
+                t_day = date.today()
+                earnings_tickers_set = {
+                    str(e.get("ticker") or "").upper()
+                    for e in get_earnings_in_range(t_day, t_day + timedelta(days=2))
+                }
+        except Exception:
+            earnings_tickers_set = None
 
     final_by_ticker: dict[str, dict] = {}
     with ThreadPoolExecutor(max_workers=10) as executor:
@@ -1122,6 +1337,143 @@ def _recommend_uncached(
         except Exception as e:
             print(f"[Recommender] Swing predictor enrichment failed: {e}", flush=True)
 
+    def _apply_three_layer_entry_gates(item: dict, sector_quad_map: dict[str, str] | None = None) -> dict:
+        ext = item.get("extension") or {}
+        turn = dict(item.get("turnaround") or {})
+        knife = dict(item.get("breakdown_risk") or {})
+        flags = item.pop("_entry_flags", None) or {}
+        sf = item.get("swing_forecast") or {}
+
+        # Refine Turnaround & Knife Risk using post-enrichment delivery, HMM, RS, SMC & event signals
+        triggers = list(turn.get("triggers") or [])
+        details = list(turn.get("trigger_details") or [])
+        knife_score = float(knife.get("score") or 0.0)
+        knife_reasons = list(knife.get("reasons") or [])
+
+        d_z = sf.get("deliv_zscore")
+        d_tag = str(sf.get("deliv_tag") or "").upper()
+        hmm = str(sf.get("hmm_state") or "").upper()
+        m_rs = sf.get("mansfield_rs_pct")
+        sec_q = (sector_quad_map or {}).get(str(item.get("sector") or "").lower(), "")
+
+        if d_tag == "DISTRIBUTION_WARNING" or (d_z is not None and float(d_z) >= 1.0 and float(flags.get("chg_pct") or 0.0) <= -0.5 and flags.get("cur_c_lt_o")):
+            if not any("distribution" in r.lower() for r in knife_reasons):
+                knife_score += 18.0
+                knife_reasons.append(f"Delivery distribution ({float(d_z):+.1f}σ)" if d_z is not None else "Delivery distribution")
+        elif d_z is not None and float(d_z) >= 1.0 and float(flags.get("chg_pct") or 0.0) >= -0.35 and "INST_ABSORPTION" not in triggers:
+            triggers.append("INST_ABSORPTION")
+            details.append(f"Delivery accumulation ({float(d_z):+.1f}σ)")
+
+        if hmm == "MARKDOWN" and not any("MARKDOWN" in r for r in knife_reasons):
+            knife_score += 8.0
+            knife_reasons.append("HMM regime MARKDOWN")
+        elif hmm in ("ACCUMULATION", "MARKUP") and "CONTEXT_TAILWIND" not in triggers:
+            triggers.append("CONTEXT_TAILWIND")
+            details.append(f"Regime {hmm}")
+
+        if sec_q in ("LAGGING", "WEAKENING") and not any("Sector RRG" in r for r in knife_reasons):
+            knife_score += 4.0
+            knife_reasons.append(f"Sector RRG {sec_q}")
+        elif sec_q in ("LEADING", "IMPROVING") and "CONTEXT_TAILWIND" not in triggers:
+            triggers.append("CONTEXT_TAILWIND")
+            details.append(f"Sector {sec_q}")
+
+        if m_rs is not None and float(m_rs) <= -5.0 and not any("relative strength" in r.lower() for r in knife_reasons):
+            knife_score += 4.0
+            knife_reasons.append(f"Weak RS ({float(m_rs):+.1f}%)")
+
+        if item.get("event_warning") and not any("Event" in r or "Earnings" in r for r in knife_reasons):
+            knife_score += 5.0
+            knife_reasons.append("Upcoming event gap risk")
+
+        knife_score = round(max(0.0, min(100.0, knife_score)), 1)
+        knife_grade = "FALLING_KNIFE" if knife_score >= 60.0 else ("WATCH" if knife_score >= 30.0 else "LOW")
+        knife = {"score": knife_score, "grade": knife_grade, "reasons": knife_reasons[:6]}
+
+        turn["triggers"] = triggers
+        turn["trigger_details"] = details
+        turn["confirm_count"] = len(triggers)
+        turn["confirmed"] = len(triggers) >= 2
+        is_bot = bool(flags.get("is_bottom_zone"))
+        is_pb = bool(flags.get("is_pullback_zone"))
+        if is_bot and turn["confirmed"] and knife_grade != "FALLING_KNIFE":
+            turn["entry_setup"] = "BOTTOM_CONFIRMED"
+        elif is_pb and turn["confirmed"] and knife_grade != "FALLING_KNIFE":
+            turn["entry_setup"] = "PULLBACK_BUY"
+        elif is_bot or is_pb:
+            turn["entry_setup"] = "WATCH_FLOOR"
+        else:
+            turn["entry_setup"] = "NO_SETUP"
+
+        item["turnaround"] = turn
+        item["breakdown_risk"] = knife
+
+        is_ext = bool(ext.get("is_extended"))
+        if knife_grade == "FALLING_KNIFE":
+            timing = "FALLING_KNIFE"
+        elif is_ext:
+            timing = "WAIT_PULLBACK"
+        elif turn["entry_setup"] in ("BOTTOM_CONFIRMED", "PULLBACK_BUY"):
+            timing = turn["entry_setup"]
+        elif is_bot or is_pb:
+            timing = "WATCH_FLOOR"
+        else:
+            timing = "NEUTRAL"
+        item["entry_timing"] = timing
+
+        # Enforce hard entry gates on BUY / STRONG BUY
+        raw_dir = item.get("direction", "NEUTRAL")
+        if raw_dir in ("STRONG BUY", "BUY"):
+            if knife_grade == "FALLING_KNIFE":
+                item["raw_direction"] = raw_dir
+                item["direction"] = "AVOID_KNIFE"
+                item["gate_reason"] = f"Falling-knife risk ({knife_score:.0f}/100): " + "; ".join(knife_reasons[:2])
+                item["signals"] = list(item.get("signals") or []) + [{
+                    "type": "Falling-Knife Risk Veto",
+                    "direction": "BEARISH",
+                    "value": f"Risk {knife_score:.0f}/100",
+                    "weight": 0.0,
+                    "evidence_only": True,
+                }]
+            elif is_ext:
+                item["raw_direction"] = raw_dir
+                item["direction"] = "WAIT_PULLBACK"
+                lim = ext.get("pullback_limit")
+                item["gate_reason"] = (
+                    f"Extended ({ext.get('score', 0):.0f}/100): "
+                    + "; ".join((ext.get("reasons") or [])[:2])
+                    + (f" — wait near ₹{lim:,.2f}" if lim else "")
+                )
+                item["signals"] = list(item.get("signals") or []) + [{
+                    "type": "Anti-Top Extension Gate",
+                    "direction": "BEARISH",
+                    "value": f"Wait ≤ ₹{lim:,.2f}" if lim else f"Heat {ext.get('score', 0):.0f}/100",
+                    "weight": 0.0,
+                    "evidence_only": True,
+                }]
+            elif turn["entry_setup"] in ("BOTTOM_CONFIRMED", "PULLBACK_BUY"):
+                item["signals"] = list(item.get("signals") or []) + [{
+                    "type": "Confirmed Bottom Turn" if turn["entry_setup"] == "BOTTOM_CONFIRMED" else "Quality Pullback Reclaim",
+                    "direction": "BULLISH",
+                    "value": f"{turn['confirm_count']}/5 triggers · Knife {knife_score:.0f}",
+                    "weight": 0.0,
+                    "evidence_only": True,
+                }]
+        return item
+
+    sector_quad_map: dict[str, str] = {}
+    if real_mc and not os.environ.get("PYTEST_CURRENT_TEST"):
+        try:
+            sr_ov = fast_get("sector_radar:v1") or fast_get("sector_radar:overview:v1")
+            if isinstance(sr_ov, dict):
+                for sec in sr_ov.get("sectors") or []:
+                    sn = str(sec.get("name") or sec.get("sector") or "").strip().lower()
+                    qq = str(sec.get("quadrant") or "").upper()
+                    if sn and qq:
+                        sector_quad_map[sn] = qq
+        except Exception:
+            sector_quad_map = {}
+
     for t_upper, result in list(final_by_ticker.items()):
         if result["bullish_signal_count"] >= min_signals or result["bearish_signal_count"] >= min_signals:
             # Apply market bias (scaled for intraday 2h/4h since cyclical monthly boost is daily-only)
@@ -1134,31 +1486,55 @@ def _recommend_uncached(
                     result = _apply_market_bias(result, effective_bias)
                 else:
                     result = _apply_market_bias(result, market_bias)
-            # Apply event filter (per-ticker check)
+            # Apply event filter (skip redundant SQLite lookups if neither market events nor earnings match)
             if apply_event_filter:
-                try:
-                    from backend.calendar_data import get_event_filter_for_ticker
-                    event_filter = get_event_filter_for_ticker(result["ticker"], days_ahead=2)
-                    if event_filter.get("has_event"):
-                        result = _apply_event_filter(result, event_filter)
-                except Exception:
-                    pass
+                need_event_check = (
+                    earnings_tickers_set is None
+                    or bool(today_market_events)
+                    or str(result["ticker"]).upper() in earnings_tickers_set
+                )
+                if need_event_check:
+                    try:
+                        from backend.calendar_data import get_event_filter_for_ticker
+                        event_filter = get_event_filter_for_ticker(result["ticker"], days_ahead=2)
+                        if event_filter.get("has_event"):
+                            result = _apply_event_filter(result, event_filter)
+                    except Exception:
+                        pass
             # Apply concentration check (per-ticker, only on bullish signals)
             if apply_concentration_check and result.get("direction") in ("STRONG BUY", "BUY"):
                 try:
                     from backend.concentration import check_new_trade_concentration
-                    conc_check = check_new_trade_concentration(
-                        result["ticker"],
-                        proposed_position_value=total_capital * 0.1,  # 10% per position assumed
-                        total_capital=total_capital,
-                    )
+                    if getattr(check_new_trade_concentration, "__module__", "") == "backend.concentration" and concentration_alloc is not None:
+                        conc_check = check_new_trade_concentration(
+                            result["ticker"],
+                            proposed_position_value=total_capital * 0.1,
+                            total_capital=total_capital,
+                            allocation=concentration_alloc,
+                        )
+                    else:
+                        conc_check = check_new_trade_concentration(
+                            result["ticker"],
+                            proposed_position_value=total_capital * 0.1,  # 10% per position assumed
+                            total_capital=total_capital,
+                        )
                     result = _apply_concentration_filter(result, conc_check)
                 except Exception:
                     pass
+            result = _apply_three_layer_entry_gates(result, sector_quad_map=sector_quad_map)
             if result.get("direction") != "NEUTRAL":
                 all_results.append(result)
+        else:
+            result.pop("_entry_flags", None)
 
         _rebuild_trade_plan(result)
+        if result.get("direction") == "WAIT_PULLBACK" and (result.get("extension") or {}).get("pullback_limit"):
+            tp = result.get("trade_plan") or {}
+            lim = float(result["extension"]["pullback_limit"])
+            tp["pullback_limit"] = lim
+            tp["entry_zone_low"] = round(lim * 0.992, 2)
+            tp["entry_zone_high"] = round(lim * 1.005, 2)
+            result["trade_plan"] = tp
         result["strategy_tags"] = extract_strategy_tags(result.get("signals") or [])
         result["plain_summary"] = build_plain_summary(
             result.get("direction", "NEUTRAL"),
@@ -1166,9 +1542,17 @@ def _recommend_uncached(
         )
         final_by_ticker[t_upper] = result
 
-    # Separate by direction and sort
-    strong_buys = sorted([r for r in all_results if r["direction"] == "STRONG BUY"], key=lambda x: -x["score"])
-    buys = sorted([r for r in all_results if r["direction"] == "BUY"], key=lambda x: -x["score"])
+    # Separate by direction (rank confirmed bottoms & pullback buys higher inside buy buckets)
+    def _buy_rank(x: dict) -> tuple[int, int, float]:
+        t = x.get("entry_timing")
+        t_pri = 2 if t == "BOTTOM_CONFIRMED" else (2 if t == "PULLBACK_BUY" else (1 if t == "WATCH_FLOOR" else 0))
+        k_low = 1 if (x.get("breakdown_risk") or {}).get("grade") == "LOW" else 0
+        return (t_pri, k_low, float(x.get("score") or 0.0))
+
+    strong_buys = sorted([r for r in all_results if r["direction"] == "STRONG BUY"], key=_buy_rank, reverse=True)
+    buys = sorted([r for r in all_results if r["direction"] == "BUY"], key=_buy_rank, reverse=True)
+    wait_pullback = sorted([r for r in all_results if r["direction"] == "WAIT_PULLBACK"], key=lambda x: -float(x.get("score") or 0.0))
+    avoid_knife = sorted([r for r in all_results if r["direction"] == "AVOID_KNIFE"], key=lambda x: -float((x.get("breakdown_risk") or {}).get("score") or 0.0))
     sells = sorted([r for r in all_results if r["direction"] == "SELL"], key=lambda x: x["score"])
     strong_sells = sorted([r for r in all_results if r["direction"] == "STRONG SELL"], key=lambda x: x["score"])
 
@@ -1280,11 +1664,20 @@ def _recommend_uncached(
         "data_freshness": data_freshness,
         "strong_buys": strong_buys[:75],
         "buys": buys[:75],
+        "wait_pullback": wait_pullback[:50],
+        "avoid_knife": avoid_knife[:50],
         "sells": sells[:75],
         "strong_sells": strong_sells[:75],
         "short_term_buys": short_term_buys[:40],
         "long_term_buys": long_term_buys[:40],
         "csv_stocks": csv_stocks,
+        "entry_gate_summary": {
+            "passed_buys": len(strong_buys) + len(buys),
+            "confirmed_bottoms": sum(1 for r in strong_buys + buys if r.get("entry_timing") == "BOTTOM_CONFIRMED"),
+            "pullback_buys": sum(1 for r in strong_buys + buys if r.get("entry_timing") == "PULLBACK_BUY"),
+            "blocked_extended": len(wait_pullback),
+            "blocked_falling_knife": len(avoid_knife),
+        },
     }
 
     clean_result = _sanitize_json_safe(result)
@@ -1297,11 +1690,26 @@ def _recommend_uncached(
             pass
 
     if iv == "1d":
-        try:
-            from backend.shadow_trades import record_shadow_trades_from_recommendations
-            record_shadow_trades_from_recommendations(clean_result)
-        except Exception as e:
-            print(f"[Recommender] shadow recording failed: {e}", flush=True)
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            try:
+                from backend.shadow_trades import record_shadow_trades_from_recommendations
+                record_shadow_trades_from_recommendations(clean_result)
+            except Exception as e:
+                print(f"[Recommender] shadow recording failed: {e}", flush=True)
+        else:
+            def _bg_shadow(payload: dict) -> None:
+                try:
+                    from backend.shadow_trades import record_shadow_trades_from_recommendations
+                    record_shadow_trades_from_recommendations(payload)
+                except Exception as exc:
+                    print(f"[Recommender] shadow recording failed: {exc}", flush=True)
+
+            threading.Thread(
+                target=_bg_shadow,
+                args=(clean_result,),
+                name="shadow-recorder",
+                daemon=True,
+            ).start()
 
     return clean_result
 

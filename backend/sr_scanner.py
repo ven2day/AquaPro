@@ -101,6 +101,8 @@ def _analyze_sr_buy_symbol(
     ticker: str,
     period: str,
     prefetched_map: Optional[dict[str, Any]] = None,
+    delivery_map: Optional[dict[str, dict[str, Any]]] = None,
+    sector_quad_map: Optional[dict[str, str]] = None,
 ) -> Optional[dict[str, Any]]:
     clean = _clean_ticker(ticker)
     if not clean:
@@ -233,6 +235,11 @@ def _analyze_sr_buy_symbol(
         else round(price + 2.8 * risk, 2)
     )
     rr_ratio = round(max(0.0, (target_1 - price) / risk), 2) if risk > 0 else 0.0
+    sector_name = get_sector_for_ticker(clean)
+    deliv_info = (delivery_map or {}).get(clean) or {}
+    deliv_z = deliv_info.get("deliv_qty_zscore")
+    deliv_tag = deliv_info.get("tag") or deliv_info.get("signal")
+    sector_quad = (sector_quad_map or {}).get(str(sector_name or "").lower())
     bottom_info = evaluate_bottom_support_setup(
         hist_full,
         sr_full=sr_full,
@@ -242,7 +249,14 @@ def _analyze_sr_buy_symbol(
         rr_ratio=rr_ratio,
         vol_ratio=vol_ratio,
         best_bull_ob=best_bull_ob,
+        deliv_zscore=float(deliv_z) if deliv_z is not None else None,
+        deliv_tag=str(deliv_tag) if deliv_tag else None,
+        sector_quadrant=sector_quad,
     )
+    ext_info = bottom_info.get("extension") or {}
+    turnaround_info = bottom_info.get("turnaround") or {}
+    knife_info = bottom_info.get("breakdown_risk") or {}
+    entry_timing = str(bottom_info.get("entry_timing") or "NEUTRAL")
 
     # --- Buy Suitability Score (0-100, strictly for purchasing near Support) ---
     prox_pts = 0.0
@@ -302,18 +316,32 @@ def _analyze_sr_buy_symbol(
 
     buy_score = round(max(0.0, min(100.0, prox_pts + sup_pts + rr_pts + health_pts)), 1)
 
-    if (
+    if knife_info.get("grade") == "FALLING_KNIFE":
+        buy_score = round(max(0.0, buy_score - 30.0), 1)
+    elif ext_info.get("is_extended"):
+        buy_score = round(max(0.0, buy_score - 20.0), 1)
+    elif turnaround_info.get("confirmed"):
+        buy_score = round(min(100.0, buy_score + 8.0), 1)
+
+    if knife_info.get("grade") == "FALLING_KNIFE":
+        verdict = "WAIT_PULLBACK"
+        verdict_label = "Avoid Falling Knife"
+    elif ext_info.get("is_extended"):
+        verdict = "WAIT_PULLBACK"
+        verdict_label = "Wait for Pullback (Extended)"
+    elif (
         buy_score >= 62.0
         and dist_s1_pct is not None
         and dist_s1_pct <= 3.5
         and rr_ratio >= 1.3
         and (upside_r1_pct is None or upside_r1_pct >= 2.0)
+        and (turnaround_info.get("confirmed") or bottom_info.get("is_confirmed_bottom"))
     ):
         verdict = "BUY_NOW"
-        verdict_label = "Buy Near Support"
+        verdict_label = "Buy Confirmed Support"
     elif buy_score >= 45.0 and dist_s1_pct is not None and dist_s1_pct <= 5.5:
         verdict = "NEAR_SUPPORT"
-        verdict_label = "Watch Support Bounce"
+        verdict_label = "Watch Floor Reversal"
     else:
         verdict = "WAIT_PULLBACK"
         verdict_label = "Wait for Pullback"
@@ -376,16 +404,40 @@ def _analyze_sr_buy_symbol(
     elif rr_ratio < 1.0:
         caution_notes.append(f"Low Risk-to-Reward (1:{rr_ratio:.1f}) at current price — waiting for a dip closer to Support improves safety.")
 
-    if bottom_info["is_bottom_support"] and bottom_info["bottom_support"] is not None:
+    if bottom_info["is_confirmed_bottom"] and bottom_info["bottom_support"] is not None:
         causes.insert(
             0,
-            f"True Bottom Floor at ₹{bottom_info['bottom_support']:,.2f} ({bottom_info['range_pos_1y_pct']:.0f}% of 1Y range, -{bottom_info['drawdown_1y_high_pct']:.0f}% off 1Y high) — bottom demand zone, not mid-range/sideways noise.",
+            f"Confirmed Bottom Reversal at ₹{bottom_info['bottom_support']:,.2f} ({turnaround_info.get('confirm_count', 0)}/5 confirmations; Knife Risk {knife_info.get('score', 0):.0f}/100).",
+        )
+    elif bottom_info["is_bottom_support"] and bottom_info["bottom_support"] is not None:
+        causes.insert(
+            0,
+            f"True Bottom Floor at ₹{bottom_info['bottom_support']:,.2f} ({bottom_info['range_pos_1y_pct']:.0f}% of 1Y range, -{bottom_info['drawdown_1y_high_pct']:.0f}% off 1Y high) — wait for 2nd turnaround trigger.",
+        )
+    elif bottom_info["is_pullback_buy"]:
+        causes.insert(
+            0,
+            f"Quality Uptrend Pullback ({turnaround_info.get('confirm_count', 0)}/5 confirmations; holding 200-day trend).",
         )
     elif bottom_info["bottom_exclusion_reason"]:
         caution_notes.append(f"Bottom Filter: {bottom_info['bottom_exclusion_reason']}.")
 
-    if verdict == "BUY_NOW":
-        headline = f"Buy Opportunity — {dist_s1_pct:.1f}% above Support ₹{s1_level:,.2f} with +{upside_r1_pct or 0:.1f}% upside to Resistance ₹{target_1:,.2f}."
+    if turnaround_info.get("trigger_details"):
+        causes.append("Turnaround proofs: " + " · ".join(turnaround_info["trigger_details"][:3]) + ".")
+    if knife_info.get("grade") == "FALLING_KNIFE":
+        caution_notes.insert(0, f"FALLING KNIFE RISK ({knife_info.get('score', 0):.0f}/100): " + "; ".join((knife_info.get("reasons") or [])[:3]) + ".")
+    elif knife_info.get("grade") == "WATCH" and knife_info.get("reasons"):
+        caution_notes.append(f"Breakdown Watch ({knife_info.get('score', 0):.0f}/100): " + "; ".join(knife_info["reasons"][:2]) + ".")
+    if ext_info.get("is_extended") and ext_info.get("reasons"):
+        caution_notes.insert(0, f"OVEREXTENDED ({ext_info.get('score', 0):.0f}/100): " + "; ".join(ext_info["reasons"][:2]) + (f". Limit near ₹{ext_info['pullback_limit']:,.2f}." if ext_info.get("pullback_limit") else "."))
+
+    if knife_info.get("grade") == "FALLING_KNIFE":
+        headline = f"Avoid Falling Knife ({knife_info.get('score', 0):.0f}/100 risk) — likely lower lows until selling stops and floor reclaims."
+    elif ext_info.get("is_extended"):
+        lim_txt = f"₹{ext_info['pullback_limit']:,.2f}" if ext_info.get("pullback_limit") else "20-EMA"
+        headline = f"Extended Near Top — do not chase; wait for pullback toward {lim_txt}."
+    elif verdict == "BUY_NOW":
+        headline = f"Confirmed Buy — {dist_s1_pct:.1f}% above Support ₹{s1_level:,.2f} with +{upside_r1_pct or 0:.1f}% upside to Resistance ₹{target_1:,.2f}."
     elif verdict == "NEAR_SUPPORT":
         headline = f"Watch for Bounce — approaching Support ₹{s1_level:,.2f} ({dist_s1_pct:.1f}% above); confirm upward turn before buying."
     else:
@@ -404,14 +456,23 @@ def _analyze_sr_buy_symbol(
         "ticker": clean,
         "symbol": symbol,
         "name": NSE_STOCKS.get(clean, clean),
-        "sector": get_sector_for_ticker(clean),
+        "sector": sector_name,
         "price": round(price, 2),
         "prev_close": round(prev_close, 2),
         "chg_pct": chg_pct,
         "buy_score": buy_score,
         "bottom_score": bottom_info["bottom_score"],
         "is_bottom_support": bottom_info["is_bottom_support"],
+        "is_confirmed_bottom": bottom_info.get("is_confirmed_bottom", False),
+        "is_pullback_buy": bottom_info.get("is_pullback_buy", False),
+        "entry_timing": entry_timing,
         "bottom_grade": bottom_info["bottom_grade"],
+        "turnaround": turnaround_info,
+        "breakdown_risk": knife_info,
+        "extension": ext_info,
+        "sector_quadrant": sector_quad,
+        "deliv_zscore": round(float(deliv_z), 2) if deliv_z is not None else None,
+        "deliv_tag": deliv_tag,
         "bottom_support": bottom_info["bottom_support"],
         "dist_bottom_pct": bottom_info["dist_bottom_pct"],
         "range_pos_1y_pct": bottom_info["range_pos_1y_pct"],
@@ -534,7 +595,7 @@ def scan_universe_support_resistance(
     universe = canonicalize_universe_slug(universe, base_universes=UNIVERSES, default_key="nifty100")
     real_mc = getattr(get_history, "__module__", "") == "backend.market_cache"
     use_cache = real_mc and not os.environ.get("PYTEST_CURRENT_TEST")
-    cache_key = f"sr_scan:v2:{universe}:{p}"
+    cache_key = f"sr_scan:v3:{universe}:{p}"
 
     raw_items: list[dict[str, Any]] = []
     cached = _mem_get_sr_scan(cache_key) if (use_cache and not force_refresh) else None
@@ -594,10 +655,30 @@ def scan_universe_support_resistance(
                     except Exception:
                         prefetched_map = None
 
+                delivery_map: dict[str, dict[str, Any]] = {}
+                sector_quad_map: dict[str, str] = {}
+                if real_mc and not os.environ.get("PYTEST_CURRENT_TEST"):
+                    try:
+                        from backend.nse_delivery import get_delivery_metrics_batch
+                        delivery_map = get_delivery_metrics_batch(tickers) or {}
+                    except Exception:
+                        delivery_map = {}
+                    try:
+                        from backend.fast_store import fast_get
+                        sr_ov = fast_get("sector_radar:v1") or fast_get("sector_radar:overview:v1")
+                        if isinstance(sr_ov, dict):
+                            for sec in sr_ov.get("sectors") or []:
+                                sname = str(sec.get("name") or sec.get("sector") or "").strip().lower()
+                                q = str(sec.get("quadrant") or "").upper()
+                                if sname and q:
+                                    sector_quad_map[sname] = q
+                    except Exception:
+                        sector_quad_map = {}
+
                 workers = min(8, max(2, len(tickers)))
                 with ThreadPoolExecutor(max_workers=workers) as pool:
                     futs = {
-                        pool.submit(_analyze_sr_buy_symbol, t, p, prefetched_map): t
+                        pool.submit(_analyze_sr_buy_symbol, t, p, prefetched_map, delivery_map, sector_quad_map): t
                         for t in tickers
                     }
                     for fut in as_completed(futs):
@@ -631,6 +712,11 @@ def scan_universe_support_resistance(
     counts = {
         "total": len(raw_items),
         "true_bottom": sum(1 for it in raw_items if it.get("is_bottom_support")),
+        "confirmed_bottom": sum(1 for it in raw_items if it.get("is_confirmed_bottom")),
+        "pullback_buy": sum(1 for it in raw_items if it.get("is_pullback_buy")),
+        "watch_floor": sum(1 for it in raw_items if it.get("entry_timing") == "WATCH_FLOOR"),
+        "falling_knife": sum(1 for it in raw_items if (it.get("breakdown_risk") or {}).get("grade") == "FALLING_KNIFE"),
+        "extended": sum(1 for it in raw_items if (it.get("extension") or {}).get("is_extended")),
         "buy_now": sum(1 for it in raw_items if it.get("verdict") == "BUY_NOW"),
         "near_support": sum(1 for it in raw_items if it.get("verdict") == "NEAR_SUPPORT"),
         "wait_pullback": sum(1 for it in raw_items if it.get("verdict") == "WAIT_PULLBACK"),
@@ -645,7 +731,15 @@ def scan_universe_support_resistance(
             continue
         if (bottom_only or verdict_f == "BOTTOM_BUY") and not it.get("is_bottom_support"):
             continue
-        if verdict_f not in ("ALL", "BOTTOM_BUY") and str(it.get("verdict") or "") != verdict_f:
+        if verdict_f == "CONFIRMED_BOTTOM" and not it.get("is_confirmed_bottom"):
+            continue
+        if verdict_f == "PULLBACK_BUY" and not it.get("is_pullback_buy"):
+            continue
+        if verdict_f == "WATCH_FLOOR" and it.get("entry_timing") != "WATCH_FLOOR":
+            continue
+        if verdict_f == "FALLING_KNIFE" and (it.get("breakdown_risk") or {}).get("grade") != "FALLING_KNIFE":
+            continue
+        if verdict_f not in ("ALL", "BOTTOM_BUY", "CONFIRMED_BOTTOM", "PULLBACK_BUY", "WATCH_FLOOR", "FALLING_KNIFE") and str(it.get("verdict") or "") != verdict_f:
             continue
         if max_dist_pct is not None and max_dist_pct > 0:
             dist_check = it.get("dist_bottom_pct") if (bottom_only or verdict_f == "BOTTOM_BUY") else it.get("dist_s1_pct")

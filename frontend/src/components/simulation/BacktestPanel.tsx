@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   compareObVsAtrBacktest,
@@ -111,6 +111,7 @@ export function BacktestPanel({
   const [btDateSort, setBtDateSort] = useState<SortState<string> | null>(null);
   const [btRowsSort, setBtRowsSort] = useState<SortState<string> | null>(null);
   const [btHistorySort, setBtHistorySort] = useState<SortState<string> | null>(null);
+  const autoLoadedRunRef = useRef<string | null>(null);
 
   const loadPaperData = async () => {
     onPaperTradeOpened();
@@ -203,7 +204,7 @@ export function BacktestPanel({
     }
   };
 
-  const handleLoadHistoricalRun = async (runId: string) => {
+  const handleLoadHistoricalRun = useCallback(async (runId: string) => {
     try {
       const data = (await getRecommenderBacktestResult(runId)) as RecommenderBacktestResult;
       setBtSelectedDate("ALL");
@@ -216,7 +217,15 @@ export function BacktestPanel({
     } catch {
       toast.error("Failed to load backtest");
     }
-  };
+  }, [onBacktestLoaded]);
+
+  useEffect(() => {
+    if (bt_result || autoLoadedRunRef.current || !bt_history.length) return;
+    const latestId = bt_history[0]?.run_id;
+    if (!latestId) return;
+    autoLoadedRunRef.current = latestId;
+    void handleLoadHistoricalRun(latestId);
+  }, [bt_result, bt_history, handleLoadHistoricalRun]);
 
   const handleExportCsv = (rowsToExport: RecommenderBacktestRow[]) => {
     if (!rowsToExport.length) return;
@@ -378,6 +387,12 @@ export function BacktestPanel({
                       <><Play className="h-3.5 w-3.5 mr-1.5" />Run Backtest (₹0)</>
                     )}
                   </Button>
+                  <Link href="/predictor?tab=accuracy_scan">
+                    <Button type="button" variant="outline" size="sm" className="h-8 text-xs gap-1.5 border-primary/40">
+                      <Target className="h-3.5 w-3.5 text-primary" />
+                      5-Model &amp; ZigZag Backtest
+                    </Button>
+                  </Link>
                 </div>
               </div>
 
@@ -1737,6 +1752,7 @@ export function BacktestPanel({
                         <TableRow>
                           <SortableHead label="Run ID" sortKey="run_id" sort={btHistorySort} onSort={(k, d) => setBtHistorySort((p) => toggleSort(p, k, d))} />
                           <SortableHead label="TF" sortKey="interval" sort={btHistorySort} onSort={(k, d) => setBtHistorySort((p) => toggleSort(p, k, d))} />
+                          <TableHead className="text-xs">Strategy / SL Engine</TableHead>
                           <SortableHead label="Signal Window" sortKey="window" sort={btHistorySort} onSort={(k, d) => setBtHistorySort((p) => toggleSort(p, k, d))} defaultDir="desc" />
                           <SortableHead label="Signals" sortKey="signals" sort={btHistorySort} onSort={(k, d) => setBtHistorySort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
                           <SortableHead label="T1 Hit %" sortKey="t1_pct" sort={btHistorySort} onSort={(k, d) => setBtHistorySort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
@@ -1759,6 +1775,11 @@ export function BacktestPanel({
                               <TableCell>
                                 <Badge variant="outline" className="font-mono text-[10px] px-1.5 py-0 uppercase">
                                   {(h.interval || "1d").toUpperCase()}
+                                </Badge>
+                              </TableCell>
+                              <TableCell className="text-xs whitespace-nowrap">
+                                <Badge variant="secondary" className="font-mono text-[10px] px-1.5 py-0">
+                                  Unified ({h.sl_mode === "ob_anchored" ? "OB 0.5×ATR SL" : "ATR SL"})
                                 </Badge>
                               </TableCell>
                               <TableCell className="text-xs font-mono">

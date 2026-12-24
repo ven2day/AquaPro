@@ -584,3 +584,575 @@ def evaluate_scalper_revert(intraday_df: Any) -> Optional[dict[str, Any]]:
     if prev_h >= vwap * 1.012 and cur_c < cur_o and cur_c < float(sess["Close"].iloc[-2]):
         return {"direction": "SHORT", "type": "Intraday Scalper Fade", "vwap": round(vwap, 2), "strength": round(2.0 + (prev_h - vwap) / vwap * 50.0, 2)}
     return None
+
+
+# ── Three-Layer Entry Quality Engine (No-Top / Confirmed-Bottom / No-Knife) ──
+
+
+def _ema_last(values: np.ndarray, period: int) -> Optional[float]:
+    arr = values[np.isfinite(values)]
+    if len(arr) < period:
+        return None
+    k = 2.0 / (period + 1.0)
+    ema = float(np.mean(arr[:period]))
+    for v in arr[period:]:
+        ema = (float(v) - ema) * k + ema
+    return ema if math.isfinite(ema) else None
+
+
+def _wilder_rsi_series(closes: np.ndarray, period: int = 14) -> np.ndarray:
+    n = len(closes)
+    out = np.full(n, np.nan, dtype=np.float64)
+    if n < period + 1:
+        return out
+    deltas = np.diff(closes)
+    gains = np.where(np.isfinite(deltas) & (deltas > 0), deltas, 0.0)
+    losses = np.where(np.isfinite(deltas) & (deltas < 0), -deltas, 0.0)
+    avg_g = float(np.mean(gains[:period]))
+    avg_l = float(np.mean(losses[:period]))
+    out[period] = 100.0 if (avg_l <= 1e-12 and avg_g > 0) else (50.0 if avg_l <= 1e-12 else 100.0 - 100.0 / (1.0 + avg_g / avg_l))
+    for i in range(period, len(deltas)):
+        avg_g = (avg_g * (period - 1) + float(gains[i])) / period
+        avg_l = (avg_l * (period - 1) + float(losses[i])) / period
+        if avg_l <= 1e-12:
+            out[i + 1] = 100.0 if avg_g > 0 else 50.0
+        else:
+            out[i + 1] = 100.0 - 100.0 / (1.0 + avg_g / avg_l)
+    return out
+
+
+def compute_cmf_value(
+    highs: Any,
+    lows: Any,
+    closes: Any,
+    volumes: Any,
+    period: int = 20,
+) -> tuple[Optional[float], Optional[float]]:
+    """Return `(cmf_now, cmf_prev_5)` Chaikin Money Flow without external deps."""
+    h = np.asarray(highs, dtype=float)
+    l = np.asarray(lows, dtype=float)
+    c = np.asarray(closes, dtype=float)
+    v = np.asarray(volumes, dtype=float)
+    n = min(len(h), len(l), len(c), len(v))
+    if n < period:
+        return None, None
+    h, l, c, v = h[-n:], l[-n:], c[-n:], v[-n:]
+    rng = h - l
+    valid_rng = rng > 1e-12
+    num = (c - l) - (h - c)
+    mfm = np.zeros(n, dtype=float)
+    np.divide(num, rng, out=mfm, where=valid_rng)
+    mfv = mfm * np.where(np.isfinite(v) & (v > 0), v, 0.0)
+    vols = np.where(np.isfinite(v) & (v > 0), v, 0.0)
+
+    def _win(end_idx: int) -> Optional[float]:
+        start = end_idx - period
+        if start < 0:
+            return None
+        vs = float(np.sum(vols[start:end_idx]))
+        if vs <= 0:
+            return None
+        return round(float(np.clip(float(np.sum(mfv[start:end_idx])) / vs, -1.0, 1.0)), 3)
+
+    cmf_now = _win(n)
+    cmf_prev = _win(n - 5) if n >= period + 5 else None
+    return cmf_now, cmf_prev
+
+
+def evaluate_extension_gate(
+    closes: Any,
+    highs: Any,
+    lows: Any,
+    *,
+    atr14: float,
+    rsi14: Optional[float] = None,
+    recent_high: Optional[float] = None,
+    is_intraday: bool = False,
+) -> dict[str, Any]:
+    """Layer 1 — Hard Anti-Top Veto: detect overextended price action & compute pullback limit."""
+    c = np.asarray(closes, dtype=float)
+    h = np.asarray(highs, dtype=float)
+    l = np.asarray(lows, dtype=float)
+    if len(c) < 22 or not math.isfinite(float(c[-1])) or float(c[-1]) <= 0:
+        return {
+            "is_extended": False,
+            "hard_veto": False,
+            "score": 0.0,
+            "reasons": [],
+            "pullback_limit": None,
+            "dist_ema20_pct": 0.0,
+            "dist_sma50_pct": None,
+            "dist_sma200_pct": None,
+            "ret_5_pct": 0.0,
+            "ret_20_pct": 0.0,
+            "bb_pct_b": None,
+        }
+
+    price = float(c[-1])
+    atr = float(atr14) if (math.isfinite(atr14) and atr14 > 0) else max(price * 0.015, 0.01)
+    ema20 = _ema_last(c[-80:], 20) or float(np.mean(c[-20:]))
+    sma50 = float(np.mean(c[-50:])) if len(c) >= 50 else None
+    sma200 = float(np.mean(c[-200:])) if len(c) >= 200 else None
+
+    dist_ema20_pct = (price - ema20) / ema20 * 100.0 if ema20 > 0 else 0.0
+    dist_ema20_atr = (price - ema20) / atr if atr > 0 else 0.0
+    dist_sma50_pct = ((price - sma50) / sma50 * 100.0) if (sma50 and sma50 > 0) else None
+    dist_sma200_pct = ((price - sma200) / sma200 * 100.0) if (sma200 and sma200 > 0) else None
+
+    ret_5_pct = ((price - float(c[-6])) / float(c[-6]) * 100.0) if (len(c) >= 6 and float(c[-6]) > 0) else 0.0
+    ret_20_pct = ((price - float(c[-21])) / float(c[-21]) * 100.0) if (len(c) >= 21 and float(c[-21]) > 0) else 0.0
+
+    # Bollinger %B (20, 2)
+    win20 = c[-20:]
+    bb_mid = float(np.mean(win20))
+    bb_std = float(np.std(win20))
+    bb_pct_b: Optional[float] = None
+    if bb_std > 1e-9:
+        bb_lo = bb_mid - 2.0 * bb_std
+        bb_hi = bb_mid + 2.0 * bb_std
+        bb_pct_b = round((price - bb_lo) / max(bb_hi - bb_lo, 1e-9), 3)
+
+    if rsi14 is None:
+        rsi14 = wilder_rsi(c, period=14)
+
+    # Thresholds scaled cleanly for intraday (2h/4h) vs daily cash swings
+    ema_atr_cap = 1.8 if is_intraday else 2.2
+    ema_pct_cap = 4.0 if is_intraday else 8.0
+    ret5_cap = 5.0 if is_intraday else 10.0
+    ret20_cap = 10.0 if is_intraday else 20.0
+
+    hard_reasons: list[str] = []
+    soft_reasons: list[str] = []
+    heat = 0.0
+
+    if dist_ema20_atr > ema_atr_cap or dist_ema20_pct > ema_pct_cap:
+        hard_reasons.append(f"+{dist_ema20_pct:.1f}% ({dist_ema20_atr:.1f}×ATR) above 20-EMA")
+        heat += 32.0
+    elif dist_ema20_pct > ema_pct_cap * 0.65:
+        soft_reasons.append(f"+{dist_ema20_pct:.1f}% stretched above 20-EMA")
+        heat += 14.0
+
+    if not is_intraday and dist_sma50_pct is not None:
+        if dist_sma50_pct > 15.0:
+            hard_reasons.append(f"+{dist_sma50_pct:.1f}% above 50-SMA")
+            heat += 26.0
+        elif dist_sma50_pct > 10.5:
+            soft_reasons.append(f"+{dist_sma50_pct:.1f}% above 50-SMA")
+            heat += 10.0
+
+    if not is_intraday and dist_sma200_pct is not None:
+        if dist_sma200_pct > 28.0:
+            hard_reasons.append(f"+{dist_sma200_pct:.1f}% above 200-SMA")
+            heat += 24.0
+        elif dist_sma200_pct > 20.0:
+            soft_reasons.append(f"+{dist_sma200_pct:.1f}% above 200-SMA")
+            heat += 10.0
+
+    if ret_5_pct > ret5_cap:
+        hard_reasons.append(f"Up +{ret_5_pct:.1f}% in 5 bars (chasing surge)")
+        heat += 24.0
+    elif ret_5_pct > ret5_cap * 0.65:
+        soft_reasons.append(f"Fast 5-bar run (+{ret_5_pct:.1f}%)")
+        heat += 9.0
+
+    if ret_20_pct > ret20_cap:
+        hard_reasons.append(f"Up +{ret_20_pct:.1f}% in 20 bars (extended leg)")
+        heat += 22.0
+    elif ret_20_pct > ret20_cap * 0.72:
+        soft_reasons.append(f"Elevated 20-bar gain (+{ret_20_pct:.1f}%)")
+        heat += 8.0
+
+    if rsi14 is not None:
+        if rsi14 >= 68.0:
+            hard_reasons.append(f"RSI {rsi14:.0f} overbought (>68)")
+            heat += 25.0
+        elif rsi14 > 65.0:
+            soft_reasons.append(f"RSI {rsi14:.0f} stretched (>65)")
+            heat += 14.0
+
+    if bb_pct_b is not None and bb_pct_b >= 0.90 and ((rsi14 is not None and rsi14 >= 60.0) or ret_5_pct >= 4.0):
+        soft_reasons.append(f"Hugging upper Bollinger band (%B {bb_pct_b:.2f})")
+        heat += 12.0
+
+    # Overhead resistance room OR chasing right after clearing 60-bar high without consolidation
+    if recent_high is not None and recent_high > 0:
+        room = recent_high - price
+        if 0.0 <= room < 1.2 * atr and (rsi14 is None or rsi14 >= 54.0):
+            soft_reasons.append(f"Only {room / price * 100.0:.1f}% below resistance ₹{recent_high:,.2f}")
+            heat += 10.0
+        elif room < 0.0 and (ret_5_pct > (3.5 if is_intraday else 6.0) or (rsi14 is not None and rsi14 > 62.0)):
+            soft_reasons.append(f"Chasing breakout above ₹{recent_high:,.2f} without pullback")
+            heat += 12.0
+
+    hard_veto = len(hard_reasons) >= 1
+    is_extended = hard_veto or len(soft_reasons) >= 2
+    reasons = (hard_reasons + soft_reasons)[:5]
+
+    # Suggested pullback limit zone (20-EMA, or 50-SMA if 20-EMA is still stretched, or 1.2×ATR dip)
+    anchor_candidates = [v for v in (ema20, sma50) if v is not None and 0 < v < price * 0.995]
+    if anchor_candidates:
+        raw_limit = max(anchor_candidates)
+        if sma50 and raw_limit == ema20 and dist_sma50_pct and dist_sma50_pct > 15.0:
+            raw_limit = (ema20 + sma50) / 2.0
+    else:
+        raw_limit = price - 1.2 * atr
+    # Floor above extreme low; cap slightly below current price when extended
+    pullback_limit = round(min(raw_limit, price * 0.985) if is_extended else raw_limit, 2)
+
+    return {
+        "is_extended": bool(is_extended),
+        "hard_veto": bool(hard_veto),
+        "score": round(max(0.0, min(100.0, heat)), 1),
+        "reasons": reasons,
+        "pullback_limit": pullback_limit,
+        "dist_ema20_pct": round(dist_ema20_pct, 2),
+        "dist_sma50_pct": round(dist_sma50_pct, 2) if dist_sma50_pct is not None else None,
+        "dist_sma200_pct": round(dist_sma200_pct, 2) if dist_sma200_pct is not None else None,
+        "ret_5_pct": round(ret_5_pct, 2),
+        "ret_20_pct": round(ret_20_pct, 2),
+        "bb_pct_b": bb_pct_b,
+    }
+
+
+def evaluate_bottom_turnaround(
+    opens: Any,
+    highs: Any,
+    lows: Any,
+    closes: Any,
+    volumes: Any,
+    *,
+    floor_level: Optional[float] = None,
+    atr14: Optional[float] = None,
+    cmf20: Optional[float] = None,
+    cmf_prev: Optional[float] = None,
+    deliv_zscore: Optional[float] = None,
+    deliv_tag: Optional[str] = None,
+    best_bull_ob: Optional[dict[str, Any]] = None,
+    sector_quadrant: Optional[str] = None,
+    hmm_state: Optional[str] = None,
+    is_bottom_zone: bool = False,
+    is_pullback_zone: bool = False,
+    vol_ratio: Optional[float] = None,
+) -> dict[str, Any]:
+    """Layer 2 — Anti-Falling-Knife Turnaround Confirmations (require >= 2 of 5 on closed bars)."""
+    o = np.asarray(opens, dtype=float)
+    h = np.asarray(highs, dtype=float)
+    l = np.asarray(lows, dtype=float)
+    c = np.asarray(closes, dtype=float)
+    v = np.asarray(volumes, dtype=float)
+    n = min(len(o), len(h), len(l), len(c), len(v))
+    if n < 20 or float(c[-1]) <= 0:
+        return {
+            "confirmed": False,
+            "confirm_count": 0,
+            "triggers": [],
+            "trigger_details": [],
+            "bullish_divergence": False,
+            "entry_setup": "NO_SETUP",
+        }
+
+    o, h, l, c, v = o[-n:], h[-n:], l[-n:], c[-n:], v[-n:]
+    cur_o, cur_h, cur_l, cur_c = float(o[-1]), float(h[-1]), float(l[-1]), float(c[-1])
+    prev_o, prev_h, prev_l, prev_c = float(o[-2]), float(h[-2]), float(l[-2]), float(c[-2])
+    rng = max(cur_h - cur_l, 1e-9)
+    body = abs(cur_c - cur_o)
+    lower_wick = min(cur_o, cur_c) - cur_l
+    close_loc = (cur_c - cur_l) / rng
+    chg_pct = (cur_c - prev_c) / prev_c * 100.0 if prev_c > 0 else 0.0
+
+    if vol_ratio is None:
+        vol_ratio, _, _ = partial_day_volume_ratio(v, float(v[-1]), is_intraday=False)
+    if cmf20 is None or cmf_prev is None:
+        cmf_auto, cmf_p_auto = compute_cmf_value(h, l, c, v, period=20)
+        cmf20 = cmf_auto if cmf20 is None else cmf20
+        cmf_prev = cmf_p_auto if cmf_prev is None else cmf_prev
+
+    triggers: list[str] = []
+    details: list[str] = []
+
+    # 1) Price-action reclaim / spring / hammer / bullish engulfing
+    spring_reclaim = bool(floor_level and floor_level > 0 and cur_l <= floor_level * 1.005 and cur_c > floor_level)
+    hammer = bool(lower_wick >= max(body * 1.6, rng * 0.42) and close_loc >= 0.55 and cur_c >= prev_c * 0.992)
+    engulf = bool(cur_c > cur_o and prev_c < prev_o and cur_c >= prev_o and cur_o <= prev_c)
+    break_prev_hi = bool(cur_c > cur_o and cur_c > prev_h)
+    higher_low_green = bool(cur_l > prev_l and cur_c > cur_o and close_loc >= 0.6)
+    if spring_reclaim or hammer or engulf or break_prev_hi or higher_low_green:
+        triggers.append("RECLAIM_CANDLE")
+        if spring_reclaim:
+            details.append(f"Spring reclaim back above floor ₹{floor_level:,.2f}")
+        elif engulf:
+            details.append("Bullish engulfing reversal candle")
+        elif hammer:
+            details.append("Hammer / lower-wick buyer rejection")
+        elif break_prev_hi:
+            details.append("Green close above prior bar high")
+        else:
+            details.append("Higher-low green close in upper range")
+
+    # 2) Momentum hook OR bullish RSI divergence
+    rsi_arr = _wilder_rsi_series(c, period=14)
+    rsi_now = float(rsi_arr[-1]) if np.isfinite(rsi_arr[-1]) else None
+    rsi_prev = float(rsi_arr[-2]) if np.isfinite(rsi_arr[-2]) else None
+    rsi_min5 = float(np.nanmin(rsi_arr[-5:])) if np.any(np.isfinite(rsi_arr[-5:])) else None
+    rsi_hook = bool(
+        rsi_now is not None
+        and rsi_prev is not None
+        and (
+            (rsi_prev < 32.0 and rsi_now >= 32.0)
+            or (rsi_min5 is not None and rsi_min5 < 40.0 and rsi_now >= rsi_prev + 1.0 and rsi_now <= 58.0)
+        )
+    )
+    bull_div = False
+    if n >= 36 and np.any(np.isfinite(rsi_arr[-36:-10])) and np.any(np.isfinite(rsi_arr[-10:])):
+        p_lo_idx = int(np.argmin(l[-36:-10]))
+        r_lo_idx = int(np.argmin(l[-10:]))
+        p_lo = float(l[-36 + p_lo_idx])
+        r_lo = float(l[-10 + r_lo_idx])
+        p_rsi = float(rsi_arr[-36 + p_lo_idx]) if np.isfinite(rsi_arr[-36 + p_lo_idx]) else math.nan
+        r_rsi = float(rsi_arr[-10 + r_lo_idx]) if np.isfinite(rsi_arr[-10 + r_lo_idx]) else math.nan
+        if math.isfinite(p_rsi) and math.isfinite(r_rsi) and r_lo <= p_lo * 1.015 and r_rsi >= p_rsi + 2.5 and r_rsi <= 50.0:
+            bull_div = True
+
+    if rsi_hook or bull_div:
+        triggers.append("MOMENTUM_HOOK")
+        if bull_div:
+            details.append("Bullish RSI divergence (price low held, momentum rising)")
+        elif rsi_now is not None and rsi_prev is not None:
+            details.append(f"RSI hooking up ({rsi_prev:.0f} → {rsi_now:.0f})")
+
+    # 3) Institutional absorption (Delivery % Z-score on flat/green bar, CMF turn, or strong-close volume)
+    d_tag = str(deliv_tag or "").upper()
+    deliv_accum = bool(
+        (deliv_zscore is not None and deliv_zscore >= 1.0 and chg_pct >= -0.35 and d_tag != "DISTRIBUTION_WARNING")
+        or d_tag in ("SILENT_ACCUMULATION", "INSTITUTIONAL_ACCUMULATION", "ACCUMULATION")
+    )
+    cmf_turn = bool(
+        cmf20 is not None
+        and cmf_prev is not None
+        and cmf20 > -0.05
+        and cmf20 >= cmf_prev + 0.04
+    )
+    vol_absorb = bool(vol_ratio >= 1.45 and cur_c >= cur_o and close_loc >= 0.65)
+    if deliv_accum or cmf_turn or vol_absorb:
+        triggers.append("INST_ABSORPTION")
+        if deliv_accum and deliv_zscore is not None:
+            details.append(f"Delivery accumulation ({deliv_zscore:+.1f}σ on non-red bar)")
+        elif cmf_turn and cmf20 is not None and cmf_prev is not None:
+            details.append(f"CMF-20 improving ({cmf_prev:+.2f} → {cmf20:+.2f})")
+        else:
+            details.append(f"Strong buyer volume absorption ({vol_ratio:.1f}× avg)")
+
+    # 4) SMC demand zone (untested/valid Bull Order Block nearby)
+    if best_bull_ob and not best_bull_ob.get("invalidated"):
+        ob_dist = best_bull_ob.get("dist_pct")
+        ob_q = float(best_bull_ob.get("quality") or 0.0)
+        if ob_dist is not None and float(ob_dist) <= 3.0 and ob_q >= 60.0:
+            triggers.append("SMC_DEMAND")
+            details.append(f"Bull Order Block demand ₹{best_bull_ob.get('bot')}–₹{best_bull_ob.get('top')} (Q{ob_q:.0f})")
+
+    # 5) Context tailwind (Sector RRG turning/leading OR HMM accumulation/markup)
+    sq = str(sector_quadrant or "").upper()
+    hs = str(hmm_state or "").upper()
+    if sq in ("LEADING", "IMPROVING") or hs in ("ACCUMULATION", "MARKUP"):
+        triggers.append("CONTEXT_TAILWIND")
+        parts = []
+        if sq in ("LEADING", "IMPROVING"):
+            parts.append(f"sector {sq}")
+        if hs in ("ACCUMULATION", "MARKUP"):
+            parts.append(f"regime {hs}")
+        details.append("Tailwind: " + " · ".join(parts))
+
+    confirm_count = len(triggers)
+    confirmed = confirm_count >= 2
+    if is_bottom_zone and confirmed:
+        entry_setup = "BOTTOM_CONFIRMED"
+    elif is_pullback_zone and confirmed:
+        entry_setup = "PULLBACK_BUY"
+    elif is_bottom_zone or is_pullback_zone:
+        entry_setup = "WATCH_FLOOR"
+    else:
+        entry_setup = "NO_SETUP"
+
+    return {
+        "confirmed": confirmed,
+        "confirm_count": confirm_count,
+        "triggers": triggers,
+        "trigger_details": details,
+        "bullish_divergence": bull_div,
+        "entry_setup": entry_setup,
+    }
+
+
+def evaluate_breakdown_risk(
+    opens: Any,
+    highs: Any,
+    lows: Any,
+    closes: Any,
+    volumes: Any,
+    *,
+    floor_level: Optional[float] = None,
+    atr14: Optional[float] = None,
+    rsi14: Optional[float] = None,
+    bounce_decay: bool = False,
+    touches: int = 0,
+    deliv_zscore: Optional[float] = None,
+    deliv_tag: Optional[str] = None,
+    cmf20: Optional[float] = None,
+    cmf_prev: Optional[float] = None,
+    smc_event: Optional[str] = None,
+    best_bull_ob: Optional[dict[str, Any]] = None,
+    sector_quadrant: Optional[str] = None,
+    mansfield_rs_pct: Optional[float] = None,
+    hmm_state: Optional[str] = None,
+    bearish_news: bool = False,
+    earnings_soon: bool = False,
+    bullish_divergence: bool = False,
+    vol_ratio: Optional[float] = None,
+) -> dict[str, Any]:
+    """Layer 3 — Falling-Knife / Going-Lower Risk Score (0-100)."""
+    o = np.asarray(opens, dtype=float)
+    h = np.asarray(highs, dtype=float)
+    l = np.asarray(lows, dtype=float)
+    c = np.asarray(closes, dtype=float)
+    v = np.asarray(volumes, dtype=float)
+    n = min(len(o), len(h), len(l), len(c), len(v))
+    if n < 20 or float(c[-1]) <= 0:
+        return {"score": 0.0, "grade": "LOW", "reasons": []}
+
+    o, h, l, c, v = o[-n:], h[-n:], l[-n:], c[-n:], v[-n:]
+    cur_o, cur_h, cur_l, cur_c = float(o[-1]), float(h[-1]), float(l[-1]), float(c[-1])
+    prev_c = float(c[-2])
+    rng = max(cur_h - cur_l, 1e-9)
+    close_loc = (cur_c - cur_l) / rng
+    chg_pct = (cur_c - prev_c) / prev_c * 100.0 if prev_c > 0 else 0.0
+    ret_5_pct = ((cur_c - float(c[-6])) / float(c[-6]) * 100.0) if (n >= 6 and float(c[-6]) > 0) else 0.0
+
+    if vol_ratio is None:
+        vol_ratio, _, _ = partial_day_volume_ratio(v, float(v[-1]), is_intraday=False)
+    if cmf20 is None or cmf_prev is None:
+        cmf_auto, cmf_p_auto = compute_cmf_value(h, l, c, v, period=20)
+        cmf20 = cmf_auto if cmf20 is None else cmf20
+        cmf_prev = cmf_p_auto if cmf_prev is None else cmf_prev
+
+    score = 0.0
+    reasons: list[str] = []
+
+    # 1) Floor fatigue / broken floor / weak bottom-range close (cap 22)
+    f_pts = 0.0
+    if floor_level is not None and floor_level > 0:
+        if cur_c < floor_level * 0.995:
+            f_pts += 16.0
+            reasons.append(f"Closed below support floor ₹{floor_level:,.2f}")
+        elif bounce_decay and touches >= 3:
+            f_pts += 12.0
+            reasons.append(f"Floor fatigue ({touches} touches with shrinking bounces)")
+        if cur_c <= floor_level * 1.035 and cur_c < cur_o and close_loc <= 0.25:
+            f_pts += 8.0
+            reasons.append("Weak red close near bottom of bar at support")
+    elif cur_c < cur_o and close_loc <= 0.20 and ret_5_pct <= -4.0:
+        f_pts += 8.0
+        reasons.append("Weak close at session lows during slide")
+    score += min(22.0, f_pts)
+
+    # 2) Heavy-volume / high-delivery red selling (cap 22)
+    s_pts = 0.0
+    d_tag = str(deliv_tag or "").upper()
+    if d_tag == "DISTRIBUTION_WARNING" or (deliv_zscore is not None and deliv_zscore >= 1.0 and chg_pct <= -0.5 and cur_c <= cur_o):
+        s_pts += 18.0
+        z_txt = f" ({deliv_zscore:+.1f}σ)" if deliv_zscore is not None else ""
+        reasons.append(f"Institutional distribution / high delivery on down day{z_txt}")
+    elif vol_ratio >= 1.6 and cur_c < cur_o and close_loc <= 0.30:
+        s_pts += 12.0
+        reasons.append(f"Heavy red volume selling ({vol_ratio:.1f}× avg)")
+    score += min(22.0, s_pts)
+
+    # 3) Negative money flow & no divergence near lows (cap 12; pure oversold alone often mean-reverts on NSE blue chips)
+    m_pts = 0.0
+    if cmf20 is not None and cmf20 < -0.10:
+        m_pts += 6.0
+        if cmf_prev is not None and cmf20 < cmf_prev:
+            m_pts += 3.0
+            reasons.append(f"Negative falling money flow (CMF {cmf20:+.2f})")
+        else:
+            reasons.append(f"Outflow pressure (CMF {cmf20:+.2f})")
+    lo20 = float(np.min(l[-20:]))
+    if lo20 > 0 and cur_c <= lo20 * 1.02 and not bullish_divergence:
+        rsi_arr = _wilder_rsi_series(c, period=14)
+        if np.isfinite(rsi_arr[-1]) and np.isfinite(rsi_arr[-6]) and float(rsi_arr[-1]) < float(rsi_arr[-6]) - 1.5:
+            m_pts += 4.0
+            reasons.append("New low with falling RSI (no bullish divergence)")
+    score += min(12.0, m_pts)
+
+    # 4) Bearish structure break & declining MA stack (cap 20)
+    st_pts = 0.0
+    ev = str(smc_event or "").upper()
+    if ev in ("BEAR_BOS", "BEAR_CHOCH"):
+        st_pts += 14.0
+        reasons.append(f"Bearish structure break ({ev})")
+    if best_bull_ob and best_bull_ob.get("invalidated"):
+        st_pts += 6.0
+        reasons.append("Bull Order Block invalidated")
+    if n >= 50:
+        sma20 = float(np.mean(c[-20:]))
+        sma50 = float(np.mean(c[-50:]))
+        sma200 = float(np.mean(c[-200:])) if n >= 200 else None
+        if sma200 is not None and cur_c < sma20 < sma50 < sma200:
+            st_pts += 6.0
+            reasons.append("Full bearish stack (Price < 20 < 50 < 200 SMA)")
+        elif cur_c < sma20 < sma50 and sma50 < float(np.mean(c[-55:-5])):
+            st_pts += 4.0
+            reasons.append("Downtrend below falling 20 & 50 SMA")
+    score += min(20.0, st_pts)
+
+    # 5) Regime & sector drag (cap 14)
+    rg_pts = 0.0
+    hs = str(hmm_state or "").upper()
+    sq = str(sector_quadrant or "").upper()
+    if hs == "MARKDOWN":
+        rg_pts += 8.0
+        reasons.append("HMM regime in MARKDOWN")
+    if sq in ("LAGGING", "WEAKENING"):
+        rg_pts += 4.0
+        reasons.append(f"Sector RRG {sq}")
+    if mansfield_rs_pct is not None and mansfield_rs_pct <= -5.0:
+        rg_pts += 4.0
+        reasons.append(f"Weak relative strength (RS {mansfield_rs_pct:+.1f}%)")
+    score += min(14.0, rg_pts)
+
+    # 6) Expanding volatility on red slide / unfilled gap down (cap 18 — empirically highest MAE driver)
+    v_pts = 0.0
+    if n >= 35 and ret_5_pct <= -3.0:
+        atr_recent = compute_atr14(h, l, c, period=14)
+        atr_prior = compute_atr14(h[:-14], l[:-14], c[:-14], period=14)
+        if atr_prior > 0 and (atr_recent / atr_prior) >= 1.20:
+            v_pts += 6.0
+            reasons.append(f"Expanding selloff volatility ({atr_recent / atr_prior:.2f}× ATR)")
+    gap_info = classify_gap(cur_o, cur_c, prev_c, min_gap_pct=2.0)
+    if gap_info and gap_info.get("weight_key") == "gap_down_open":
+        v_pts += 14.0
+        reasons.append("Unfilled gap-down pressure (-8.6% avg MAE cohort)")
+    score += min(18.0, v_pts)
+
+    # 7) Catalyst pressure (cap 18)
+    c_pts = 0.0
+    if bearish_news:
+        c_pts += 12.0
+        reasons.append("Negative news sentiment catalyst")
+    if earnings_soon:
+        c_pts += 8.0
+        reasons.append("Earnings event gap risk")
+    score += min(18.0, c_pts)
+
+    final_score = round(max(0.0, min(100.0, score)), 1)
+    if final_score >= 60.0:
+        grade = "FALLING_KNIFE"
+    elif final_score >= 30.0:
+        grade = "WATCH"
+    else:
+        grade = "LOW"
+
+    return {
+        "score": final_score,
+        "grade": grade,
+        "reasons": reasons[:6],
+    }

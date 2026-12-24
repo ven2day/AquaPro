@@ -16,9 +16,41 @@ This is the "what should I actually do today" answer that ties everything togeth
 
 from datetime import date
 import threading
+import time
 
 _VERDICT_LOCKS_GUARD = threading.Lock()
 _VERDICT_LOCKS: dict[str, threading.Lock] = {}
+_VERDICT_MEM_LOCK = threading.Lock()
+_VERDICT_MEM_CACHE: dict[str, tuple[float, dict]] = {}
+
+
+def _verdict_ttl_seconds() -> int:
+    try:
+        from backend.market_cache import is_nse_open
+
+        return 300 if is_nse_open() else 3600
+    except Exception:
+        return 1800
+
+
+def _mem_get_verdict(cache_key: str) -> dict | None:
+    now_m = time.monotonic()
+    with _VERDICT_MEM_LOCK:
+        hit = _VERDICT_MEM_CACHE.get(cache_key)
+        if hit and now_m < hit[0]:
+            return hit[1]
+        if hit:
+            _VERDICT_MEM_CACHE.pop(cache_key, None)
+    return None
+
+
+def _mem_set_verdict(cache_key: str, payload: dict, ttl_seconds: float) -> None:
+    exp = time.monotonic() + max(5.0, float(ttl_seconds))
+    with _VERDICT_MEM_LOCK:
+        _VERDICT_MEM_CACHE[cache_key] = (exp, payload)
+        if len(_VERDICT_MEM_CACHE) > 32:
+            oldest = min(_VERDICT_MEM_CACHE, key=lambda k: _VERDICT_MEM_CACHE[k][0])
+            _VERDICT_MEM_CACHE.pop(oldest, None)
 
 
 def _get_verdict_lock(key: str) -> threading.Lock:
@@ -48,14 +80,22 @@ def compute_daily_verdict(force_refresh: bool = False, universe: str = "nifty100
 
     real_mc = getattr(rec_mod.get_history, "__module__", "") == "backend.market_cache"
     if real_mc and not force_refresh:
+        mem_hit = _mem_get_verdict(cache_key)
+        if isinstance(mem_hit, dict) and mem_hit.get("verdict"):
+            return mem_hit
         cached = fast_get(cache_key)
         if isinstance(cached, dict) and cached.get("verdict"):
+            _mem_set_verdict(cache_key, cached, _verdict_ttl_seconds())
             return cached
 
     with _get_verdict_lock(cache_key):
         if real_mc and not force_refresh:
+            mem_hit = _mem_get_verdict(cache_key)
+            if isinstance(mem_hit, dict) and mem_hit.get("verdict"):
+                return mem_hit
             cached = fast_get(cache_key)
             if isinstance(cached, dict) and cached.get("verdict"):
+                _mem_set_verdict(cache_key, cached, _verdict_ttl_seconds())
                 return cached
         return _compute_daily_verdict_uncached(universe_key, universe_label, cache_key, real_mc)
 
@@ -83,7 +123,12 @@ def _compute_daily_verdict_uncached(universe_key: str, universe_label: str, cach
         elif bias["bias"] == "BULLISH":
             favorable_flags.append("FIIs net buyers")
         elif bias["bias"] == "MIXED":
-            caution_flags.append("FII/DII flows are conflicting")
+            fii_v = bias.get("today_fii_net")
+            dii_v = bias.get("today_dii_net")
+            if fii_v is not None and dii_v is not None and (float(fii_v) + float(dii_v)) >= 200.0:
+                favorable_flags.append(f"DII buying absorbed FII selling (+₹{float(fii_v) + float(dii_v):,.0f} Cr net)")
+            else:
+                caution_flags.append("FII/DII flows are conflicting")
     except Exception:
         filter_results["fii_dii"] = None  # type: ignore[assignment]  # TODO: fix pre-existing mypy error
 
@@ -146,7 +191,7 @@ def _compute_daily_verdict_uncached(universe_key: str, universe_label: str, cach
 
         if high_conviction_count >= 3:
             favorable_flags.append(f"{high_conviction_count} HIGH-conviction setups in {universe_label}")
-        elif high_conviction_count == 0:
+        elif high_conviction_count == 0 and len(recs.get("buys") or []) < 5:
             caution_flags.append(f"No HIGH-conviction setups in {universe_label}")
     except Exception as e:
         print(f"[Daily Verdict] Recommender check failed: {e}", flush=True)
@@ -232,8 +277,10 @@ def _compute_daily_verdict_uncached(universe_key: str, universe_label: str, cach
         "computed_at": date.today().strftime("%Y-%m-%d"),
     }
     if real_mc:
+        ttl_s = _verdict_ttl_seconds()
+        _mem_set_verdict(cache_key, verdict_payload, float(ttl_s))
         try:
-            fast_set(cache_key, verdict_payload, ttl_seconds=_ttl_seconds())
+            fast_set(cache_key, verdict_payload, ttl_seconds=ttl_s)
         except Exception:
             pass
     return verdict_payload

@@ -39,11 +39,60 @@ def get_sector_for_ticker(ticker: str) -> str:
     return TICKER_TO_SECTOR.get(ticker.upper(), "Other")
 
 
-def get_open_positions() -> list[dict]:
-    """Get all open positions across paper trades + open analysis trades."""
-    positions = []
+def get_open_positions(include_paper: Optional[bool] = None) -> list[dict]:
+    """Get open portfolio exposure.
 
-    # Paper trades that are active
+    When real broker/local positions exist (`local_position` / `real_trade`) and
+    `include_paper` is None, exclude simulated `paper_trade` rows so virtual
+    forward-test trades do not inflate real portfolio allocation above 100% or
+    trigger false concentration warnings in Daily Verdict / Recommender.
+    If no real/local positions exist (e.g., paper-only accounts or tests), fall
+    back to active `paper_trade` rows cleanly.
+    """
+    real_and_local: list[dict] = []
+
+    # Real analyses with open status
+    for ah in get_analysis_history(limit=200):
+        if ah.get("pnl_status") == "open":
+            ticker = ah.get("ticker", "").upper()
+            if not ticker:
+                continue
+            real_and_local.append({
+                "id": f"real-{ah.get('task_id')}",
+                "ticker": ticker,
+                "sector": get_sector_for_ticker(ticker),
+                "direction": "LONG",  # default; signal-based inference could refine
+                "entry_price": ah.get("entry_price"),
+                "entry_date": ah.get("trade_date"),
+                "source": "real_trade",
+                "signal": ah.get("signal"),
+            })
+
+    # Local manual/Dhan/Kite holdings are actual portfolio exposure
+    for position in list_positions():
+        ticker = (position.get("tradingsymbol") or "").upper()
+        if not ticker:
+            continue
+        quantity = float(position.get("quantity") or 0)
+        last_price = float(position.get("last_price") or position.get("average_price") or 0)
+        current_value = float(position.get("current_value") or quantity * last_price)
+        real_and_local.append({
+            "id": f"local-{position.get('exchange', 'NSE')}-{ticker}",
+            "ticker": ticker,
+            "sector": get_sector_for_ticker(ticker),
+            "direction": "LONG",
+            "entry_price": position.get("average_price"),
+            "entry_date": position.get("created_at"),
+            "source": "local_position",
+            "exchange": position.get("exchange", "NSE"),
+            "position_value": current_value,
+        })
+
+    should_include_paper = include_paper if include_paper is not None else (len(real_and_local) == 0)
+    if not should_include_paper:
+        return real_and_local
+
+    positions = list(real_and_local)
     for pt in list_paper_trades(status="active"):
         ticker = pt.get("ticker", "").upper()
         if not ticker:
@@ -57,44 +106,6 @@ def get_open_positions() -> list[dict]:
             "entry_date": pt.get("entry_date"),
             "source": "paper_trade",
             "strategy": pt.get("strategy"),
-        })
-
-    # Real analyses with open status
-    for ah in get_analysis_history(limit=200):
-        if ah.get("pnl_status") == "open":
-            ticker = ah.get("ticker", "").upper()
-            if not ticker:
-                continue
-            positions.append({
-                "id": f"real-{ah.get('task_id')}",
-                "ticker": ticker,
-                "sector": get_sector_for_ticker(ticker),
-                "direction": "LONG",  # default; signal-based inference could refine
-                "entry_price": ah.get("entry_price"),
-                "entry_date": ah.get("trade_date"),
-                "source": "real_trade",
-                "signal": ah.get("signal"),
-            })
-
-    # Local manual/Kite holdings are actual portfolio exposure and must be
-    # visible to the same concentration guard as simulated/open analyses.
-    for position in list_positions():
-        ticker = (position.get("tradingsymbol") or "").upper()
-        if not ticker:
-            continue
-        quantity = float(position.get("quantity") or 0)
-        last_price = float(position.get("last_price") or position.get("average_price") or 0)
-        current_value = float(position.get("current_value") or quantity * last_price)
-        positions.append({
-            "id": f"local-{position.get('exchange', 'NSE')}-{ticker}",
-            "ticker": ticker,
-            "sector": get_sector_for_ticker(ticker),
-            "direction": "LONG",
-            "entry_price": position.get("average_price"),
-            "entry_date": position.get("created_at"),
-            "source": "local_position",
-            "exchange": position.get("exchange", "NSE"),
-            "position_value": current_value,
         })
 
     return positions
@@ -173,6 +184,7 @@ def check_new_trade_concentration(
     ticker: str,
     proposed_position_value: Optional[float] = None,
     total_capital: float = DEFAULT_TOTAL_CAPITAL,
+    allocation: Optional[dict] = None,
 ) -> dict:
     """Check if adding a new trade would breach concentration limits.
 
@@ -180,6 +192,7 @@ def check_new_trade_concentration(
         ticker: ticker being considered
         proposed_position_value: how much capital this trade would use
         total_capital: total portfolio capital
+        allocation: optional precomputed sector allocation snapshot (avoids N+1 DB lookups in batch scans)
 
     Returns:
         {
@@ -193,11 +206,14 @@ def check_new_trade_concentration(
         }
     """
     sector = get_sector_for_ticker(ticker)
-    total_capital = _effective_total_capital(total_capital, get_open_positions())
+    if allocation is None:
+        total_capital = _effective_total_capital(total_capital, get_open_positions())
+        allocation = get_sector_allocation(total_capital)
+    else:
+        total_capital = float(allocation.get("total_capital") or total_capital or DEFAULT_TOTAL_CAPITAL)
     if not proposed_position_value:
         proposed_position_value = total_capital / 10  # default 10% per position
 
-    allocation = get_sector_allocation(total_capital)
     sector_data = allocation["by_sector"].get(sector, {"count": 0, "percent": 0, "positions": []})
 
     new_count = sector_data["count"] + 1

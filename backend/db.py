@@ -299,6 +299,12 @@ def ensure_db():
                 success_probability INTEGER,
                 triggered_signals TEXT,             -- JSON: list of specific signal names that fired
                 entry_price REAL NOT NULL,
+                quantity INTEGER DEFAULT 1,
+                capital_inr REAL,
+                current_price REAL,
+                close_price REAL,
+                closed_pnl_pct REAL,
+                closed_at TEXT,
                 stop_loss REAL,
                 target_1 REAL,
                 target_2 REAL,
@@ -1152,12 +1158,21 @@ def add_paper_trade(data: dict) -> int:
         tf = "1d"
 
     with get_db() as conn:
+        qty_val = max(1, int(data.get("quantity") or 1))
+        entry_val = float(data.get("entry_price") or 0.0)
+        cap_val = data.get("capital_inr")
+        if cap_val is None and entry_val > 0:
+            cap_val = round(qty_val * entry_val, 2)
+        cur_val = data.get("current_price")
+        if cur_val is None and entry_val > 0:
+            cur_val = round(entry_val, 2)
+
         cursor = conn.execute(
             """INSERT INTO paper_trades
             (ticker, source, strategy, direction, signal, timeframe, score, confidence,
-             success_probability, triggered_signals, entry_price, stop_loss, target_1, target_2,
-             notes, regime_at_entry)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+             success_probability, triggered_signals, entry_price, quantity, capital_inr,
+             current_price, stop_loss, target_1, target_2, notes, regime_at_entry)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 data.get("ticker"),
                 data.get("source", "manual"),
@@ -1169,7 +1184,10 @@ def add_paper_trade(data: dict) -> int:
                 data.get("confidence"),
                 data.get("success_probability"),
                 triggered,
-                data.get("entry_price"),
+                entry_val,
+                qty_val,
+                cap_val,
+                cur_val,
                 data.get("stop_loss"),
                 data.get("target_1"),
                 data.get("target_2"),
@@ -1198,6 +1216,12 @@ def _migrate_paper_trades_columns():
                 ("triggered_signals", "TEXT"),
                 ("regime_at_entry", "TEXT"),  # Market regime when trade was opened
                 ("timeframe", "TEXT DEFAULT '1d'"),
+                ("quantity", "INTEGER DEFAULT 1"),
+                ("capital_inr", "REAL"),
+                ("current_price", "REAL"),
+                ("close_price", "REAL"),
+                ("closed_pnl_pct", "REAL"),
+                ("closed_at", "TEXT"),
                 ("stop_loss", "REAL"),
                 ("target_1", "REAL"),
                 ("target_2", "REAL"),
@@ -1314,6 +1338,42 @@ def update_paper_trade_status(trade_id: int, status: str):
 def delete_paper_trade(trade_id: int):
     with get_db() as conn:
         conn.execute("DELETE FROM paper_trades WHERE id = ?", (trade_id,))
+
+
+def bulk_delete_paper_trades(ids: list[int] | None = None, status: str | None = None) -> int:
+    """Delete multiple paper trades by ID list and/or status ('closed', 'expired', 'manually_closed', 'active', 'all')."""
+    _migrate_paper_trades_columns()
+    with get_db() as conn:
+        if ids:
+            clean_ids = [int(i) for i in ids if isinstance(i, (int, str)) and str(i).isdigit()]
+            if not clean_ids:
+                return 0
+            ph = ",".join("?" for _ in clean_ids)
+            cur = conn.execute(f"DELETE FROM paper_trades WHERE id IN ({ph})", clean_ids)
+            return int(cur.rowcount or 0)
+        st = (status or "").strip().lower()
+        if st == "all":
+            cur = conn.execute("DELETE FROM paper_trades")
+            return int(cur.rowcount or 0)
+        if st == "closed":
+            cur = conn.execute("DELETE FROM paper_trades WHERE status IN ('expired', 'manually_closed')")
+            return int(cur.rowcount or 0)
+        if st in ("active", "expired", "manually_closed"):
+            cur = conn.execute("DELETE FROM paper_trades WHERE status = ?", (st,))
+            return int(cur.rowcount or 0)
+        return 0
+
+
+def update_paper_trade_current_prices(price_by_id: dict[int, float]) -> None:
+    """Batch-update latest cached `current_price` for active paper trades."""
+    if not price_by_id:
+        return
+    _migrate_paper_trades_columns()
+    with get_db() as conn:
+        conn.executemany(
+            "UPDATE paper_trades SET current_price = ?, updated_at = datetime('now') WHERE id = ?",
+            [(round(float(px), 2), int(tid)) for tid, px in price_by_id.items()],
+        )
 
 
 # --- Recommender Backtest ---

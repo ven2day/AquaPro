@@ -86,7 +86,24 @@ export function BottomSupportPicks({ universe = "nifty100_plus_csv" }: { univers
         </div>
 
         {!loaded ? (
-          <p className="text-xs text-muted-foreground">Scanning bottom support floors...</p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2" aria-busy="true">
+            {[0, 1, 2, 3, 4].map((idx) => (
+              <div
+                key={idx}
+                className="rounded-lg border border-border bg-muted/20 p-2.5 space-y-2 animate-pulse"
+              >
+                <div className="flex items-center justify-between">
+                  <div className="h-3.5 w-16 rounded bg-muted" />
+                  <div className="h-4 w-8 rounded bg-muted" />
+                </div>
+                <div className="flex items-center justify-between">
+                  <div className="h-3.5 w-14 rounded bg-muted" />
+                  <div className="h-3.5 w-10 rounded bg-muted" />
+                </div>
+                <div className="h-3 w-24 rounded bg-muted/80" />
+              </div>
+            ))}
+          </div>
         ) : items.length === 0 ? (
           <p className="text-xs text-muted-foreground">
             No stocks in {universe.toUpperCase()} currently sit on a verified 1Y bottom floor without mid-range/sideways noise.

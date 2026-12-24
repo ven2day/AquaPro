@@ -158,15 +158,24 @@ function NewsPageInner() {
   };
 
   return (
-    <div className="p-6 space-y-6">
-      <div className="flex items-start justify-between">
-        <div>
-          <h1 className="text-2xl font-bold flex items-center gap-2">
-            <Newspaper className="h-6 w-6" /> News Feed
+    <div className="p-2.5 sm:p-3.5 space-y-2.5 max-w-[1720px] mx-auto">
+      <div className="rounded-md border border-border/80 bg-card/95 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <Newspaper className="h-4 w-4 text-primary shrink-0" />
+          <h1 className="text-sm font-bold uppercase tracking-wider font-mono">
+            Market News Wire
           </h1>
-          <p className="text-sm text-muted-foreground">Aggregated Indian market news from RSS feeds + yfinance</p>
+          <Badge variant="outline" className="text-[10px] font-mono">
+            {articles.length} ITEMS
+          </Badge>
         </div>
-        <Button variant="outline" size="sm" onClick={() => void loadNews(true)} disabled={loading}>
+        <Button
+          variant="outline"
+          size="sm"
+          className="h-7 px-2 text-[10px] font-mono uppercase tracking-wide"
+          onClick={() => void loadNews(true)}
+          disabled={loading}
+        >
           {loading ? <Loader2 className="h-3 w-3 animate-spin mr-1" /> : <RefreshCw className="h-3 w-3 mr-1" />}
           Refresh
         </Button>
@@ -174,28 +183,32 @@ function NewsPageInner() {
 
       <Tabs value={activeTab} onValueChange={setActiveTab}>
         <TabsList>
-          <TabsTrigger value="feed">RSS News Feed ({articles.length})</TabsTrigger>
-          <TabsTrigger value="sentiment">Dhan Sentiment News</TabsTrigger>
-          <TabsTrigger value="sources">
-            <Settings2 className="h-3 w-3 mr-1" /> Customize Sources
+          <TabsTrigger value="feed" className="text-[11px] font-mono uppercase tracking-wide">
+            Wire Feed ({articles.length})
+          </TabsTrigger>
+          <TabsTrigger value="sentiment" className="text-[11px] font-mono uppercase tracking-wide">
+            Dhan Sentiment
+          </TabsTrigger>
+          <TabsTrigger value="sources" className="text-[11px] font-mono uppercase tracking-wide gap-1">
+            <Settings2 className="h-3 w-3" /> Sources
           </TabsTrigger>
         </TabsList>
 
-        <TabsContent value="sentiment">
+        <TabsContent value="sentiment" className="mt-2">
           <DhanBrokerHubPanel defaultTab="news" />
         </TabsContent>
 
-        {/* News Feed */}
-        <TabsContent value="feed">
+        {/* News Feed — Dense Hairline Wire */}
+        <TabsContent value="feed" className="mt-2">
           {loading ? (
-            <div className="py-20 text-center">
-              <Loader2 className="h-6 w-6 animate-spin mx-auto text-muted-foreground" />
-              <p className="text-xs text-muted-foreground mt-2">Fetching latest news from all sources...</p>
+            <div className="py-16 text-center rounded-md border border-border/80 bg-card/95">
+              <Loader2 className="h-5 w-5 animate-spin mx-auto text-muted-foreground" />
+              <p className="text-[11px] font-mono text-muted-foreground mt-2">Fetching market news wire...</p>
             </div>
           ) : newsError ? (
             <Card>
               <CardContent className="py-10 text-center space-y-3">
-                <p className="text-sm text-rose-500">{newsError}</p>
+                <p className="text-xs font-mono text-rose-500">{newsError}</p>
                 <Button variant="outline" size="sm" onClick={() => void loadNews(true)}>
                   <RefreshCw className="h-3 w-3 mr-1" /> Retry
                 </Button>
@@ -203,42 +216,49 @@ function NewsPageInner() {
             </Card>
           ) : articles.length === 0 ? (
             <Card>
-              <CardContent className="py-10 text-center text-muted-foreground">
+              <CardContent className="py-10 text-center text-xs font-mono text-muted-foreground">
                 No news available. Try refreshing or enable more sources.
               </CardContent>
             </Card>
           ) : (
-            <div className="space-y-2">
+            <div className="rounded-md border border-border/80 bg-card/95 divide-y divide-border/60 overflow-hidden">
               {articles.map((a, i) => (
-                <Card key={i} className="hover:shadow-sm transition-shadow">
-                  <CardContent className="p-4">
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-2 mb-1 flex-wrap">
-                          <Badge variant="outline" className={a.source_type === "rss" ? "bg-orange-50 text-orange-700 border-orange-200 dark:bg-orange-950/40 dark:text-orange-300 dark:border-orange-800 text-xs" : "bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800 text-xs"}>
-                            <Rss className="h-2.5 w-2.5 mr-1" />
-                            {a.source}
-                          </Badge>
-                          {a.published_at && (
-                            <span className="text-xs text-muted-foreground">{a.published_at}</span>
-                          )}
-                        </div>
-                        <a
-                          href={safeExternalUrl(a.url)}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="font-medium text-sm hover:text-primary transition-colors group flex items-start gap-1"
-                        >
-                          {a.title}
-                          <ExternalLink className="h-3 w-3 opacity-0 group-hover:opacity-100 transition-opacity flex-shrink-0 mt-0.5" />
-                        </a>
-                        {a.summary && (
-                          <p className="text-xs text-muted-foreground mt-1 line-clamp-2">{a.summary}</p>
-                        )}
-                      </div>
+                <div key={i} className="px-3 py-2 hover:bg-muted/30 transition-colors">
+                  <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1">
+                    <div className="flex items-center gap-2 shrink-0 font-mono">
+                      <Badge
+                        variant="outline"
+                        className={
+                          a.source_type === "rss"
+                            ? "border-amber-500/40 bg-amber-500/10 text-amber-500 text-[9px] px-1.5 py-0"
+                            : "border-sky-500/40 bg-sky-500/10 text-sky-400 text-[9px] px-1.5 py-0"
+                        }
+                      >
+                        <Rss className="h-2.5 w-2.5 mr-0.5" />
+                        {a.source}
+                      </Badge>
                     </div>
-                  </CardContent>
-                </Card>
+                    <div className="flex-1 min-w-[240px]">
+                      <a
+                        href={safeExternalUrl(a.url)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="font-semibold text-xs hover:text-primary transition-colors group inline-flex items-start gap-1 leading-snug"
+                      >
+                        {a.title}
+                        <ExternalLink className="h-3 w-3 opacity-0 group-hover:opacity-100 transition-opacity shrink-0 mt-0.5" />
+                      </a>
+                      {a.summary && (
+                        <p className="text-[11px] text-muted-foreground mt-0.5 line-clamp-2">{a.summary}</p>
+                      )}
+                    </div>
+                    {a.published_at && (
+                      <span className="text-[10px] font-mono text-muted-foreground tabular-nums shrink-0">
+                        {a.published_at}
+                      </span>
+                    )}
+                  </div>
+                </div>
               ))}
             </div>
           )}

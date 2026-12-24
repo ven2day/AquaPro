@@ -33,8 +33,10 @@ from tradingagents.utils.ticker import InvalidTickerError
 async def _run_staggered_warmup(spacing_seconds: float = 6.0) -> None:
     """Staggered, idempotent startup cache warmer spaced off boot & live-refresh ticks."""
     from backend.cyclical import _OPPORTUNITIES_CACHE, _SECTOR_ROTATION_CACHE, warm_cyclical_caches
+    from backend.daily_verdict import _mem_get_verdict, compute_daily_verdict
     from backend.fast_store import fast_get
     from backend import nse_delivery
+    from backend.recommender import recommend
     from backend.routers.orderblocks import get_orderblock_terminal
     from backend.scanner import UNIVERSES
     from backend.sector_radar import _RADAR_CACHE, warm_sector_radar_cache
@@ -45,6 +47,7 @@ async def _run_staggered_warmup(spacing_seconds: float = 6.0) -> None:
     await asyncio.sleep(min(2.0, max(0.0, spacing_seconds)))
     unified_slug = canonicalize_universe_slug("unified", base_universes=UNIVERSES, default_key="nifty100")
 
+    # Fast/interactive dashboard endpoints run first; slow full-universe 5Y audit runs last
     tasks = [
         (lambda: bool(_OPPORTUNITIES_CACHE and _SECTOR_ROTATION_CACHE), warm_cyclical_caches),
         (
@@ -56,7 +59,14 @@ async def _run_staggered_warmup(spacing_seconds: float = 6.0) -> None:
             lambda: nse_delivery.ensure_delivery_cache_warm(min_dates=10),
         ),
         (lambda: bool(_RADAR_CACHE), warm_sector_radar_cache),
-        (lambda: bool(_UNIVERSE_AUDIT_CACHE), warm_universe_audit_cache),
+        (
+            lambda: fast_get(f"recommend:{unified_slug}:2:1d:1") is not None,
+            lambda: recommend(universe="unified", min_signals=2, interval="1d", include_forming=True),
+        ),
+        (
+            lambda: bool(_mem_get_verdict("daily_verdict:unified") or fast_get("daily_verdict:unified")),
+            lambda: compute_daily_verdict(universe="unified"),
+        ),
         (
             lambda: fast_get(f"ob_terminal_base:{unified_slug}:1d:1") is not None,
             lambda: get_orderblock_terminal(
@@ -87,6 +97,7 @@ async def _run_staggered_warmup(spacing_seconds: float = 6.0) -> None:
                 use_tredye=True,
             ),
         ),
+        (lambda: bool(_UNIVERSE_AUDIT_CACHE), warm_universe_audit_cache),
     ]
 
     for idx, (is_warm, fn) in enumerate(tasks):
@@ -157,7 +168,7 @@ async def lifespan(app: FastAPI):
     start_telegram_bot_loop()
     warmup_task: asyncio.Task | None = None
     if not os.environ.get("PYTEST_CURRENT_TEST"):
-        warmup_task = asyncio.create_task(_run_staggered_warmup(spacing_seconds=6.0))
+        warmup_task = asyncio.create_task(_run_staggered_warmup(spacing_seconds=2.0))
     try:
         yield
     finally:

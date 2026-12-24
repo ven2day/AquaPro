@@ -44,7 +44,16 @@ const InteractiveStockChart = dynamic(
 );
 
 type PeriodMode = "1mo" | "3mo" | "6mo" | "1y" | "2y";
-export type SRVerdictFilter = "ALL" | "BOTTOM_BUY" | "BUY_NOW" | "NEAR_SUPPORT" | "WAIT_PULLBACK";
+export type SRVerdictFilter =
+  | "ALL"
+  | "BOTTOM_BUY"
+  | "CONFIRMED_BOTTOM"
+  | "PULLBACK_BUY"
+  | "WATCH_FLOOR"
+  | "FALLING_KNIFE"
+  | "BUY_NOW"
+  | "NEAR_SUPPORT"
+  | "WAIT_PULLBACK";
 type SortKey =
   | "buy_score"
   | "bottom_score"
@@ -84,7 +93,30 @@ interface SRScanItem {
   buy_score: number;
   bottom_score?: number;
   is_bottom_support?: boolean;
-  bottom_grade?: "TRUE_BOTTOM" | "NEAR_BOTTOM" | "MID_RANGE" | "SIDEWAYS" | "BROKEN_SUPPORT" | string;
+  is_confirmed_bottom?: boolean;
+  is_pullback_buy?: boolean;
+  entry_timing?: "BOTTOM_CONFIRMED" | "PULLBACK_BUY" | "WATCH_FLOOR" | "WAIT_PULLBACK" | "FALLING_KNIFE" | "NEUTRAL" | string;
+  bottom_grade?: "TRUE_BOTTOM" | "NEAR_BOTTOM" | "MID_RANGE" | "SIDEWAYS" | "BROKEN_SUPPORT" | "FALLING_KNIFE" | string;
+  turnaround?: {
+    confirmed?: boolean;
+    confirm_count?: number;
+    triggers?: string[];
+    trigger_details?: string[];
+  };
+  breakdown_risk?: {
+    score?: number;
+    grade?: "LOW" | "WATCH" | "FALLING_KNIFE" | string;
+    reasons?: string[];
+  };
+  extension?: {
+    is_extended?: boolean;
+    score?: number;
+    reasons?: string[];
+    pullback_limit?: number | null;
+  };
+  sector_quadrant?: string | null;
+  deliv_zscore?: number | null;
+  deliv_tag?: string | null;
   bottom_support?: number | null;
   dist_bottom_pct?: number | null;
   range_pos_1y_pct?: number | null;
@@ -166,6 +198,11 @@ interface SRScanResponse {
   counts: {
     total: number;
     true_bottom?: number;
+    confirmed_bottom?: number;
+    pullback_buy?: number;
+    watch_floor?: number;
+    falling_knife?: number;
+    extended?: number;
     buy_now: number;
     near_support: number;
     wait_pullback: number;
@@ -198,22 +235,46 @@ function describeRsi(rsi: number | null | undefined): { label: string; cls: stri
 }
 
 function bottomGradeBadge(item: SRScanItem): { label: string; cls: string } {
+  if (item.breakdown_risk?.grade === "FALLING_KNIFE" || item.bottom_grade === "FALLING_KNIFE") {
+    return {
+      label: `Knife ${Math.round(item.breakdown_risk?.score ?? 0)}`,
+      cls: "border-rose-500/60 bg-rose-500/20 text-rose-500 font-bold",
+    };
+  }
+  if (item.is_confirmed_bottom) {
+    return {
+      label: `Bottom Turn ${item.turnaround?.confirm_count ?? 2}/5`,
+      cls: "border-emerald-500/60 bg-emerald-500/20 text-emerald-500 font-bold",
+    };
+  }
+  if (item.is_pullback_buy) {
+    return {
+      label: `Pullback ${item.turnaround?.confirm_count ?? 2}/5`,
+      cls: "border-sky-500/50 bg-sky-500/15 text-sky-400 font-bold",
+    };
+  }
   if (item.is_bottom_support || item.bottom_grade === "TRUE_BOTTOM") {
     return {
-      label: "True Bottom",
-      cls: "border-emerald-500/50 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
+      label: "Watch Floor",
+      cls: "border-emerald-500/45 bg-emerald-500/10 text-emerald-500",
+    };
+  }
+  if (item.extension?.is_extended) {
+    return {
+      label: `Extended ${Math.round(item.extension.score ?? 0)}`,
+      cls: "border-amber-500/50 bg-amber-500/15 text-amber-500",
     };
   }
   if (item.bottom_grade === "NEAR_BOTTOM") {
     return {
       label: "Near Bottom",
-      cls: "border-sky-500/45 bg-sky-500/10 text-sky-700 dark:text-sky-300",
+      cls: "border-sky-500/45 bg-sky-500/10 text-sky-400",
     };
   }
   if (item.bottom_grade === "BROKEN_SUPPORT") {
     return {
       label: "Broken Floor",
-      cls: "border-rose-500/45 bg-rose-500/10 text-rose-700 dark:text-rose-300",
+      cls: "border-rose-500/45 bg-rose-500/10 text-rose-500",
     };
   }
   if (item.bottom_grade === "SIDEWAYS") {
@@ -224,7 +285,7 @@ function bottomGradeBadge(item: SRScanItem): { label: string; cls: string } {
   }
   return {
     label: "Mid-Range",
-    cls: "border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300",
+    cls: "border-amber-500/35 bg-amber-500/10 text-amber-500",
   };
 }
 
@@ -342,6 +403,14 @@ export function SupportResistanceScreener({
       if (sectorFilter !== "ALL" && it.sector.toLowerCase() !== sectorFilter.toLowerCase()) continue;
       if (verdictFilter === "BOTTOM_BUY") {
         if (!it.is_bottom_support) continue;
+      } else if (verdictFilter === "CONFIRMED_BOTTOM") {
+        if (!it.is_confirmed_bottom) continue;
+      } else if (verdictFilter === "PULLBACK_BUY") {
+        if (!it.is_pullback_buy) continue;
+      } else if (verdictFilter === "WATCH_FLOOR") {
+        if (it.entry_timing !== "WATCH_FLOOR") continue;
+      } else if (verdictFilter === "FALLING_KNIFE") {
+        if (it.breakdown_risk?.grade !== "FALLING_KNIFE") continue;
       } else if (verdictFilter !== "ALL" && it.verdict !== verdictFilter) {
         continue;
       }
@@ -535,7 +604,16 @@ export function SupportResistanceScreener({
       </div>
 
       {/* Summary Verdict Filter Pills */}
-      {data && (
+      {loading && !data ? (
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2" aria-busy="true">
+          {[0, 1, 2, 3, 4].map((idx) => (
+            <div key={idx} className="rounded-xl border border-border bg-card p-2.5 space-y-2 animate-pulse">
+              <div className="h-3 w-24 rounded bg-muted" />
+              <div className="h-6 w-12 rounded bg-muted" />
+            </div>
+          ))}
+        </div>
+      ) : data && (
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
           <button
             type="button"
@@ -553,76 +631,85 @@ export function SupportResistanceScreener({
           <button
             type="button"
             onClick={() => {
-              setVerdictFilter("BOTTOM_BUY");
+              setVerdictFilter("CONFIRMED_BOTTOM");
               setSortBy("bottom_score");
               setOrder("desc");
             }}
-            title="Only stocks holding a true multi-month bottom support (<= 35% of 1Y range, <= 3.5% above floor) — automatically rejects mid-range shelves & flat sideways candles"
-            className={`rounded-xl border p-2.5 text-left transition-all ${
-              verdictFilter === "BOTTOM_BUY"
+            title="True bottom support + >=2 closed-bar turnaround confirmations + LOW falling-knife risk + NOT extended"
+            className={`rounded-md border p-2 text-left transition-all ${
+              verdictFilter === "CONFIRMED_BOTTOM"
                 ? "border-emerald-500 bg-emerald-500/15 ring-1 ring-emerald-500/50"
                 : "border-emerald-500/30 bg-emerald-500/[0.04] hover:bg-emerald-500/10"
             }`}
           >
-            <div className="text-[11px] text-emerald-700 dark:text-emerald-300 font-semibold flex items-center gap-1">
-              <Target className="h-3.5 w-3.5" /> True Bottom Support
+            <div className="text-[10px] uppercase tracking-wide text-emerald-500 font-semibold flex items-center gap-1">
+              <CheckCircle2 className="h-3 w-3" /> Bottom Turn
             </div>
             <div className="flex items-baseline gap-1.5">
-              <span className="text-lg font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
-                {data.counts.true_bottom ?? 0}
+              <span className="text-lg font-bold tabular-nums text-emerald-500">
+                {data.counts.confirmed_bottom ?? 0}
               </span>
-              <span className="text-[10px] text-muted-foreground">No mid/sideways</span>
+              <span className="text-[10px] text-muted-foreground">{data.counts.true_bottom ?? 0} floors</span>
             </div>
           </button>
 
           <button
             type="button"
-            onClick={() => setVerdictFilter("BUY_NOW")}
-            className={`rounded-xl border p-2.5 text-left transition-all ${
-              verdictFilter === "BUY_NOW"
-                ? "border-emerald-500 bg-emerald-500/10 ring-1 ring-emerald-500/40"
-                : "border-border bg-card hover:bg-muted/40"
+            onClick={() => {
+              setVerdictFilter("PULLBACK_BUY");
+              setSortBy("buy_score");
+              setOrder("desc");
+            }}
+            title="Healthy stocks above 200-SMA pulling back 8-24% off highs onto SMA50/200 or Bull OB with >=2 confirmations"
+            className={`rounded-md border p-2 text-left transition-all ${
+              verdictFilter === "PULLBACK_BUY"
+                ? "border-sky-500 bg-sky-500/15 ring-1 ring-sky-500/50"
+                : "border-sky-500/30 bg-sky-500/[0.04] hover:bg-sky-500/10"
             }`}
           >
-            <div className="text-[11px] text-emerald-700 dark:text-emerald-300 font-semibold flex items-center gap-1">
-              <CheckCircle2 className="h-3.5 w-3.5" /> Buy Near Support
+            <div className="text-[10px] uppercase tracking-wide text-sky-400 font-semibold flex items-center gap-1">
+              <TrendingUp className="h-3 w-3" /> Pullback Buy
             </div>
-            <div className="text-lg font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
-              {data.counts.buy_now}
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setVerdictFilter("NEAR_SUPPORT")}
-            className={`rounded-xl border p-2.5 text-left transition-all ${
-              verdictFilter === "NEAR_SUPPORT"
-                ? "border-sky-500 bg-sky-500/10 ring-1 ring-sky-500/40"
-                : "border-border bg-card hover:bg-muted/40"
-            }`}
-          >
-            <div className="text-[11px] text-sky-700 dark:text-sky-300 font-semibold flex items-center gap-1">
-              <TrendingUp className="h-3.5 w-3.5" /> Watch Support Bounce
-            </div>
-            <div className="text-lg font-bold tabular-nums text-sky-600 dark:text-sky-400">
-              {data.counts.near_support}
+            <div className="text-lg font-bold tabular-nums text-sky-400">
+              {data.counts.pullback_buy ?? 0}
             </div>
           </button>
 
           <button
             type="button"
             onClick={() => setVerdictFilter("WAIT_PULLBACK")}
-            className={`rounded-xl border p-2.5 text-left transition-all ${
+            className={`rounded-md border p-2 text-left transition-all ${
               verdictFilter === "WAIT_PULLBACK"
                 ? "border-amber-500 bg-amber-500/10 ring-1 ring-amber-500/40"
                 : "border-border bg-card hover:bg-muted/40"
             }`}
           >
-            <div className="text-[11px] text-amber-700 dark:text-amber-300 font-semibold flex items-center gap-1">
-              <Clock className="h-3.5 w-3.5" /> Wait for Pullback
+            <div className="text-[10px] uppercase tracking-wide text-amber-500 font-semibold flex items-center gap-1">
+              <Clock className="h-3 w-3" /> Extended / Wait
             </div>
-            <div className="text-lg font-bold tabular-nums text-amber-600 dark:text-amber-400">
-              {data.counts.wait_pullback}
+            <div className="flex items-baseline gap-1.5">
+              <span className="text-lg font-bold tabular-nums text-amber-500">
+                {data.counts.wait_pullback}
+              </span>
+              <span className="text-[10px] text-muted-foreground">{data.counts.extended ?? 0} top-risk</span>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setVerdictFilter("FALLING_KNIFE")}
+            title="Stocks scoring >=60/100 breakdown risk — blocked from Bottom Buy & Long Signals"
+            className={`rounded-md border p-2 text-left transition-all ${
+              verdictFilter === "FALLING_KNIFE"
+                ? "border-rose-500 bg-rose-500/15 ring-1 ring-rose-500/50"
+                : "border-rose-500/30 bg-rose-500/[0.04] hover:bg-rose-500/10"
+            }`}
+          >
+            <div className="text-[10px] uppercase tracking-wide text-rose-500 font-semibold flex items-center gap-1">
+              <AlertTriangle className="h-3 w-3" /> Falling Knives
+            </div>
+            <div className="text-lg font-bold tabular-nums text-rose-500">
+              {data.counts.falling_knife ?? 0}
             </div>
           </button>
         </div>
@@ -775,13 +862,28 @@ export function SupportResistanceScreener({
 
       {/* Main Content */}
       {loading && !data ? (
-        <Card>
-          <CardContent className="py-12 text-center space-y-2">
-            <Loader2 className="h-7 w-7 animate-spin mx-auto text-primary" />
-            <p className="text-sm font-medium">
-              Scanning {activeUniverse.toUpperCase()} Support &amp; Resistance buy zones…
-            </p>
-          </CardContent>
+        <Card className="overflow-hidden py-0" aria-busy="true">
+          <div className="p-3 border-b border-border bg-muted/30 flex items-center justify-between">
+            <span className="text-xs font-mono text-muted-foreground">
+              Scanning {activeUniverse.toUpperCase()} Support &amp; Resistance zones…
+            </span>
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
+          </div>
+          <div className="divide-y divide-border/60">
+            {[0, 1, 2, 3, 4, 5, 6, 7].map((idx) => (
+              <div key={idx} className="px-4 py-3 grid grid-cols-7 gap-3 animate-pulse items-center">
+                <div className="col-span-2 space-y-1.5">
+                  <div className="h-3.5 w-24 rounded bg-muted" />
+                  <div className="h-2.5 w-36 rounded bg-muted/70" />
+                </div>
+                <div className="h-3.5 w-16 rounded bg-muted ml-auto" />
+                <div className="h-3.5 w-14 rounded bg-muted ml-auto" />
+                <div className="h-5 w-20 rounded bg-muted" />
+                <div className="h-3.5 w-16 rounded bg-muted ml-auto" />
+                <div className="h-3.5 w-16 rounded bg-muted ml-auto" />
+              </div>
+            ))}
+          </div>
         </Card>
       ) : !data && fetchError ? (
         <Card className="border-rose-500/40 bg-rose-500/[0.04]">
@@ -894,9 +996,9 @@ export function SupportResistanceScreener({
                         </span>
                       </div>
                       <div className="text-[10px] text-muted-foreground mt-0.5">
-                        {it.range_pos_1y_pct != null ? `${it.range_pos_1y_pct.toFixed(0)}% of 1Y range · ` : ""}
-                        {it.metrics.trend}
-                        {it.metrics.rsi14 != null ? ` · RSI ${it.metrics.rsi14.toFixed(0)}` : ""}
+                        {it.range_pos_1y_pct != null ? `${it.range_pos_1y_pct.toFixed(0)}% of 1Y · ` : ""}
+                        {it.breakdown_risk?.score != null ? `Knife ${Math.round(it.breakdown_risk.score)} · ` : ""}
+                        {it.metrics.rsi14 != null ? `RSI ${it.metrics.rsi14.toFixed(0)}` : it.metrics.trend}
                       </div>
                     </TableCell>
 

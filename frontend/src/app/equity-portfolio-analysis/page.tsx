@@ -773,56 +773,56 @@ function EquityPortfolioAnalysisContent() {
     (latestReview?.insights?.concentration_warnings?.length || 0);
 
   return (
-    <div className="p-4 sm:p-6 space-y-4 max-w-[1440px] mx-auto">
-      {/* Compact Header & Primary Actions */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl sm:text-2xl font-bold tracking-tight flex items-center gap-2">
-            <Wallet className="h-5 w-5 text-primary" /> Portfolio Hub
+    <div className="p-2.5 sm:p-3.5 space-y-2.5 max-w-[1720px] mx-auto">
+      {/* Compact Terminal Header & Primary Actions */}
+      <div className="rounded-md border border-border/80 bg-card/95 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Wallet className="h-4 w-4 text-primary shrink-0" />
+          <h1 className="text-sm font-bold uppercase tracking-wider font-mono">
+            Portfolio &amp; Brokers
           </h1>
-          <p className="text-xs text-muted-foreground mt-0.5">
-            Live DhanHQ v2, Zerodha Kite &amp; local holdings · Last updated {formatSyncTime(positionsView?.last_sync)}
-          </p>
+          <span className="text-[10px] font-mono text-muted-foreground">
+            Sync: {formatSyncTime(positionsView?.last_sync)}
+          </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           <Button
             size="sm"
             variant="outline"
-            className="h-8 text-xs"
+            className="h-7 px-2 text-[10px] font-mono uppercase tracking-wide"
             onClick={handleRefreshLivePrices}
             disabled={positionCount === 0 || busyBroker !== null}
           >
-            <RefreshCw className={`h-3.5 w-3.5 mr-1 ${busyBroker === "live" ? "animate-spin" : ""}`} />
-            Refresh Live Prices
+            <RefreshCw className={`h-3 w-3 mr-1 ${busyBroker === "live" ? "animate-spin" : ""}`} />
+            Live Prices
           </Button>
           <Button
             size="sm"
-            className="h-8 text-xs"
+            className="h-7 px-2.5 text-[10px] font-mono uppercase tracking-wide"
             onClick={runReview}
             disabled={runningReview || positionCount === 0}
           >
-            {runningReview ? <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" /> : <ShieldCheck className="h-3.5 w-3.5 mr-1" />}
-            Run AI/Quant Review
+            {runningReview ? <Loader2 className="h-3 w-3 mr-1 animate-spin" /> : <ShieldCheck className="h-3 w-3 mr-1" />}
+            Run Review
           </Button>
           {telegramStatus?.configured && latestReview && (
             <Button
               size="sm"
               variant="outline"
-              className="h-8 text-xs"
+              className="h-7 px-2 text-[10px] font-mono uppercase tracking-wide"
               onClick={sendLatestReview}
               disabled={sendingTelegram}
             >
-              {sendingTelegram ? <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" /> : <Send className="h-3.5 w-3.5 mr-1" />}
-              Telegram
+              {sendingTelegram ? <Loader2 className="h-3 w-3 mr-1 animate-spin" /> : <Send className="h-3 w-3 mr-1" />}
+              TG
             </Button>
           )}
         </div>
       </div>
 
       {/* Compact Single-Row Broker Connection Strip */}
-      <Card>
-        <CardContent className="p-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+      <div className="rounded-md border border-border/80 bg-card/95 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
           <div className="flex flex-wrap items-center gap-3 sm:gap-5">
             {/* Dhan Status & Quick Actions */}
             <div className="flex flex-wrap items-center gap-2">
@@ -924,90 +924,79 @@ function EquityPortfolioAnalysisContent() {
               <Settings className="h-3.5 w-3.5" />
             </Link>
           </div>
-        </CardContent>
-      </Card>
+      </div>
 
-      {/* Single Unified 5-Card KPI Strip (Live Positions Data) */}
-      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3">
-        <Card>
-          <CardContent className="p-4">
-            <p className="text-xs text-muted-foreground">Portfolio Value</p>
-            <p className="text-2xl font-bold font-mono">{money(posSummary?.total_current)}</p>
-            <p className="text-[11px] text-muted-foreground">
-              {positionCount} stocks ({posSummary?.dhan_count || 0} Dhan · {posSummary?.kite_count || 0} Kite · {posSummary?.manual_count || 0} Manual)
-            </p>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent className="p-4">
-            <p className="text-xs text-muted-foreground">Invested Capital</p>
-            <p className="text-2xl font-bold font-mono">{money(posSummary?.total_invested)}</p>
-            <p className="text-[11px] text-muted-foreground">Cost basis across brokers</p>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent className="p-4">
-            <p className="text-xs text-muted-foreground">Unrealized P&amp;L</p>
-            <p className={`text-2xl font-bold font-mono ${pnlClass(posSummary?.total_pnl)}`}>
-              {money(posSummary?.total_pnl)}
-            </p>
-            <p className={`text-xs font-mono ${pnlClass(posSummary?.total_pnl_pct)}`}>
-              {pct(posSummary?.total_pnl_pct)}
-            </p>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent className="p-4">
-            <p className="text-xs text-muted-foreground">Day P&amp;L</p>
-            <p className={`text-2xl font-bold font-mono ${pnlClass(posSummary?.total_day_pnl)}`}>
-              {money(posSummary?.total_day_pnl)}
-            </p>
-            <p className={`text-xs font-mono ${pnlClass(posSummary?.day_pnl_pct)}`}>
-              {pct(posSummary?.day_pnl_pct)}
-            </p>
-          </CardContent>
-        </Card>
-        <Card className={latestReview?.insights?.portfolio_status === "REVIEW_NEEDED" ? "border-amber-500/40" : ""}>
-          <CardContent className="p-4">
-            <p className="text-xs text-muted-foreground">Health &amp; Review</p>
-            <p className="text-lg font-semibold truncate">
-              {latestReview?.insights?.portfolio_status || "NO REVIEW YET"}
-            </p>
-            <p className="text-[11px] text-muted-foreground">
-              {latestReview ? `${latestReview.review_date} · ${riskCount} alert(s)` : "Click Run AI/Quant Review"}
-            </p>
-          </CardContent>
-        </Card>
+      {/* Flush 5-Cell Hairline KPI Ribbon (Live Positions Data) */}
+      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 divide-y xl:divide-y-0 xl:divide-x divide-border/70 rounded-md border border-border/80 bg-card/95 overflow-hidden font-mono tabular-nums">
+        <div className="px-3 py-2">
+          <div className="text-[10px] uppercase tracking-wider text-muted-foreground">Portfolio Value</div>
+          <div className="text-lg font-bold leading-tight mt-0.5">{money(posSummary?.total_current)}</div>
+          <div className="text-[10px] text-muted-foreground mt-0.5">
+            {positionCount} pos ({posSummary?.dhan_count || 0}D · {posSummary?.kite_count || 0}K · {posSummary?.manual_count || 0}M)
+          </div>
+        </div>
+        <div className="px-3 py-2">
+          <div className="text-[10px] uppercase tracking-wider text-muted-foreground">Invested</div>
+          <div className="text-lg font-bold leading-tight mt-0.5">{money(posSummary?.total_invested)}</div>
+          <div className="text-[10px] text-muted-foreground mt-0.5">Cost basis</div>
+        </div>
+        <div className="px-3 py-2">
+          <div className="text-[10px] uppercase tracking-wider text-muted-foreground">Unrealized P&amp;L</div>
+          <div className={`text-lg font-bold leading-tight mt-0.5 ${pnlClass(posSummary?.total_pnl)}`}>
+            {money(posSummary?.total_pnl)}
+          </div>
+          <div className={`text-[10px] mt-0.5 ${pnlClass(posSummary?.total_pnl_pct)}`}>
+            {pct(posSummary?.total_pnl_pct)}
+          </div>
+        </div>
+        <div className="px-3 py-2">
+          <div className="text-[10px] uppercase tracking-wider text-muted-foreground">Day P&amp;L</div>
+          <div className={`text-lg font-bold leading-tight mt-0.5 ${pnlClass(posSummary?.total_day_pnl)}`}>
+            {money(posSummary?.total_day_pnl)}
+          </div>
+          <div className={`text-[10px] mt-0.5 ${pnlClass(posSummary?.day_pnl_pct)}`}>
+            {pct(posSummary?.day_pnl_pct)}
+          </div>
+        </div>
+        <div className={`px-3 py-2 ${latestReview?.insights?.portfolio_status === "REVIEW_NEEDED" ? "bg-amber-500/8" : ""}`}>
+          <div className="text-[10px] uppercase tracking-wider text-muted-foreground">Health &amp; Review</div>
+          <div className="text-sm font-bold truncate leading-tight mt-1">
+            {latestReview?.insights?.portfolio_status || "NO REVIEW"}
+          </div>
+          <div className="text-[10px] text-muted-foreground mt-0.5">
+            {latestReview ? `${latestReview.review_date} · ${riskCount} alerts` : "Run Review above"}
+          </div>
+        </div>
       </div>
 
       {/* Main Tabbed Workspace */}
       <Tabs value={activeTab} onValueChange={(v) => setManualTab(normalizePortfolioTab(v))}>
-        <TabsList className="flex flex-wrap h-auto p-1 bg-muted/60">
-          <TabsTrigger value="holdings" className="text-xs">
+        <TabsList className="flex flex-wrap h-auto">
+          <TabsTrigger value="holdings" className="text-[11px] font-mono uppercase tracking-wide">
             Holdings ({positionCount})
           </TabsTrigger>
-          <TabsTrigger value="autosell" className="text-xs gap-1">
-            <Clock className="h-3.5 w-3.5" /> Auto-Sell (Dhan &amp; Kite)
+          <TabsTrigger value="autosell" className="text-[11px] font-mono uppercase tracking-wide gap-1">
+            <Clock className="h-3 w-3" /> Auto-Sell
           </TabsTrigger>
-          <TabsTrigger value="brokers" className="text-xs">
-            Dhan &amp; Kite Auth / Sync
+          <TabsTrigger value="brokers" className="text-[11px] font-mono uppercase tracking-wide">
+            Auth / Sync
           </TabsTrigger>
-          <TabsTrigger value="guard" className="text-xs">
-            8-Layer Guard &amp; Vault
+          <TabsTrigger value="guard" className="text-[11px] font-mono uppercase tracking-wide">
+            8-Layer Guard
           </TabsTrigger>
-          <TabsTrigger value="risk" className="text-xs">
-            Risk &amp; Sectors {riskCount > 0 ? `(${riskCount})` : ""}
+          <TabsTrigger value="risk" className="text-[11px] font-mono uppercase tracking-wide">
+            Risk {riskCount > 0 ? `(${riskCount})` : ""}
           </TabsTrigger>
-          <TabsTrigger value="history" className="text-xs">
+          <TabsTrigger value="history" className="text-[11px] font-mono uppercase tracking-wide">
             History ({history.length})
           </TabsTrigger>
         </TabsList>
 
-        <TabsContent value="brokers" className="mt-3">
+        <TabsContent value="brokers" className="mt-2">
           <DhanBrokerHubPanel defaultTab="auth" />
         </TabsContent>
 
-        <TabsContent value="holdings" className="space-y-4 mt-3">
+        <TabsContent value="holdings" className="space-y-2.5 mt-2">
           {latestReview?.insights?.plain_summary && (
             <div className="rounded-lg border bg-muted/30 px-3.5 py-2.5 text-xs sm:text-sm flex items-start gap-2">
               <ShieldCheck className="h-4 w-4 text-primary shrink-0 mt-0.5" />

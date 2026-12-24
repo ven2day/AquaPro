@@ -65,7 +65,7 @@ def test_task12_staggered_warmup_skips_populated_and_spaces_calls(tmp_path, monk
 
     from backend.db import ensure_db
     import backend.app as app_mod
-    from backend import cyclical, nse_delivery, sector_radar, symbol_backtest
+    from backend import cyclical, daily_verdict, nse_delivery, recommender, sector_radar, symbol_backtest
     from backend.routers import orderblocks
 
     ensure_db()
@@ -75,6 +75,7 @@ def test_task12_staggered_warmup_skips_populated_and_spaces_calls(tmp_path, monk
     cyclical._SECTOR_ROTATION_CACHE[("k", 3)] = (time.monotonic(), {"ok": True})
     sector_radar._RADAR_CACHE["populated"] = (time.monotonic(), {"ok": True})
     symbol_backtest._UNIVERSE_AUDIT_CACHE.clear()
+    daily_verdict._VERDICT_MEM_CACHE.clear()
     nse_delivery._LAST_SYNC_MONO = 0.0
 
     called: list[str] = []
@@ -83,8 +84,10 @@ def test_task12_staggered_warmup_skips_populated_and_spaces_calls(tmp_path, monk
         patch("backend.cyclical.warm_cyclical_caches", side_effect=lambda: called.append("cyclical")),
         patch("backend.nse_delivery.ensure_delivery_cache_warm", side_effect=lambda min_dates=10: called.append("delivery")),
         patch("backend.sector_radar.warm_sector_radar_cache", side_effect=lambda: called.append("sector")),
-        patch("backend.symbol_backtest.warm_universe_audit_cache", side_effect=lambda: called.append("audit")),
+        patch.object(recommender, "recommend", side_effect=lambda **kw: called.append("recommend")),
+        patch.object(daily_verdict, "compute_daily_verdict", side_effect=lambda **kw: called.append("daily_verdict")),
         patch.object(orderblocks, "get_orderblock_terminal", side_effect=lambda **kw: called.append(f"ob:{kw['interval']}")),
+        patch("backend.symbol_backtest.warm_universe_audit_cache", side_effect=lambda: called.append("audit")),
         patch("backend.fast_store.fast_get", side_effect=lambda k: {"cached": True} if k.endswith(":15m:1") else None),
     ):
         asyncio.run(app_mod._run_staggered_warmup(spacing_seconds=0.01))
@@ -92,4 +95,4 @@ def test_task12_staggered_warmup_skips_populated_and_spaces_calls(tmp_path, monk
     assert "cyclical" not in called
     assert "sector" not in called
     assert "ob:15m" not in called
-    assert called == ["delivery", "audit", "ob:1d"]
+    assert called == ["delivery", "recommend", "daily_verdict", "ob:1d", "audit"]

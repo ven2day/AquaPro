@@ -499,6 +499,8 @@ export const openPaperTrade = (data: {
   stop_loss?: number;
   target_1?: number;
   target_2?: number;
+  quantity?: number;
+  capital_inr?: number;
   notes?: string;
 }) => fetchAPI(`/api/simulation/paper-trade`, { method: "POST", body: JSON.stringify(data) });
 
@@ -512,6 +514,9 @@ export const getPaperTradingStats = () => fetchAPI(`/api/simulation/paper-trades
 
 export const deletePaperTrade = (tradeId: number) =>
   fetchAPI(`/api/simulation/paper-trades/${tradeId}`, { method: "DELETE" });
+
+export const bulkDeletePaperTrades = (data: { ids?: number[]; status?: string }) =>
+  fetchAPI(`/api/simulation/paper-trades/bulk-delete`, { method: "POST", body: JSON.stringify(data) });
 
 export const closePaperTrade = (tradeId: number) =>
   fetchAPI(`/api/simulation/paper-trades/${tradeId}/close`, { method: "PUT" });

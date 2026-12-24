@@ -59,15 +59,23 @@ const riskColors: Record<string, { bg: string; border: string; text: string; ico
 };
 
 const sectorColors: Record<string, string> = {
-  IT: "bg-blue-500",
-  Banks: "bg-purple-500",
+  IT: "bg-sky-500",
+  Banks: "bg-indigo-500",
+  Banking: "bg-indigo-500",
   Pharma: "bg-pink-500",
+  Healthcare: "bg-rose-400",
   Auto: "bg-orange-500",
-  FMCG: "bg-green-500",
-  Metal: "bg-gray-600",
-  Energy: "bg-red-500",
+  FMCG: "bg-emerald-500",
+  "FMCG & Textiles": "bg-emerald-500",
+  Metal: "bg-zinc-500",
+  "Metals & Cement": "bg-zinc-500",
+  Energy: "bg-amber-500",
+  "Infra, Oil & Power": "bg-amber-500",
   Realty: "bg-yellow-500",
-  Finance: "bg-indigo-500",
+  "Hotels & Realty": "bg-yellow-500",
+  Finance: "bg-violet-500",
+  "NBFC & Housing": "bg-violet-500",
+  "Insurance & Markets": "bg-cyan-500",
   Other: "bg-slate-400",
 };
 

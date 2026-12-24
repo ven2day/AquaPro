@@ -138,28 +138,27 @@ function SimulationPageInner() {
   }, []);
 
   return (
-    <div className="p-3 sm:p-5 space-y-4 max-w-[1440px] mx-auto">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-        <div>
-          <div className="flex items-center gap-2 flex-wrap">
-            <h1 className="text-xl sm:text-2xl font-bold flex items-center gap-2">
-              <FlaskConical className="h-5 w-5 text-primary" /> Simulation &amp; Backtest
-            </h1>
-            <Button
-              type="button"
-              variant={showAiAdvisor ? "default" : "outline"}
-              size="sm"
-              className="h-7 text-xs gap-1.5"
-              onClick={() => setShowAiAdvisor((v) => !v)}
-            >
-              <Brain className="h-3.5 w-3.5" />
-              {showAiAdvisor ? "Hide AI Quant Advisor" : "AI Quant Advisor"}
-            </Button>
-          </div>
-          <p className="text-xs text-muted-foreground mt-0.5">
-            Track virtual paper trades, run automated forward-testing, and replay historical signals across 1D / 4H / 2H bars.
-          </p>
+    <div className="p-2.5 sm:p-3.5 space-y-2.5 max-w-[1720px] mx-auto">
+      <div className="rounded-md border border-border/80 bg-card/95 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <FlaskConical className="h-4 w-4 text-primary shrink-0" />
+          <h1 className="text-sm font-bold uppercase tracking-wider font-mono">
+            Simulation &amp; Backtest Lab
+          </h1>
+          <Button
+            type="button"
+            variant={showAiAdvisor ? "default" : "outline"}
+            size="sm"
+            className="h-6 px-2 text-[10px] font-mono uppercase tracking-wide gap-1"
+            onClick={() => setShowAiAdvisor((v) => !v)}
+          >
+            <Brain className="h-3 w-3" />
+            {showAiAdvisor ? "Hide Advisor" : "AI Advisor"}
+          </Button>
         </div>
+        <span className="text-[10px] font-mono text-muted-foreground hidden md:inline">
+          Paper trades · 18-strategy forward race · 1D/4H/2H replay
+        </span>
       </div>
 
       <GlobalUniverseBar
@@ -183,22 +182,22 @@ function SimulationPageInner() {
       )}
 
       <Tabs value={tab} onValueChange={(v) => setManualTab(normalizeSimTab(v))}>
-        <TabsList className="flex-wrap h-auto p-1 bg-muted/60">
-          <TabsTrigger value="paper" className="text-xs font-medium">
-            1. My Paper Trades ({trades.length})
+        <TabsList className="flex-wrap h-auto">
+          <TabsTrigger value="paper" className="text-[11px] font-mono uppercase tracking-wide">
+            1. Paper ({trades.length})
           </TabsTrigger>
-          <TabsTrigger value="forward" className="text-xs font-medium">
-            2. Live Auto-Paper {decisionSummary?.forward?.enabled ? "· ON" : ""}
+          <TabsTrigger value="forward" className="text-[11px] font-mono uppercase tracking-wide">
+            2. Auto-Paper {decisionSummary?.forward?.enabled ? "· ON" : ""}
           </TabsTrigger>
-          <TabsTrigger value="backtest" className="text-xs font-medium">
-            3. Historical Backtest
+          <TabsTrigger value="backtest" className="text-[11px] font-mono uppercase tracking-wide">
+            3. Backtest
           </TabsTrigger>
-          <TabsTrigger value="calibration" className="text-xs font-medium">
-            4. Weights, Shadow &amp; Calibration
+          <TabsTrigger value="calibration" className="text-[11px] font-mono uppercase tracking-wide">
+            4. Calibration
           </TabsTrigger>
         </TabsList>
 
-        <TabsContent value="paper" className="space-y-4">
+        <TabsContent value="paper" className="space-y-2.5 mt-2">
           <PaperTradesPanel
             trades={trades}
             stats={stats}
@@ -210,7 +209,7 @@ function SimulationPageInner() {
           />
         </TabsContent>
 
-        <TabsContent value="backtest" className="space-y-4">
+        <TabsContent value="backtest" className="space-y-2.5 mt-2">
           <BacktestPanel
             activeUniverse={activeUniverse}
             bt_history={bt_history}
@@ -227,11 +226,11 @@ function SimulationPageInner() {
           />
         </TabsContent>
 
-        <TabsContent value="forward" className="space-y-4">
+        <TabsContent value="forward" className="space-y-2.5 mt-2">
           <ForwardTestingPanel backtestResults={strategyResults} fallbackUniverse={activeUniverse} />
         </TabsContent>
 
-        <TabsContent value="calibration" className="mt-4">
+        <TabsContent value="calibration" className="mt-2">
           <CalibrationSuiteView />
         </TabsContent>
       </Tabs>

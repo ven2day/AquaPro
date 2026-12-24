@@ -78,6 +78,7 @@ export interface InteractiveStockChartProps {
     pivot?: number;
   };
   tradePlanLines?: TradePlanLines;
+  embedded?: boolean;
 }
 
 const STORAGE_KEY = "aquapro-chart-indicators";
@@ -148,6 +149,7 @@ export function InteractiveStockChart({
   defaultPeriod = "6mo",
   supportResistance,
   tradePlanLines,
+  embedded = false,
 }: InteractiveStockChartProps) {
   const { resolvedTheme } = useTheme();
   const priceRef = useRef<HTMLDivElement>(null);
@@ -704,26 +706,46 @@ export function InteractiveStockChart({
       ref={containerRef}
       className={isFullscreen ? "bg-background p-3 overflow-auto h-screen w-screen relative" : ""}
     >
-      <Card className={isFullscreen ? "h-full border-0 shadow-none" : ""}>
-        <CardHeader className="pb-2 flex flex-col items-stretch gap-2 space-y-0 lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex flex-wrap items-baseline gap-2.5">
-            <CardTitle className="text-base font-semibold">{symbol.toUpperCase()} Chart</CardTitle>
+      <Card
+        className={
+          isFullscreen
+            ? "h-full border-0 shadow-none"
+            : embedded
+              ? "border-0 shadow-none bg-transparent py-0 gap-1 rounded-none"
+              : ""
+        }
+      >
+        <CardHeader
+          className={
+            embedded && !isFullscreen
+              ? "px-2.5 py-1.5 flex flex-row flex-wrap items-center justify-between gap-1.5 space-y-0"
+              : "pb-2 flex flex-col items-stretch gap-2 space-y-0 lg:flex-row lg:items-center lg:justify-between"
+          }
+        >
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            {!(embedded && !isFullscreen) && (
+              <CardTitle className="text-base font-semibold">{symbol.toUpperCase()} Chart</CardTitle>
+            )}
             {latestCandle && (
-              <div className="flex flex-wrap items-baseline gap-2 text-xs tabular-nums">
-                <span className="font-mono font-semibold text-sm">
-                  ₹{latestCandle.close.toLocaleString("en-IN", { maximumFractionDigits: 2 })}
-                </span>
-                <span
-                  className={
-                    delta >= 0
-                      ? "text-emerald-600 dark:text-emerald-400 font-medium"
-                      : "text-rose-600 dark:text-rose-400 font-medium"
-                  }
-                >
-                  {delta >= 0 ? "+" : ""}
-                  {delta.toFixed(2)} ({delta >= 0 ? "+" : ""}
-                  {deltaPct.toFixed(2)}%)
-                </span>
+              <div className="flex flex-wrap items-center gap-1.5 text-xs tabular-nums">
+                {!(embedded && !isFullscreen) && (
+                  <>
+                    <span className="font-mono font-semibold text-sm">
+                      ₹{latestCandle.close.toLocaleString("en-IN", { maximumFractionDigits: 2 })}
+                    </span>
+                    <span
+                      className={
+                        delta >= 0
+                          ? "text-emerald-600 dark:text-emerald-400 font-medium"
+                          : "text-rose-600 dark:text-rose-400 font-medium"
+                      }
+                    >
+                      {delta >= 0 ? "+" : ""}
+                      {delta.toFixed(2)} ({delta >= 0 ? "+" : ""}
+                      {deltaPct.toFixed(2)}%)
+                    </span>
+                  </>
+                )}
                 {chartMeta?.source && (
                   <Badge
                     variant="outline"
@@ -889,10 +911,10 @@ export function InteractiveStockChart({
           </div>
         </CardHeader>
 
-        <CardContent>
+        <CardContent className={embedded && !isFullscreen ? "px-1.5 pb-1 pt-0" : undefined}>
           {/* Active indicator chips */}
           {activeIds.length > 0 && (
-            <div className="flex flex-wrap gap-1.5 mb-3">
+            <div className={`flex flex-wrap gap-1.5 ${embedded && !isFullscreen ? "mb-1.5" : "mb-3"}`}>
               {activeIds.map((id) => {
                 const def = INDICATOR_BY_ID[id];
                 if (!def) return null;
@@ -996,18 +1018,25 @@ export function InteractiveStockChart({
               <div
                 role="status"
                 aria-busy="true"
-                className="flex h-[360px] items-center justify-center rounded-lg border border-border/50 bg-muted/20 text-sm text-muted-foreground"
+                style={{ height: embedded && !isFullscreen ? height : 360 }}
+                className="flex items-center justify-center rounded-lg border border-border/50 bg-muted/20 text-sm text-muted-foreground"
               >
                 Loading {symbol.toUpperCase()} candles…
               </div>
             )}
             {status === "empty" && (
-              <div className="flex h-[360px] items-center justify-center rounded-lg border border-dashed border-border/60 text-sm text-muted-foreground">
+              <div
+                style={{ height: embedded && !isFullscreen ? height : 360 }}
+                className="flex items-center justify-center rounded-lg border border-dashed border-border/60 text-sm text-muted-foreground"
+              >
                 No candle data available for {symbol.toUpperCase()} ({tf}).
               </div>
             )}
             {status === "error" && (
-              <div className="flex h-[360px] flex-col items-center justify-center gap-3 rounded-lg border border-dashed border-rose-500/40 text-sm text-rose-600 dark:text-rose-400">
+              <div
+                style={{ height: embedded && !isFullscreen ? height : 360 }}
+                className="flex flex-col items-center justify-center gap-3 rounded-lg border border-dashed border-rose-500/40 text-sm text-rose-600 dark:text-rose-400"
+              >
                 <span>Could not load chart data for {symbol.toUpperCase()}.</span>
                 <Button type="button" variant="outline" size="sm" onClick={() => setFetchNonce((n) => n + 1)}>
                   Retry
@@ -1016,18 +1045,32 @@ export function InteractiveStockChart({
             )}
           </div>
 
-          <p className="text-[11px] text-muted-foreground/80 mt-2">
-            Add overlays &amp; oscillators via <strong>Indicators</strong> (40+ AquaPro indicators + strategy presets). Powered by DhanHQ v2 / cached OHLCV and{" "}
-            <a
-              href="https://www.tradingview.com/lightweight-charts/"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="underline hover:text-foreground"
-            >
-              TradingView Lightweight Charts™
-            </a>
-            .
-          </p>
+          {embedded && !isFullscreen ? (
+            <div className="mt-0.5 flex items-center justify-between px-1 text-[10px] text-muted-foreground/70 font-mono">
+              <span>DhanHQ v2 / cached OHLCV</span>
+              <a
+                href="https://www.tradingview.com/lightweight-charts/"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="hover:text-foreground underline-offset-2 hover:underline"
+              >
+                TradingView Lightweight Charts™
+              </a>
+            </div>
+          ) : (
+            <p className="text-[11px] text-muted-foreground/80 mt-2">
+              Add overlays &amp; oscillators via <strong>Indicators</strong> (40+ AquaPro indicators + strategy presets). Powered by DhanHQ v2 / cached OHLCV and{" "}
+              <a
+                href="https://www.tradingview.com/lightweight-charts/"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline hover:text-foreground"
+              >
+                TradingView Lightweight Charts™
+              </a>
+              .
+            </p>
+          )}
         </CardContent>
 
         <IndicatorPicker

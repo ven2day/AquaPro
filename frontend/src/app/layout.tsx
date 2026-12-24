@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
+import { JetBrains_Mono } from "next/font/google";
 import "./globals.css";
 import { ThemeProvider } from "@/components/theme/ThemeProvider";
 import { ThemedToaster } from "@/components/theme/ThemedToaster";
@@ -7,20 +7,17 @@ import { ThemeScript } from "@/components/theme/ThemeScript";
 import { AppShell } from "@/components/theme/AppShell";
 import { AuthNotice } from "@/components/auth/AuthNotice";
 
-const geistSans = Geist({
-  variable: "--font-geist-sans",
+const jetbrainsMono = JetBrains_Mono({
+  variable: "--font-jetbrains-mono",
   subsets: ["latin"],
-});
-
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
-  subsets: ["latin"],
+  weight: ["400", "500", "600", "700"],
+  display: "swap",
 });
 
 export const metadata: Metadata = {
-  title: "AquaPro — AI Trading & Capital Protection",
+  title: "AquaPro — Quant Trading Terminal",
   description:
-    "Unified NSE/BSE trading intelligence powered by DhanHQ v2, Google Gemini, 20+ indicators, and 8-layer capital protection.",
+    "Unified NSE/BSE quant terminal powered by DhanHQ v2, Kite, Google Gemini, 20+ indicators, and 8-layer capital protection.",
 };
 
 export default function RootLayout({
@@ -31,7 +28,7 @@ export default function RootLayout({
   return (
     <html
       lang="en"
-      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
+      className={`${jetbrainsMono.variable} h-full antialiased`}
       suppressHydrationWarning
     >
       <head>

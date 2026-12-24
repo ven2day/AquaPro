@@ -33,30 +33,34 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center p-6 bg-background">
-      <Card className="w-full max-w-md border-border/80 shadow-lg">
-        <CardHeader className="space-y-2">
+    <div className="min-h-screen flex items-center justify-center p-4 bg-background font-mono">
+      <Card className="w-full max-w-sm border-border/80 py-4 gap-3">
+        <CardHeader className="space-y-1.5 px-4">
           <div className="flex items-center gap-2">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary shadow-xs" aria-hidden="true">
-              <TrendingUp className="h-4 w-4 text-primary-foreground" />
+            <div className="flex h-6 w-6 items-center justify-center rounded bg-primary" aria-hidden="true">
+              <TrendingUp className="h-3.5 w-3.5 text-primary-foreground" />
             </div>
-            <span className="font-semibold text-lg tracking-tight">
-              Aqua<span className="text-primary">Pro</span>
+            <span className="font-bold text-sm tracking-tight">
+              AQUA<span className="text-primary">PRO</span>
+            </span>
+            <span className="ml-auto text-[9px] uppercase tracking-widest text-muted-foreground border border-border px-1.5 py-0.5 rounded-sm">
+              TERMINAL
             </span>
           </div>
-          <CardTitle className="flex items-center gap-2 text-lg pt-1">
-            <LockKeyhole className="h-4 w-4 text-primary" /> Sign in
+          <CardTitle className="flex items-center gap-1.5 text-xs uppercase tracking-wider pt-1">
+            <LockKeyhole className="h-3.5 w-3.5 text-primary" /> Authenticate Session
           </CardTitle>
-          <CardDescription>
-            Enter your workspace credentials or access secret to continue.
+          <CardDescription className="text-[11px]">
+            Enter workspace credentials or access secret.
           </CardDescription>
         </CardHeader>
-        <CardContent>
-          <form className="space-y-4" onSubmit={submit}>
+        <CardContent className="px-4">
+          <form className="space-y-2.5" onSubmit={submit}>
             <Input
               type="text"
               autoComplete="username"
               placeholder="Username (optional)"
+              className="h-8 text-xs font-mono"
               value={username}
               onChange={(event) => setUsername(event.target.value)}
               disabled={submitting}
@@ -66,17 +70,18 @@ export default function LoginPage() {
               type="password"
               autoComplete="current-password"
               placeholder="Password or access secret"
+              className="h-8 text-xs font-mono"
               value={password}
               onChange={(event) => setPassword(event.target.value)}
               disabled={submitting}
             />
             <Button
-              className="w-full font-semibold disabled:opacity-65"
+              className="w-full h-8 text-xs font-mono uppercase tracking-wider font-semibold disabled:opacity-65"
               type="submit"
               disabled={submitting || !password}
             >
-              {submitting && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
-              Sign in
+              {submitting && <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />}
+              Sign In
             </Button>
           </form>
         </CardContent>

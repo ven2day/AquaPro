@@ -84,10 +84,14 @@ function LiveSignalsPageInner() {
     urlVerdictRaw === "BOTTOM_BUY" || urlVerdictRaw === "BUY_NOW" || urlVerdictRaw === "NEAR_SUPPORT" || urlVerdictRaw === "WAIT_PULLBACK"
       ? (urlVerdictRaw as SRVerdictFilter)
       : "ALL";
-  const [hubTab, setHubTab] = useState<ScannerHubTab>(() => normalizeScannerTab(urlTab));
-  useEffect(() => {
-    if (urlTab) setHubTab(normalizeScannerTab(urlTab));
-  }, [urlTab]);
+  const [manualTab, setManualTab] = useState<ScannerHubTab | null>(null);
+  const [trackedUrlTab, setTrackedUrlTab] = useState<string | null>(urlTab);
+  if (urlTab !== trackedUrlTab) {
+    setTrackedUrlTab(urlTab);
+    setManualTab(urlTab ? normalizeScannerTab(urlTab) : null);
+  }
+  const hubTab: ScannerHubTab = manualTab ?? normalizeScannerTab(urlTab);
+  const setHubTab = (next: ScannerHubTab) => setManualTab(next);
 
   const workflow = useRecommendationWorkflowStore();
   const universe = workflow.universe || "nifty100_plus_csv";
@@ -275,45 +279,43 @@ function LiveSignalsPageInner() {
   const csvSellCount = csvAllStocks.filter((s) => s.direction.includes("SELL")).length;
 
   return (
-    <div className="p-3 sm:p-5 space-y-4 max-w-[1440px] mx-auto">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-        <div>
-          <div className="flex items-center gap-2 flex-wrap">
-            <h1 className="text-xl sm:text-2xl font-bold tracking-tight flex items-center gap-2">
-              <Radio className="h-5 w-5 text-emerald-500" />
-              Signals &amp; Scanners Hub
-            </h1>
-            <Badge variant="outline" className="text-[11px] border-emerald-500/40 text-emerald-600 dark:text-emerald-400">
-              Live Signals · S/R Screener · Order Blocks · Gap/Vol · CAS
-            </Badge>
-          </div>
-          <p className="text-xs sm:text-sm text-muted-foreground mt-0.5">
-            All real-time equity screeners unified in one place — Breakout, S/R buy zones, Institutional Order Blocks, Thresholds &amp; Dhan CAS.
-          </p>
+    <div className="p-2.5 sm:p-3.5 space-y-2.5 max-w-[1720px] mx-auto">
+      {/* Compact Terminal Header */}
+      <div className="rounded-md border border-border/80 bg-card/95 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <Radio className="h-4 w-4 text-primary shrink-0" />
+          <h1 className="text-sm font-bold uppercase tracking-wider font-mono text-foreground">
+            Signals &amp; Scanners
+          </h1>
+          <Badge variant="outline" className="text-[10px] font-mono border-primary/35 text-primary">
+            LIVE · S/R · OB · SCAN · CAS
+          </Badge>
         </div>
+        <span className="text-[10px] font-mono text-muted-foreground hidden md:inline">
+          Unified equity screeners · ₹0 AI cost
+        </span>
       </div>
 
       <Tabs value={hubTab} onValueChange={(v) => setHubTab(normalizeScannerTab(v))}>
         <TabsList className="flex-wrap h-auto">
-          <TabsTrigger value="signals" className="gap-1.5 text-xs">
-            <Radio className="h-3.5 w-3.5" /> Live Signals
+          <TabsTrigger value="signals" className="gap-1 text-[11px] font-mono uppercase tracking-wide">
+            <Radio className="h-3 w-3" /> Signals
           </TabsTrigger>
-          <TabsTrigger value="sr" className="gap-1.5 text-xs">
-            <Target className="h-3.5 w-3.5" /> Support &amp; Resistance
+          <TabsTrigger value="sr" className="gap-1 text-[11px] font-mono uppercase tracking-wide">
+            <Target className="h-3 w-3" /> S/R Buy
           </TabsTrigger>
-          <TabsTrigger value="orderblocks" className="gap-1.5 text-xs">
-            <Layers className="h-3.5 w-3.5" /> Order Blocks &amp; Flow
+          <TabsTrigger value="orderblocks" className="gap-1 text-[11px] font-mono uppercase tracking-wide">
+            <Layers className="h-3 w-3" /> Order Blocks
           </TabsTrigger>
-          <TabsTrigger value="scanner" className="gap-1.5 text-xs">
-            <Flame className="h-3.5 w-3.5" /> Threshold Scanner
+          <TabsTrigger value="scanner" className="gap-1 text-[11px] font-mono uppercase tracking-wide">
+            <Flame className="h-3 w-3" /> Thresholds
           </TabsTrigger>
-          <TabsTrigger value="movers" className="gap-1.5 text-xs">
-            <Zap className="h-3.5 w-3.5" /> Movers &amp; CAS Auction
+          <TabsTrigger value="movers" className="gap-1 text-[11px] font-mono uppercase tracking-wide">
+            <Zap className="h-3 w-3" /> Movers &amp; CAS
           </TabsTrigger>
         </TabsList>
 
-        <TabsContent value="signals" className="space-y-4 mt-4">
+        <TabsContent value="signals" className="space-y-2.5 mt-2">
 
       {/* Unified Universe + Timeframe + Live Auto-Refresh Bar */}
       <GlobalUniverseBar
@@ -329,86 +331,77 @@ function LiveSignalsPageInner() {
         breakdown={payload?.universe_breakdown}
       />
 
-      {/* 4 Plain-English KPI Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <Card className="py-0">
-          <CardContent className="p-3.5">
-            <p className="text-xs text-muted-foreground">Universe Scanned</p>
-            <p className="text-xl font-bold tabular-nums mt-0.5">
-              {payload?.total_analyzed ?? "—"} <span className="text-xs font-normal text-muted-foreground">stocks</span>
-            </p>
-            <p className="text-[11px] text-muted-foreground mt-0.5">
-              {payload?.universe_breakdown
-                ? `${payload.universe_breakdown.nifty100_symbols} Nifty 100 · ${payload.universe_breakdown.custom_csv_symbols} CSV`
-                : `${interval.toUpperCase()} timeframe`}
-            </p>
-          </CardContent>
-        </Card>
+      {/* Flush 4-Cell Hairline KPI Ribbon */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-border/70 rounded-md border border-border/80 bg-card/95 overflow-hidden font-mono tabular-nums">
+        <div className="px-3 py-2">
+          <div className="text-[10px] uppercase tracking-wider text-muted-foreground">Universe</div>
+          <div className="text-lg font-bold text-foreground leading-tight mt-0.5">
+            {payload?.total_analyzed ?? "—"} <span className="text-[10px] font-normal text-muted-foreground">syms</span>
+          </div>
+          <div className="text-[10px] text-muted-foreground mt-0.5">
+            {payload?.universe_breakdown
+              ? `${payload.universe_breakdown.nifty100_symbols} N100 · ${payload.universe_breakdown.custom_csv_symbols} CSV`
+              : `${interval.toUpperCase()} TF`}
+          </div>
+        </div>
 
-        <Card
-          className={`py-0 cursor-pointer transition-colors ${
-            directionFilter === "buys" ? "border-emerald-500" : "hover:border-emerald-500/40"
+        <button
+          type="button"
+          className={`px-3 py-2 text-left transition-colors ${
+            directionFilter === "buys" ? "bg-emerald-500/10" : "hover:bg-muted/30"
           }`}
           onClick={() => setDirectionFilter((cur) => (cur === "buys" ? "all" : "buys"))}
         >
-          <CardContent className="p-3.5">
-            <div className="flex items-center justify-between">
-              <p className="text-xs text-muted-foreground">Buy Signals</p>
-              <TrendingUp className="h-4 w-4 text-emerald-500" />
-            </div>
-            <p className="text-xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400 mt-0.5">
-              {buyCount}
-            </p>
-            <p className="text-[11px] text-muted-foreground mt-0.5">
-              {payload?.strong_buys?.length || 0} Strong Buy · {payload?.buys?.length || 0} Buy
-            </p>
-          </CardContent>
-        </Card>
+          <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-muted-foreground">
+            <span>Buy Signals</span>
+            <TrendingUp className="h-3.5 w-3.5 text-emerald-500" />
+          </div>
+          <div className="text-lg font-bold text-emerald-500 leading-tight mt-0.5">{buyCount}</div>
+          <div className="text-[10px] text-muted-foreground mt-0.5">
+            {payload?.strong_buys?.length || 0} strong · {payload?.buys?.length || 0} buy
+          </div>
+        </button>
 
-        <Card
-          className={`py-0 cursor-pointer transition-colors ${
-            directionFilter === "sells" ? "border-rose-500" : "hover:border-rose-500/40"
+        <button
+          type="button"
+          className={`px-3 py-2 text-left transition-colors ${
+            directionFilter === "sells" ? "bg-rose-500/10" : "hover:bg-muted/30"
           }`}
           onClick={() => setDirectionFilter((cur) => (cur === "sells" ? "all" : "sells"))}
         >
-          <CardContent className="p-3.5">
-            <div className="flex items-center justify-between">
-              <p className="text-xs text-muted-foreground">Sell / Short Signals</p>
-              <TrendingDown className="h-4 w-4 text-rose-500" />
-            </div>
-            <p className="text-xl font-bold tabular-nums text-rose-600 dark:text-rose-400 mt-0.5">
-              {sellCount}
-            </p>
-            <p className="text-[11px] text-muted-foreground mt-0.5">
-              {payload?.strong_sells?.length || 0} Strong Sell · {payload?.sells?.length || 0} Sell
-            </p>
-          </CardContent>
-        </Card>
+          <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-muted-foreground">
+            <span>Sell / Short</span>
+            <TrendingDown className="h-3.5 w-3.5 text-rose-500" />
+          </div>
+          <div className="text-lg font-bold text-rose-500 leading-tight mt-0.5">{sellCount}</div>
+          <div className="text-[10px] text-muted-foreground mt-0.5">
+            {payload?.strong_sells?.length || 0} strong · {payload?.sells?.length || 0} sell
+          </div>
+        </button>
 
-        <Card
-          className={`py-0 cursor-pointer transition-colors ${
-            sourceFilter === "csv_all" ? "border-cyan-500" : "hover:border-cyan-500/40"
+        <button
+          type="button"
+          className={`px-3 py-2 text-left transition-colors ${
+            sourceFilter === "csv_all" ? "bg-cyan-500/10" : "hover:bg-muted/30"
           }`}
           onClick={() => setSourceFilter((cur) => (cur === "csv_all" ? "all" : "csv_all"))}
         >
-          <CardContent className="p-3.5">
-            <div className="flex items-center justify-between">
-              <p className="text-xs text-muted-foreground">My CSV Stocks</p>
-              <FileSpreadsheet className="h-4 w-4 text-cyan-500" />
-            </div>
-            <p className="text-xl font-bold tabular-nums mt-0.5">{csvAllStocks.length}</p>
-            <p className="text-[11px] text-muted-foreground mt-0.5">
-              {csvAllStocks.length > 0
-                ? `${csvBuyCount} Buy · ${csvSellCount} Sell · ${Math.max(0, csvAllStocks.length - csvBuyCount - csvSellCount)} Watch`
-                : "Click \"+ Add CSV List\" above"}
-            </p>
-          </CardContent>
-        </Card>
+          <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-muted-foreground">
+            <span>My CSV</span>
+            <FileSpreadsheet className="h-3.5 w-3.5 text-cyan-500" />
+          </div>
+          <div className="text-lg font-bold text-foreground leading-tight mt-0.5">{csvAllStocks.length}</div>
+          <div className="text-[10px] text-muted-foreground mt-0.5">
+            {csvAllStocks.length > 0
+              ? `${csvBuyCount} buy · ${csvSellCount} sell · ${Math.max(0, csvAllStocks.length - csvBuyCount - csvSellCount)} watch`
+              : "Add CSV in top bar"}
+          </div>
+        </button>
       </div>
 
       {/* Unified Filter Bar */}
       <Card className="py-0">
-        <CardContent className="p-3 space-y-2.5">
+        <CardContent className="p-2.5 space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-[11px] font-medium text-muted-foreground inline-flex items-center gap-1 mr-1">
@@ -574,19 +567,19 @@ function LiveSignalsPageInner() {
       <HelpSection title="Understanding Unified Live Signals" items={liveSignalsHelp} />
         </TabsContent>
 
-        <TabsContent value="sr" className="mt-4">
+        <TabsContent value="sr" className="mt-2">
           <SupportResistanceScreener initialVerdict={initialSrVerdict} />
         </TabsContent>
 
-        <TabsContent value="orderblocks" className="mt-4">
+        <TabsContent value="orderblocks" className="mt-2">
           <OrderBlocksTerminalView />
         </TabsContent>
 
-        <TabsContent value="scanner" className="mt-4">
+        <TabsContent value="scanner" className="mt-2">
           <ThresholdScannerView />
         </TabsContent>
 
-        <TabsContent value="movers" className="mt-4">
+        <TabsContent value="movers" className="mt-2">
           <DhanBrokerHubPanel defaultTab={urlTab === "cas" ? "cas" : "movers"} />
         </TabsContent>
       </Tabs>

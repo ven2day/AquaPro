@@ -235,6 +235,7 @@ function PredictorPageInner() {
   const [horizon, setHorizon] = useState<5 | 10 | 20>(10);
   const [mode, setMode] = useState<"trades" | "all_bars">("trades");
   const [loadingUnified, setLoadingUnified] = useState(true);
+  const [unifiedError, setUnifiedError] = useState<string | null>(null);
   const [unifiedData, setUnifiedData] = useState<UnifiedQuantPayload | null>(null);
 
   // Extended ML + Technicals + Top Setups + Scorecard
@@ -263,6 +264,7 @@ function PredictorPageInner() {
       setActiveSymbol(clean);
       workflow.setSelectedTicker(clean);
       setLoadingUnified(true);
+      setUnifiedError(null);
       setLoadingPred(true);
 
       try {
@@ -273,7 +275,9 @@ function PredictorPageInner() {
         setUnifiedData(uniRes);
         if (mlRes) setSwingPred(mlRes);
       } catch (err) {
-        toast.error(errorMessage(err, `Failed to load unified models for ${clean}`));
+        const msg = errorMessage(err, `Failed to load unified models for ${clean}`);
+        setUnifiedError(msg);
+        toast.error(msg);
       } finally {
         setLoadingUnified(false);
         setLoadingPred(false);
@@ -336,115 +340,138 @@ function PredictorPageInner() {
   const recentPreds = scorecard?.live_ledger?.recent_predictions || [];
 
   return (
-    <div className="p-3 sm:p-4 space-y-2.5 max-w-[1720px] mx-auto">
-      {/* Compact Command Header + Symbol Search + Quick Picks */}
-      <Card className="border-primary/20">
-        <CardContent className="p-3 space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-lg sm:text-xl font-bold tracking-tight flex items-center gap-1.5">
-                <Radar className="h-5 w-5 text-primary" />
-                Quant Predictor &amp; AI Brain
-              </h1>
-              <Badge variant="outline" className="font-mono text-[10px] border-primary/40 text-primary">
-                6 Models · 1Y–5Y Proof · AI Verdict
-              </Badge>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 flex-1 sm:flex-initial justify-end">
-              <div className="w-56 sm:w-64">
-                <TickerSearch
-                  id="predictor-ticker-input"
-                  value={symbolInput}
-                  onChange={(val) => setSymbolInput(val.toUpperCase())}
-                  placeholder="STLTECH, RELIANCE, HAL..."
-                />
-              </div>
-              <Button
-                type="button"
-                size="sm"
-                onClick={() => void loadSymbolAll(symbolInput)}
-                disabled={loadingUnified}
-                className="h-9 gap-1.5 text-xs"
-              >
-                {loadingUnified ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Radar className="h-3.5 w-3.5" />}
-                Run All Models
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => void loadSymbolAll(symbolInput, { forceRefresh: true })}
-                disabled={loadingUnified}
-                className="h-9 gap-1.5 text-xs"
-              >
-                <RefreshCw className={`h-3.5 w-3.5 ${loadingUnified ? "animate-spin" : ""}`} />
-                Refresh
-              </Button>
-            </div>
+    <div className="p-2.5 sm:p-3.5 space-y-2.5 max-w-[1720px] mx-auto">
+      {/* Compact Terminal Command Header + Symbol Search + Quick Picks */}
+      <div className="rounded-md border border-border/80 bg-card/95 px-3 py-2 space-y-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Radar className="h-4 w-4 text-primary shrink-0" />
+            <h1 className="text-sm font-bold uppercase tracking-wider font-mono">
+              Quant Predictor &amp; AI Brain
+            </h1>
+            <Badge variant="outline" className="font-mono text-[10px] border-primary/40 text-primary">
+              6 MODELS · 1Y–5Y PROOF
+            </Badge>
           </div>
 
-          {topSetups?.bullish_setups && topSetups.bullish_setups.length > 0 && (
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-border/60">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[11px] font-medium text-muted-foreground mr-0.5">Top Picks:</span>
-                {topSetups.bullish_setups.slice(0, 8).map((st) => (
-                  <button
-                    key={st.ticker}
-                    type="button"
-                    onClick={() => inspectTicker(st.ticker)}
-                    className={`rounded border px-2 py-0.5 text-[11px] font-mono transition-colors ${
-                      activeSymbol === st.ticker
-                        ? "bg-primary/15 border-primary text-primary font-semibold"
-                        : "bg-card hover:bg-muted border-border"
-                    }`}
-                  >
-                    {st.ticker} <span className="text-emerald-500">{st.prob_up_10d}%</span>
-                  </button>
-                ))}
-              </div>
-              <span className="hidden lg:inline text-[11px] text-muted-foreground">
-                Zero-lookahead 1Y–5Y backtest + LightGBM v2 + ZigZag + SMC Order Blocks + 8-Layer Guard
-              </span>
+          <div className="flex flex-wrap items-center gap-1.5 flex-1 sm:flex-initial justify-end">
+            <div className="w-48 sm:w-56">
+              <TickerSearch
+                id="predictor-ticker-input"
+                value={symbolInput}
+                onChange={(val) => setSymbolInput(val.toUpperCase())}
+                placeholder="STLTECH, RELIANCE, HAL..."
+                className="h-7 text-[11px] font-mono bg-background/60"
+              />
             </div>
-          )}
-        </CardContent>
-      </Card>
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => void loadSymbolAll(symbolInput)}
+              disabled={loadingUnified}
+              className="h-7 px-2.5 gap-1 text-[11px] font-mono uppercase tracking-wide"
+            >
+              {loadingUnified ? <Loader2 className="h-3 w-3 animate-spin" /> : <Radar className="h-3 w-3" />}
+              Run All
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => void loadSymbolAll(symbolInput, { forceRefresh: true })}
+              disabled={loadingUnified}
+              className="h-7 px-2 gap-1 text-[11px] font-mono"
+            >
+              <RefreshCw className={`h-3 w-3 ${loadingUnified ? "animate-spin" : ""}`} />
+            </Button>
+          </div>
+        </div>
+
+        {topSetups?.bullish_setups && topSetups.bullish_setups.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-border/60">
+            <div className="flex flex-wrap items-center gap-1">
+              <span className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground mr-1">Top:</span>
+              {topSetups.bullish_setups.slice(0, 8).map((st) => (
+                <button
+                  key={st.ticker}
+                  type="button"
+                  onClick={() => inspectTicker(st.ticker)}
+                  className={`rounded-sm border px-1.5 py-0.5 text-[10px] font-mono transition-colors ${
+                    activeSymbol === st.ticker
+                      ? "bg-primary/15 border-primary/50 text-primary font-bold"
+                      : "bg-background/50 hover:bg-muted border-border/70 text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {st.ticker} <span className="text-emerald-500">{st.prob_up_10d}%</span>
+                </button>
+              ))}
+            </div>
+            <span className="hidden xl:inline text-[10px] font-mono text-muted-foreground">
+              Zero-lookahead 1Y–5Y · LightGBM v2 · ZigZag · SMC OB · 8-Layer Guard
+            </span>
+          </div>
+        )}
+      </div>
 
       {/* Main Unified Tabs */}
       <Tabs value={activeTab} onValueChange={(v) => setActiveTab(normalizeTab(v))}>
         <TabsList className="flex-wrap h-auto">
-          <TabsTrigger value="all_models" className="gap-1.5">
-            <Activity className="h-3.5 w-3.5" />
-            All Models &amp; Actual vs Predicted ({activeSymbol})
+          <TabsTrigger value="all_models" className="gap-1 text-[11px] font-mono uppercase tracking-wide">
+            <Activity className="h-3 w-3" />
+            All Models ({activeSymbol})
           </TabsTrigger>
-          <TabsTrigger value="accuracy_scan" className="gap-1.5">
-            <Trophy className="h-3.5 w-3.5" />
-            Universe Accuracy Scanner
+          <TabsTrigger value="accuracy_scan" className="gap-1 text-[11px] font-mono uppercase tracking-wide">
+            <Trophy className="h-3 w-3" />
+            Accuracy Scanner
           </TabsTrigger>
-          <TabsTrigger value="ml_tech" className="gap-1.5">
-            <ShieldCheck className="h-3.5 w-3.5" />
-            ML, 20+ Technicals &amp; S/R
+          <TabsTrigger value="ml_tech" className="gap-1 text-[11px] font-mono uppercase tracking-wide">
+            <ShieldCheck className="h-3 w-3" />
+            ML &amp; Technicals
           </TabsTrigger>
-          <TabsTrigger value="setups_scorecard" className="gap-1.5">
-            <Sparkles className="h-3.5 w-3.5" />
-            Setups ({(topSetups?.bullish_setups?.length ?? 0) + (topSetups?.bearish_setups?.length ?? 0)}) &amp; Scorecard
+          <TabsTrigger value="setups_scorecard" className="gap-1 text-[11px] font-mono uppercase tracking-wide">
+            <Sparkles className="h-3 w-3" />
+            Setups ({(topSetups?.bullish_setups?.length ?? 0) + (topSetups?.bearish_setups?.length ?? 0)})
           </TabsTrigger>
-          <TabsTrigger value="debate" className="gap-1.5">
-            <Bot className="h-3.5 w-3.5" />
-            Deep AI Debate &amp; Journal
+          <TabsTrigger value="debate" className="gap-1 text-[11px] font-mono uppercase tracking-wide">
+            <Bot className="h-3 w-3" />
+            AI Debate
           </TabsTrigger>
         </TabsList>
 
         {/* TAB 1: ALL MODELS + ACTUAL VS PREDICTED + OPTIMAL AI */}
         <TabsContent value="all_models" className="mt-2.5">
           {loadingUnified && !unifiedData ? (
-            <Card>
-              <CardContent className="py-16 flex items-center justify-center gap-2 text-sm text-muted-foreground">
-                <Loader2 className="h-5 w-5 animate-spin text-primary" />
-                Running LightGBM v2, ZigZag Swing AI, Order Blocks, Support/RSI &amp; 5Y zero-lookahead audit for {symbolInput}...
-              </CardContent>
-            </Card>
+            <div className="space-y-2.5" aria-busy="true">
+              <Card>
+                <CardContent className="p-3.5 space-y-3 animate-pulse">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <div className="h-6 w-28 rounded bg-muted" />
+                      <div className="h-5 w-20 rounded bg-muted" />
+                    </div>
+                    <span className="text-xs font-mono text-muted-foreground flex items-center gap-1.5">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
+                      Running 6 models &amp; 5Y audit for {symbolInput}…
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {[0, 1, 2, 3].map((k) => (
+                      <div key={k} className="h-14 rounded-lg border border-border/60 bg-muted/30" />
+                    ))}
+                  </div>
+                </CardContent>
+              </Card>
+              <Card>
+                <CardContent className="p-3.5 space-y-3 animate-pulse">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+                    {[0, 1, 2, 3, 4, 5].map((k) => (
+                      <div key={k} className="h-9 rounded-md bg-muted/60" />
+                    ))}
+                  </div>
+                  <div className="h-[340px] rounded-lg bg-muted/30 border border-border/50" />
+                </CardContent>
+              </Card>
+            </div>
           ) : unifiedData ? (
             <UnifiedQuantBrain
               data={unifiedData}
@@ -461,6 +488,16 @@ function PredictorPageInner() {
                 void loadSymbolAll(activeSymbol, { h: horizon, m });
               }}
             />
+          ) : unifiedError ? (
+            <Card className="border-rose-500/35 bg-rose-500/[0.04]">
+              <CardContent className="py-10 text-center space-y-3">
+                <p className="text-sm font-semibold">Unable to load Quant Models for {activeSymbol}</p>
+                <p className="text-xs text-muted-foreground max-w-md mx-auto">{unifiedError}</p>
+                <Button size="sm" onClick={() => void loadSymbolAll(activeSymbol, { forceRefresh: true })}>
+                  Retry Analysis
+                </Button>
+              </CardContent>
+            </Card>
           ) : null}
         </TabsContent>
 

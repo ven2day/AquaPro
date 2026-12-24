@@ -5,7 +5,7 @@ import { getRecommendations, getWatchlist, openPaperTrade } from "@/lib/api";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Loader2, TrendingUp, TrendingDown, Sparkles, ArrowRight, Bell, FlaskConical, AlertTriangle } from "lucide-react";
+import { TrendingUp, TrendingDown, Sparkles, ArrowRight, Bell, FlaskConical, AlertTriangle } from "lucide-react";
 import Link from "next/link";
 import { toast } from "sonner";
 import { errorMessage, formatISTTime } from "@/lib/utils";
@@ -174,12 +174,12 @@ export function TodayPicks({ universe: defaultUniverse = "nifty100_plus_csv" }: 
 
   return (
     <>
-      <Card className="py-0 border-yellow-200 dark:border-yellow-800">
+      <Card className="py-0 border-border">
         <CardContent className="px-3 py-2.5">
           <div className="flex items-center justify-between mb-2">
             <div className="flex items-center gap-2">
-              <div className="p-1 rounded-md bg-yellow-100 dark:bg-yellow-950/40">
-                <Sparkles className="h-4 w-4 text-yellow-600" />
+              <div className="p-1.5 rounded-md bg-primary/10 text-primary border border-primary/20">
+                <Sparkles className="h-4 w-4" />
               </div>
               <div>
                 <h2 className="font-semibold text-base leading-tight">Today&apos;s Top Picks</h2>
@@ -214,9 +214,24 @@ export function TodayPicks({ universe: defaultUniverse = "nifty100_plus_csv" }: 
           </div>
 
           {loading && !data && (
-            <div className="py-8 text-center">
-              <Loader2 className="h-6 w-6 animate-spin mx-auto text-muted-foreground" />
-              <p className="text-xs text-muted-foreground mt-2">Scanning {universe.toUpperCase()} stocks for opportunities...</p>
+            <div className="space-y-1.5 py-1" aria-busy="true" aria-label="Loading top picks">
+              {[0, 1, 2, 3, 4].map((rowIdx) => (
+                <div
+                  key={rowIdx}
+                  className="flex items-center justify-between px-2.5 py-2 rounded-md border border-border/60 bg-muted/20 animate-pulse"
+                >
+                  <div className="flex items-center gap-2">
+                    <div className="h-3.5 w-4 rounded bg-muted" />
+                    <div className="h-4 w-24 rounded bg-muted" />
+                    <div className="h-4 w-14 rounded bg-muted/80" />
+                    <div className="h-4 w-20 rounded bg-muted/70 hidden sm:block" />
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <div className="h-6 w-12 rounded bg-muted" />
+                    <div className="h-6 w-10 rounded bg-muted" />
+                  </div>
+                </div>
+              ))}
             </div>
           )}
 
@@ -253,11 +268,13 @@ export function TodayPicks({ universe: defaultUniverse = "nifty100_plus_csv" }: 
 
           {data && topPicks.length > 0 && (
             <div className="space-y-1.5">
-              <p className="text-[11px] font-semibold tracking-wide text-green-700 dark:text-green-300">BUY OPPORTUNITIES</p>
+              <p className="text-[11px] font-semibold tracking-wider uppercase text-emerald-600 dark:text-emerald-400">
+                Buy Opportunities
+              </p>
               {topPicks.map((pick, i: number) => (
                 <div
                   key={pick.ticker}
-                  className="flex items-center justify-between px-2.5 py-1.5 rounded-md bg-green-50/50 border border-green-100 hover:bg-green-50 dark:bg-green-950/20 dark:border-green-800/50 dark:hover:bg-green-950/40 transition-colors"
+                  className="flex items-center justify-between px-2.5 py-1.5 rounded-md bg-emerald-500/[0.04] border border-emerald-500/20 hover:bg-emerald-500/[0.08] transition-colors"
                 >
                   <div className="flex items-center gap-2 min-w-0">
                     <span className="text-xs font-semibold text-muted-foreground w-4">{i + 1}.</span>

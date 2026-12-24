@@ -140,6 +140,7 @@ export function UniverseAccuracyScanner({
   onSelectSymbol: (sym: string) => void;
 }) {
   const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [data, setData] = useState<UniverseAuditPayload | null>(null);
   const [modelFilter, setModelFilter] = useState<ModelFilterKey>("ALL_MODELS");
   const [profitFilter, setProfitFilter] = useState<ProfitFilterKey>("PROFITABLE");
@@ -160,6 +161,7 @@ export function UniverseAccuracyScanner({
   const load = useCallback(
     async (forceRefresh = false) => {
       setLoading(true);
+      setErrorMsg(null);
       try {
         const res = (await getUniverseSignalAudit({
           universe,
@@ -169,7 +171,9 @@ export function UniverseAccuracyScanner({
         })) as UniverseAuditPayload;
         setData(res);
       } catch (err) {
-        toast.error(errorMessage(err, "Failed to load universe accuracy scanner"));
+        const msg = errorMessage(err, "Failed to load universe accuracy scanner");
+        setErrorMsg(msg);
+        toast.error(msg);
       } finally {
         setLoading(false);
       }
@@ -434,9 +438,29 @@ export function UniverseAccuracyScanner({
 
         <CardContent className="overflow-x-auto">
           {loading && !data ? (
-            <div className="py-12 flex items-center justify-center gap-2 text-xs sm:text-sm text-muted-foreground">
-              <Loader2 className="h-4 w-4 animate-spin text-primary" />
-              Scanning universe historical accuracy &amp; ₹ profits...
+            <div className="space-y-2 py-2" aria-busy="true" aria-label="Scanning universe accuracy">
+              <div className="flex items-center justify-between text-xs font-mono text-muted-foreground pb-1">
+                <span>Evaluating zero-lookahead 1Y/2Y/3Y/5Y signal history…</span>
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
+              </div>
+              {[0, 1, 2, 3, 4, 5, 6, 7].map((idx) => (
+                <div key={idx} className="grid grid-cols-8 gap-3 py-2 border-b border-border/50 animate-pulse items-center">
+                  <div className="col-span-2 h-4 rounded bg-muted" />
+                  <div className="h-5 w-12 rounded bg-muted" />
+                  <div className="h-4 w-16 rounded bg-muted" />
+                  <div className="h-4 w-16 rounded bg-muted ml-auto" />
+                  <div className="h-4 w-10 rounded bg-muted ml-auto" />
+                  <div className="h-4 w-12 rounded bg-muted ml-auto" />
+                  <div className="h-4 w-12 rounded bg-muted ml-auto" />
+                </div>
+              ))}
+            </div>
+          ) : !data && errorMsg ? (
+            <div className="py-10 text-center space-y-3">
+              <p className="text-xs text-rose-500 max-w-md mx-auto">{errorMsg}</p>
+              <Button type="button" size="sm" variant="outline" onClick={() => void load(true)}>
+                Retry Universe Audit
+              </Button>
             </div>
           ) : (
             <>

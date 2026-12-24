@@ -1,8 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import Link from "next/link";
 import {
+  bulkDeletePaperTrades,
   closePaperTrade,
   deletePaperTrade,
   openPaperTrade,
@@ -14,7 +15,6 @@ import {
   type PaperTradingStats,
   type RefreshPaperTradesResponse,
   type SortState,
-  SIGNAL_RANK,
   SortableHead,
   PaperTradeRow,
   sourceConfig,
@@ -23,8 +23,9 @@ import {
 } from "@/components/simulation/simulation-shared";
 import type { SimulationDecisionSummary } from "@/components/simulation/SimulationAdvisorDeck";
 import { TickerSearch } from "@/components/TickerSearch";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import {
   Table,
@@ -34,7 +35,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { errorMessage, getISTDateInputValue } from "@/lib/utils";
+import { errorMessage } from "@/lib/utils";
 import { toast } from "sonner";
 import {
   CandlestickChart,
@@ -42,6 +43,9 @@ import {
   PlusCircle,
   RefreshCw,
   Rocket,
+  Search,
+  Trash2,
+  TrendingDown,
   TrendingUp,
 } from "lucide-react";
 
@@ -65,6 +69,14 @@ export interface PaperTradesPanelProps {
   }) => void;
 }
 
+type StatusFilter = "all" | "active" | "closed";
+type DirectionFilter = "ALL" | "LONG" | "SHORT";
+
+function fmtInr(v: number): string {
+  const abs = Math.abs(Math.round(v));
+  return `${v < 0 ? "−" : ""}₹${abs.toLocaleString("en-IN")}`;
+}
+
 export function PaperTradesPanel({
   trades,
   stats,
@@ -75,25 +87,52 @@ export function PaperTradesPanel({
   onOpenChart,
 }: PaperTradesPanelProps) {
   const [refreshing, setRefreshing] = useState(false);
+
+  // Order ticket state
   const [quickTicker, setQuickTicker] = useState("");
-  const [quickSignal, setQuickSignal] = useState("BUY");
-  const [quickTimeframe, setQuickTimeframe] = useState<"4h" | "1d" | "2h">("4h");
+  const [quickSignal, setQuickSignal] = useState<"BUY" | "STRONG BUY" | "SELL" | "STRONG SELL">("BUY");
+  const [quickTimeframe, setQuickTimeframe] = useState<"1d" | "4h" | "2h">("1d");
+  const [sizingMode, setSizingMode] = useState<"capital" | "shares">("capital");
+  const [capitalText, setCapitalText] = useState("50000");
+  const [sharesText, setSharesText] = useState("10");
+  const [slText, setSlText] = useState("");
+  const [t1Text, setT1Text] = useState("");
   const [quickNotes, setQuickNotes] = useState("");
   const [launchingQuick, setLaunchingQuick] = useState(false);
+
+  // Blotter controls
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [dirFilter, setDirFilter] = useState<DirectionFilter>("ALL");
+  const [searchText, setSearchText] = useState("");
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
+  const [closingId, setClosingId] = useState<number | null>(null);
+  const [confirmClearClosed, setConfirmClearClosed] = useState(false);
+  const [bulkBusy, setBulkBusy] = useState(false);
+
   const [showAllPaperHorizons, setShowAllPaperHorizons] = useState(false);
   const [paperSort, setPaperSort] = useState<SortState<string> | null>(null);
   const [strategyStatsSort, setStrategyStatsSort] = useState<SortState<string> | null>(null);
-  const setChartModal = onOpenChart;
 
+  const setChartModal = onOpenChart;
   const p5 = stats?.horizon_5d ?? decisionSummary?.paper?.horizon_5d;
   const p15 = stats?.horizon_15d;
   const p30 = stats?.horizon_30d;
+  const liveSum = stats?.live_summary;
+
+  const activeTradesCount = useMemo(() => trades.filter((t) => t.status === "active").length, [trades]);
+  const closedTradesCount = trades.length - activeTradesCount;
+
+  const existingOpenForTicker = useMemo(() => {
+    const clean = quickTicker.trim().toUpperCase();
+    if (!clean) return null;
+    return trades.find((t) => t.ticker === clean && t.status === "active") || null;
+  }, [trades, quickTicker]);
 
   const handleRefresh = async () => {
     setRefreshing(true);
     try {
       const r = (await refreshPaperTrades()) as RefreshPaperTradesResponse;
-      toast.success(`Refreshed ${r.updated} trades`);
+      toast.success(`Live prices & outcomes updated (${r.total_active} active, ${r.updated} milestones)`);
       await onReload();
       onReloadSummary();
     } catch (e) {
@@ -109,38 +148,45 @@ export function PaperTradesPanel({
       toast.error("Enter an NSE/BSE ticker symbol first");
       return;
     }
-    const todayIst = getISTDateInputValue();
-    const duplicate = trades.find(
-      (tr) =>
-        tr.ticker === ticker &&
-        (tr.timeframe || "1d").toLowerCase() === quickTimeframe &&
-        tr.entry_date === todayIst &&
-        tr.status === "active",
-    );
-    if (
-      duplicate &&
-      !confirm(
-        `You already have an active ${quickTimeframe.toUpperCase()} paper trade for ${ticker} opened today (${todayIst}). Open another one?`,
-      )
-    ) {
-      return;
-    }
+
+    const capVal = Number(capitalText);
+    const qtyVal = Number(sharesText);
+    const slVal = Number(slText);
+    const t1Val = Number(t1Text);
+
     setLaunchingQuick(true);
     try {
       const res = (await openPaperTrade({
         ticker,
         source: "manual",
-        strategy: `Manual Launch (${quickTimeframe.toUpperCase()} · ${quickSignal})`,
+        strategy: `Manual Desk (${quickTimeframe.toUpperCase()} · ${quickSignal})`,
         signal: quickSignal,
         timeframe: quickTimeframe,
+        quantity: sizingMode === "shares" && Number.isFinite(qtyVal) && qtyVal >= 1 ? Math.round(qtyVal) : undefined,
+        capital_inr: sizingMode === "capital" && Number.isFinite(capVal) && capVal > 0 ? capVal : 50000,
+        stop_loss: slText.trim() && Number.isFinite(slVal) && slVal > 0 ? slVal : undefined,
+        target_1: t1Text.trim() && Number.isFinite(t1Val) && t1Val > 0 ? t1Val : undefined,
         notes: quickNotes.trim() || undefined,
-      })) as { ok?: boolean; error?: string; entry_price?: number; timeframe?: string };
+      })) as {
+        ok?: boolean;
+        error?: string;
+        entry_price?: number;
+        quantity?: number;
+        capital_inr?: number;
+        stop_loss?: number;
+        target_1?: number;
+        timeframe?: string;
+      };
       if (res.ok === false) {
         toast.error(res.error || `Failed to open ${ticker}`);
       } else {
         const tfLabel = (res.timeframe || quickTimeframe).toUpperCase();
-        toast.success(`Opened ${ticker} (${tfLabel} · ${quickSignal}) @ ₹${res.entry_price}`);
+        toast.success(`Paper Order Filled: ${ticker} (${tfLabel} · ${quickSignal})`, {
+          description: `${res.quantity ?? 1} sh @ ₹${res.entry_price} · SL ₹${res.stop_loss ?? "—"} · T1 ₹${res.target_1 ?? "—"}`,
+        });
         setQuickTicker("");
+        setSlText("");
+        setT1Text("");
         setQuickNotes("");
         await onReload();
         onReloadSummary();
@@ -152,375 +198,729 @@ export function PaperTradesPanel({
     }
   };
 
-  const handleDelete = async (id: number) => {
-    if (!confirm("Delete this paper trade?")) return;
-    await deletePaperTrade(id);
-    toast.success("Deleted");
-    await onReload();
-    onReloadSummary();
-  };
-
   const handleClose = async (id: number) => {
+    setClosingId(id);
     try {
       const result = (await closePaperTrade(id)) as ClosePaperTradeResponse;
       if (result.ok) {
         const pnl = result.pnl_pct;
         toast.success(
-          `Closed ${result.ticker} at ₹${result.close_price} — ${pnl >= 0 ? "+" : ""}${pnl}% P&L`
+          `Closed ${result.ticker} @ ₹${result.close_price} (${pnl >= 0 ? "+" : ""}${pnl}%)`,
         );
       } else {
-        toast.success("Trade closed");
+        toast.error(result.error || "Close failed");
       }
-    } catch {
-      toast.success("Trade closed");
+    } catch (e) {
+      toast.error(errorMessage(e, "Failed to close trade"));
+    } finally {
+      setClosingId(null);
     }
     await onReload();
     onReloadSummary();
   };
 
+  const handleDelete = async (id: number) => {
+    try {
+      await deletePaperTrade(id);
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+      toast.success("Paper trade removed");
+      await onReload();
+      onReloadSummary();
+    } catch (e) {
+      toast.error(errorMessage(e, "Delete failed"));
+    }
+  };
+
+  const handleBulkDelete = async (opts: { ids?: number[]; status?: string }) => {
+    setBulkBusy(true);
+    try {
+      const res = (await bulkDeletePaperTrades(opts)) as { ok?: boolean; deleted?: number };
+      const cnt = res?.deleted ?? 0;
+      setSelectedIds(new Set());
+      setConfirmClearClosed(false);
+      toast.success(`Removed ${cnt} paper trade${cnt === 1 ? "" : "s"}`);
+      await onReload();
+      onReloadSummary();
+    } catch (e) {
+      toast.error(errorMessage(e, "Bulk delete failed"));
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const handleBulkClose = async () => {
+    const ids = Array.from(selectedIds);
+    const activeSelected = trades.filter((t) => ids.includes(t.id) && t.status === "active");
+    if (activeSelected.length === 0) return;
+    setBulkBusy(true);
+    try {
+      await Promise.all(activeSelected.map((t) => closePaperTrade(t.id).catch(() => null)));
+      toast.success(`Closed ${activeSelected.length} active trade${activeSelected.length === 1 ? "" : "s"} at LTP`);
+      setSelectedIds(new Set());
+      await onReload();
+      onReloadSummary();
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const filteredTrades = useMemo(() => {
+    const q = searchText.trim().toUpperCase();
+    return trades.filter((t) => {
+      if (statusFilter === "active" && t.status !== "active") return false;
+      if (statusFilter === "closed" && t.status === "active") return false;
+      if (dirFilter !== "ALL" && (t.direction || "LONG") !== dirFilter) return false;
+      if (q) {
+        const hit =
+          t.ticker.toUpperCase().includes(q) ||
+          (t.strategy || "").toUpperCase().includes(q) ||
+          (t.notes || "").toUpperCase().includes(q);
+        if (!hit) return false;
+      }
+      return true;
+    });
+  }, [trades, statusFilter, dirFilter, searchText]);
+
+  const sortedTrades = useMemo(() => {
+    return sortRows(filteredTrades, paperSort, (t, key) => {
+      switch (key) {
+        case "entry_date": return t.entry_datetime || t.entry_date;
+        case "ticker": return t.ticker;
+        case "quantity": return Number(t.capital_inr || (t.quantity || 1) * t.entry_price);
+        case "entry_price": return t.entry_price;
+        case "live_pnl": return Number(t.live_pnl_inr ?? 0);
+        case "pnl_1d_pct": return t.pnl_1d_pct;
+        case "pnl_3d_pct": return t.pnl_3d_pct;
+        case "pnl_5d_pct": return t.pnl_5d_pct;
+        case "pnl_10d_pct": return t.pnl_10d_pct;
+        case "pnl_15d_pct": return t.pnl_15d_pct;
+        case "pnl_30d_pct": return t.pnl_30d_pct;
+        case "status": return t.status;
+        default: return null;
+      }
+    });
+  }, [filteredTrades, paperSort]);
+
+  const allVisibleSelected =
+    sortedTrades.length > 0 && sortedTrades.every((t) => selectedIds.has(t.id));
+
+  const toggleAllVisible = () => {
+    if (allVisibleSelected) {
+      setSelectedIds(new Set());
+    } else {
+      setSelectedIds(new Set(sortedTrades.map((t) => t.id)));
+    }
+  };
+
+  const toggleOne = (id: number) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
   return (
-    <div className="space-y-4">
-          {/* Quick Paper Trade Rocket Launcher */}
-          <Card className="border-primary/25 bg-card/80">
-            <CardContent className="p-4 space-y-3">
-              <div className="flex items-center justify-between flex-wrap gap-2">
-                <div>
-                  <p className="text-sm font-semibold flex items-center gap-1.5">
-                    <PlusCircle className="h-4 w-4 text-primary" />
-                    Quick Paper Trade Launcher
-                  </p>
-                  <p className="text-xs text-muted-foreground">
-                    Inspect 2H / 4H / 1D bars, pick your trade timeframe (4H or 1D), and track outcomes +5d, +10d, +15d &amp; +30d — or launch from{" "}
-                    <Link href="/recommendations" className="text-primary hover:underline">Top Picks</Link>.
-                  </p>
-                </div>
-                <Button onClick={handleRefresh} disabled={refreshing} variant="outline" size="sm" className="h-8 text-xs">
-                  {refreshing ? <Loader2 className="h-3 w-3 animate-spin mr-1" /> : <RefreshCw className="h-3 w-3 mr-1" />}
-                  Refresh Prices
-                </Button>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
-                <div className="sm:col-span-3">
-                  <label className="text-[11px] text-muted-foreground block mb-1">Ticker</label>
-                  <TickerSearch
-                    value={quickTicker}
-                    onChange={(v) => setQuickTicker(v.toUpperCase())}
-                    placeholder="RELIANCE, TCS, HDFCBANK..."
-                    className="h-9 text-xs"
-                    disabled={launchingQuick}
-                  />
-                </div>
-                <div className="sm:col-span-2">
-                  <label className="text-[11px] text-muted-foreground block mb-1">Timeframe</label>
-                  <div className="flex items-center gap-1">
-                    {(["4h", "1d", "2h"] as const).map((tf) => (
-                      <Button
-                        key={tf}
-                        type="button"
-                        size="sm"
-                        variant={quickTimeframe === tf ? "default" : "outline"}
-                        className="h-9 flex-1 px-1.5 text-xs font-mono uppercase"
-                        onClick={() => setQuickTimeframe(tf)}
-                        disabled={launchingQuick}
-                      >
-                        {tf.toUpperCase()}
-                      </Button>
-                    ))}
+    <div className="space-y-3.5">
+      {/* Live Portfolio Mark-to-Market KPI Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+        <Card className="py-0">
+          <CardContent className="p-3.5">
+            <p className="text-[11px] uppercase tracking-wider text-muted-foreground font-semibold">
+              Open Exposure
+            </p>
+            <div className="flex items-baseline gap-2 mt-1">
+              <span className="text-xl font-bold tabular-nums font-mono">
+                {fmtInr(liveSum?.capital_deployed_inr ?? 0)}
+              </span>
+              <Badge variant="outline" className="text-[10px] font-mono">
+                {activeTradesCount} active
+              </Badge>
+            </div>
+            <p className="text-[11px] text-muted-foreground mt-0.5">
+              {trades.length} total trades ({closedTradesCount} closed)
+            </p>
+          </CardContent>
+        </Card>
+
+        <Card className={`py-0 ${(liveSum?.unrealized_pnl_inr ?? 0) > 0 ? "border-emerald-500/35" : (liveSum?.unrealized_pnl_inr ?? 0) < 0 ? "border-rose-500/35" : ""}`}>
+          <CardContent className="p-3.5">
+            <p className="text-[11px] uppercase tracking-wider text-muted-foreground font-semibold">
+              Live Open P&amp;L
+            </p>
+            <div className="flex items-baseline gap-2 mt-1 font-mono tabular-nums">
+              <span className={`text-xl font-bold ${(liveSum?.unrealized_pnl_inr ?? 0) > 0 ? "text-emerald-500" : (liveSum?.unrealized_pnl_inr ?? 0) < 0 ? "text-rose-500" : "text-foreground"}`}>
+                {(liveSum?.unrealized_pnl_inr ?? 0) >= 0 ? "+" : ""}{fmtInr(liveSum?.unrealized_pnl_inr ?? 0)}
+              </span>
+              <span className={`text-xs font-semibold ${(liveSum?.unrealized_pnl_pct ?? 0) >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
+                {(liveSum?.unrealized_pnl_pct ?? 0) >= 0 ? "+" : ""}{(liveSum?.unrealized_pnl_pct ?? 0).toFixed(2)}%
+              </span>
+            </div>
+            <p className="text-[11px] text-muted-foreground mt-0.5">
+              Mark-to-market across active trades
+            </p>
+          </CardContent>
+        </Card>
+
+        <Card className="py-0">
+          <CardContent className="p-3.5">
+            <p className="text-[11px] uppercase tracking-wider text-muted-foreground font-semibold">
+              Realized / Closed
+            </p>
+            <div className="flex items-baseline gap-2 mt-1 font-mono tabular-nums">
+              <span className={`text-xl font-bold ${(liveSum?.realized_pnl_inr ?? 0) > 0 ? "text-emerald-500" : (liveSum?.realized_pnl_inr ?? 0) < 0 ? "text-rose-500" : "text-foreground"}`}>
+                {(liveSum?.realized_pnl_inr ?? 0) >= 0 ? "+" : ""}{fmtInr(liveSum?.realized_pnl_inr ?? 0)}
+              </span>
+              {closedTradesCount > 0 && (
+                <Badge variant="outline" className="text-[10px]">
+                  {liveSum?.closed_win_rate ?? 0}% win
+                </Badge>
+              )}
+            </div>
+            <p className="text-[11px] text-muted-foreground mt-0.5">
+              {closedTradesCount > 0 ? `${closedTradesCount} settled paper trades` : "Close an active trade to realize P&L"}
+            </p>
+          </CardContent>
+        </Card>
+
+        <Card className="py-0">
+          <CardContent className="p-3.5">
+            <p className="text-[11px] uppercase tracking-wider text-muted-foreground font-semibold">
+              Multi-Day Hit Rate
+            </p>
+            <div className="grid grid-cols-3 gap-1.5 mt-1.5 text-center font-mono tabular-nums">
+              {(
+                [
+                  ["5D", p5],
+                  ["15D", p15],
+                  ["30D", p30],
+                ] as const
+              ).map(([tag, h]) => (
+                <div key={tag} className="rounded border border-border/70 bg-muted/30 px-1.5 py-1">
+                  <div className="text-[10px] text-muted-foreground">{tag}</div>
+                  <div className={`text-xs font-bold ${(h?.count ?? 0) > 0 && (h?.win_rate ?? 0) >= 55 ? "text-emerald-500" : ""}`}>
+                    {(h?.count ?? 0) > 0 ? `${h!.win_rate}%` : "—"}
                   </div>
                 </div>
-                <div className="sm:col-span-2">
-                  <label className="text-[11px] text-muted-foreground block mb-1">Signal / Side</label>
-                  <select
-                    aria-label="Paper trade signal"
-                    value={quickSignal}
-                    onChange={(e) => setQuickSignal(e.target.value)}
-                    disabled={launchingQuick}
-                    className="h-9 w-full rounded-md border border-input bg-background px-2 text-xs"
-                  >
-                    <option value="STRONG BUY">STRONG BUY</option>
-                    <option value="BUY">BUY (Long)</option>
-                    <option value="SELL">SELL (Short)</option>
-                    <option value="STRONG SELL">STRONG SELL</option>
-                  </select>
-                </div>
-                <div className="sm:col-span-2">
-                  <label className="text-[11px] text-muted-foreground block mb-1">Setup Note</label>
-                  <Input
-                    value={quickNotes}
-                    onChange={(e) => setQuickNotes(e.target.value)}
-                    placeholder="e.g. 4h breakout"
-                    className="h-9 text-xs"
-                    disabled={launchingQuick}
-                  />
-                </div>
-                <div className="sm:col-span-3 flex gap-1.5">
-                  <span
-                    className="shrink-0"
-                    title={
-                      quickTicker.trim()
-                        ? `View ${quickTimeframe.toUpperCase()} bars for ${quickTicker.trim().toUpperCase()} before placing trade`
-                        : "Enter a ticker symbol first to inspect 2H / 4H / 1D bars"
-                    }
-                  >
-                    <Button
-                      type="button"
-                      variant="outline"
-                      disabled={!quickTicker.trim()}
-                      className="h-9 px-2.5 text-xs gap-1"
-                      aria-label={
-                        quickTicker.trim()
-                          ? `View ${quickTimeframe.toUpperCase()} bars for ${quickTicker.trim().toUpperCase()}`
-                          : "View bars (enter a ticker symbol first)"
-                      }
-                      onClick={() =>
-                        setChartModal({
-                          symbol: quickTicker.trim().toUpperCase(),
-                          interval: quickTimeframe,
-                          subtitle: `Preview ${quickTimeframe.toUpperCase()} bars · ${quickSignal}`,
-                        })
-                      }
-                    >
-                      <CandlestickChart className="h-3.5 w-3.5" />
-                      Bars
-                    </Button>
-                  </span>
-                  <Button
-                    type="button"
-                    onClick={handleQuickLaunchPaper}
-                    disabled={launchingQuick}
-                    className="flex-1 h-9 text-xs gap-1"
-                  >
-                    {launchingQuick ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Rocket className="h-3.5 w-3.5" />}
-                    Launch {quickTimeframe.toUpperCase()}
-                  </Button>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
+              ))}
+            </div>
+          </CardContent>
+        </Card>
+      </div>
 
-          {/* Clean 4-Card Summary (with optional toggle for all 6 horizons) */}
-          {stats && (
-            <div className="space-y-2.5">
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                <Card className="py-0">
-                  <CardContent className="p-3.5">
-                    <p className="text-xs text-muted-foreground">Virtual Trades</p>
-                    <p className="text-2xl font-bold tabular-nums mt-0.5">{stats.total_trades}</p>
-                    <p className="text-xs text-muted-foreground">{stats.active} active · {stats.expired} completed</p>
-                  </CardContent>
-                </Card>
+      {/* Pro Paper Order Ticket */}
+      <Card className="border-primary/25 bg-card/90 py-0">
+        <CardContent className="p-3.5 sm:p-4 space-y-3">
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
+              <PlusCircle className="h-4 w-4 text-primary" />
+              <span className="text-sm font-semibold">Paper Order Ticket</span>
+              <Badge variant="outline" className="text-[10px] font-mono">
+                Auto-computes 1.5× ATR SL &amp; Targets
+              </Badge>
+              {existingOpenForTicker && (
+                <Badge variant="outline" className="text-[10px] border-amber-500/45 bg-amber-500/10 text-amber-600 dark:text-amber-300">
+                  Already holding {existingOpenForTicker.ticker} ({existingOpenForTicker.direction})
+                </Badge>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <Link href="/recommendations" className="text-xs text-primary hover:underline">
+                Pick from Signals →
+              </Link>
+              <Button onClick={handleRefresh} disabled={refreshing} variant="outline" size="sm" className="h-7 text-xs gap-1">
+                {refreshing ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}
+                Sync LTP
+              </Button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+            {/* Ticker */}
+            <div className="sm:col-span-3">
+              <label className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground block mb-1">
+                Symbol
+              </label>
+              <TickerSearch
+                value={quickTicker}
+                onChange={(v) => setQuickTicker(v.toUpperCase())}
+                placeholder="RELIANCE, TCS, HAL..."
+                className="h-9 text-xs"
+                disabled={launchingQuick}
+              />
+            </div>
+
+            {/* Side */}
+            <div className="sm:col-span-2">
+              <label className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground block mb-1">
+                Side
+              </label>
+              <div className="grid grid-cols-2 gap-1 rounded-md border border-input p-0.5 bg-muted/30 h-9">
+                <button
+                  type="button"
+                  onClick={() => setQuickSignal("BUY")}
+                  className={`rounded text-xs font-semibold flex items-center justify-center gap-1 transition-colors ${
+                    quickSignal.includes("BUY")
+                      ? "bg-emerald-600 text-white shadow-xs"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  <TrendingUp className="h-3 w-3" /> BUY
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQuickSignal("SELL")}
+                  className={`rounded text-xs font-semibold flex items-center justify-center gap-1 transition-colors ${
+                    quickSignal.includes("SELL")
+                      ? "bg-rose-600 text-white shadow-xs"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  <TrendingDown className="h-3 w-3" /> SELL
+                </button>
+              </div>
+            </div>
+
+            {/* Capital / Qty */}
+            <div className="sm:col-span-2">
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  {sizingMode === "capital" ? "Capital (₹)" : "Shares"}
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setSizingMode((m) => (m === "capital" ? "shares" : "capital"))}
+                  className="text-[10px] font-mono text-primary hover:underline"
+                >
+                  {sizingMode === "capital" ? "Switch to Qty" : "Switch to ₹"}
+                </button>
+              </div>
+              {sizingMode === "capital" ? (
+                <Input
+                  type="number"
+                  min={1000}
+                  step={5000}
+                  value={capitalText}
+                  onChange={(e) => setCapitalText(e.target.value)}
+                  className="h-9 text-xs font-mono"
+                  disabled={launchingQuick}
+                />
+              ) : (
+                <Input
+                  type="number"
+                  min={1}
+                  step={1}
+                  value={sharesText}
+                  onChange={(e) => setSharesText(e.target.value)}
+                  className="h-9 text-xs font-mono"
+                  disabled={launchingQuick}
+                />
+              )}
+            </div>
+
+            {/* TF */}
+            <div className="sm:col-span-1">
+              <label className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground block mb-1">
+                TF
+              </label>
+              <select
+                aria-label="Trade timeframe"
+                value={quickTimeframe}
+                onChange={(e) => setQuickTimeframe(e.target.value as "1d" | "4h" | "2h")}
+                disabled={launchingQuick}
+                className="h-9 w-full rounded-md border border-input bg-background px-1.5 text-xs font-mono"
+              >
+                <option value="1d">1D</option>
+                <option value="4h">4H</option>
+                <option value="2h">2H</option>
+              </select>
+            </div>
+
+            {/* SL & T1 optional */}
+            <div className="sm:col-span-2 grid grid-cols-2 gap-1.5">
+              <div>
+                <label className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground block mb-1">
+                  SL (opt)
+                </label>
+                <Input
+                  type="number"
+                  placeholder="Auto"
+                  value={slText}
+                  onChange={(e) => setSlText(e.target.value)}
+                  className="h-9 text-xs font-mono"
+                  disabled={launchingQuick}
+                />
+              </div>
+              <div>
+                <label className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground block mb-1">
+                  T1 (opt)
+                </label>
+                <Input
+                  type="number"
+                  placeholder="Auto"
+                  value={t1Text}
+                  onChange={(e) => setT1Text(e.target.value)}
+                  className="h-9 text-xs font-mono"
+                  disabled={launchingQuick}
+                />
+              </div>
+            </div>
+
+            {/* Bars + Execute */}
+            <div className="sm:col-span-2 flex gap-1.5">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={!quickTicker.trim()}
+                className="h-9 px-2.5 text-xs gap-1"
+                title="Preview candlestick chart before placing paper order"
+                onClick={() =>
+                  setChartModal({
+                    symbol: quickTicker.trim().toUpperCase(),
+                    interval: quickTimeframe,
+                    subtitle: `Preview ${quickTimeframe.toUpperCase()} · ${quickSignal}`,
+                  })
+                }
+              >
+                <CandlestickChart className="h-3.5 w-3.5" />
+              </Button>
+              <Button
+                type="button"
+                onClick={handleQuickLaunchPaper}
+                disabled={launchingQuick}
+                className="flex-1 h-9 text-xs gap-1 font-semibold"
+              >
+                {launchingQuick ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Rocket className="h-3.5 w-3.5" />}
+                Open Trade
+              </Button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
+              <span className="text-muted-foreground">Presets:</span>
+              {[25000, 50000, 100000].map((amt) => (
+                <button
+                  key={amt}
+                  type="button"
+                  onClick={() => {
+                    setSizingMode("capital");
+                    setCapitalText(String(amt));
+                  }}
+                  className={`rounded border px-2 py-0.5 font-mono transition-colors ${
+                    sizingMode === "capital" && capitalText === String(amt)
+                      ? "border-primary bg-primary/10 text-primary font-semibold"
+                      : "border-border text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  ₹{(amt / 1000).toFixed(0)}k
+                </button>
+              ))}
+            </div>
+            <div className="w-full sm:w-64">
+              <Input
+                value={quickNotes}
+                onChange={(e) => setQuickNotes(e.target.value)}
+                placeholder="Optional thesis / setup note..."
+                className="h-7 text-xs"
+                disabled={launchingQuick}
+              />
+            </div>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Live Blotter & Positions Table */}
+      <Card className="overflow-hidden py-0">
+        <CardHeader className="px-4 py-3 border-b border-border/70 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
+              <CardTitle className="text-sm">Paper Trading Blotter</CardTitle>
+              <div className="inline-flex rounded-lg border border-border bg-muted/40 p-0.5 text-xs">
                 {(
                   [
-                    ["5-Day Outcome", p5],
-                    ["15-Day Outcome", p15],
-                    ["30-Day Outcome", p30],
+                    ["all", `All (${trades.length})`],
+                    ["active", `Active (${activeTradesCount})`],
+                    ["closed", `Closed (${closedTradesCount})`],
                   ] as const
-                ).map(([lbl, h]) => (
-                  <Card key={lbl} className={`py-0 ${(h?.count ?? 0) > 0 && (h?.win_rate ?? 0) >= 55 ? "border-emerald-500/40" : ""}`}>
-                    <CardContent className="p-3.5">
-                      <p className="text-xs text-muted-foreground">{lbl}</p>
-                      <p className={`text-xl font-bold tabular-nums mt-0.5 ${(h?.count ?? 0) > 0 && (h?.win_rate ?? 0) >= 55 ? "text-emerald-500" : ""}`}>
-                        {(h?.count ?? 0) > 0 ? `${h!.win_rate}% win` : "Pending"}
-                      </p>
-                      <p className="text-xs text-muted-foreground tabular-nums">
-                        {(h?.count ?? 0) > 0
-                          ? `Avg ${h!.avg_return >= 0 ? "+" : ""}${h!.avg_return}% (${h!.count} trades)`
-                          : "Awaiting elapsed days"}
-                      </p>
-                    </CardContent>
-                  </Card>
+                ).map(([k, lbl]) => (
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() => setStatusFilter(k)}
+                    className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
+                      statusFilter === k
+                        ? "bg-background text-foreground shadow-xs"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+
+              <div className="inline-flex rounded-lg border border-border bg-muted/40 p-0.5 text-xs">
+                {(["ALL", "LONG", "SHORT"] as const).map((df) => (
+                  <button
+                    key={df}
+                    type="button"
+                    onClick={() => setDirFilter(df)}
+                    className={`px-2 py-1 rounded-md font-mono text-[11px] transition-colors ${
+                      dirFilter === df
+                        ? "bg-background text-foreground font-semibold shadow-xs"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    {df}
+                  </button>
                 ))}
               </div>
             </div>
-          )}
 
-          {/* Stats by Strategy */}
-          {trades.length > 0 && (() => {
-            const byStrategy: Record<string, PaperTrade[]> = {};
-            trades.forEach((t) => {
-              const key = t.strategy || sourceConfig[t.source]?.label || t.source || "manual";
-              if (!byStrategy[key]) byStrategy[key] = [];
-              byStrategy[key].push(t);
-            });
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <div className="relative w-44">
+                <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 top-2" />
+                <Input
+                  value={searchText}
+                  onChange={(e) => setSearchText(e.target.value)}
+                  placeholder="Filter symbol / strategy..."
+                  className="h-7 pl-8 text-xs"
+                />
+              </div>
 
-            const statsPerStrategy = Object.entries(byStrategy).map(([strategy, list]) => {
-              const with5d = list.filter((t): t is PaperTrade & { pnl_5d_pct: number } => t.pnl_5d_pct != null);
-              if (with5d.length === 0) return { strategy, count: list.length, closed: 0, win_rate: null, avg: null };
-              const wins = with5d.filter((t) => t.pnl_5d_pct > 0).length;
-              const avg = with5d.reduce((s: number, t) => s + t.pnl_5d_pct, 0) / with5d.length;
-              return {
-                strategy,
-                count: list.length,
-                closed: with5d.length,
-                win_rate: Math.round(wins / with5d.length * 100),
-                avg: Math.round(avg * 100) / 100,
-              };
-            });
+              {selectedIds.size > 0 && (
+                <>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={bulkBusy}
+                    className="h-7 text-xs font-mono"
+                    onClick={() => void handleBulkClose()}
+                  >
+                    Exit Selected ({selectedIds.size})
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="destructive"
+                    disabled={bulkBusy}
+                    className="h-7 text-xs gap-1"
+                    onClick={() => void handleBulkDelete({ ids: Array.from(selectedIds) })}
+                  >
+                    <Trash2 className="h-3 w-3" /> Delete ({selectedIds.size})
+                  </Button>
+                </>
+              )}
 
-            const sortedStrategyStats = sortRows(statsPerStrategy, strategyStatsSort, (s, key) => {
-              switch (key) {
-                case "strategy": return s.strategy;
-                case "count": return s.count;
-                case "closed": return s.closed;
-                case "win_rate": return s.win_rate;
-                case "avg": return s.avg;
-                default: return null;
-              }
-            });
+              {closedTradesCount > 0 && (
+                confirmClearClosed ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="destructive"
+                    disabled={bulkBusy}
+                    className="h-7 text-xs"
+                    onClick={() => void handleBulkDelete({ status: "closed" })}
+                    onMouseLeave={() => setConfirmClearClosed(false)}
+                  >
+                    Confirm Clear {closedTradesCount}?
+                  </Button>
+                ) : (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 text-xs text-muted-foreground hover:text-rose-500"
+                    onClick={() => setConfirmClearClosed(true)}
+                  >
+                    Clear Closed
+                  </Button>
+                )
+              )}
 
-            return statsPerStrategy.length > 1 ? (
-              <Card>
-                <CardHeader className="pb-2">
-                  <CardTitle className="text-sm">Performance by Strategy (5-day horizon)</CardTitle>
-                </CardHeader>
-                <CardContent className="p-0">
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <SortableHead label="Strategy" sortKey="strategy" sort={strategyStatsSort} onSort={(k, d) => setStrategyStatsSort((p) => toggleSort(p, k, d))} />
-                        <SortableHead label="Total" sortKey="count" sort={strategyStatsSort} onSort={(k, d) => setStrategyStatsSort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
-                        <SortableHead label="Closed" sortKey="closed" sort={strategyStatsSort} onSort={(k, d) => setStrategyStatsSort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
-                        <SortableHead label="Win Rate" sortKey="win_rate" sort={strategyStatsSort} onSort={(k, d) => setStrategyStatsSort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
-                        <SortableHead label="Avg Return" sortKey="avg" sort={strategyStatsSort} onSort={(k, d) => setStrategyStatsSort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {sortedStrategyStats.map((s) => (
-                        <TableRow key={s.strategy}>
-                          <TableCell className="font-medium">{s.strategy}</TableCell>
-                          <TableCell className="text-right">{s.count}</TableCell>
-                          <TableCell className="text-right">{s.closed || 0}</TableCell>
-                          <TableCell className={`text-right font-semibold ${s.win_rate != null && s.win_rate >= 55 ? "text-green-600" : s.win_rate != null && s.win_rate < 45 ? "text-red-600" : ""}`}>
-                            {s.win_rate != null ? `${s.win_rate}%` : "—"}
-                          </TableCell>
-                          <TableCell className={`text-right ${s.avg == null ? "" : s.avg >= 0 ? "text-green-600" : "text-red-600"}`}>
-                            {s.avg != null ? `${s.avg >= 0 ? "+" : ""}${s.avg}%` : "—"}
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                </CardContent>
-              </Card>
-            ) : null;
-          })()}
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-7 text-xs"
+                onClick={() => setShowAllPaperHorizons((v) => !v)}
+              >
+                {showAllPaperHorizons ? "Hide +1D..+30D" : "+1D..+30D Grid"}
+              </Button>
+            </div>
+          </div>
+        </CardHeader>
 
-          {/* Trades table */}
-          {(() => {
-            const sortedTrades = sortRows(trades, paperSort, (t, key) => {
-              switch (key) {
-                case "entry_date": return t.entry_datetime || t.entry_date;
-                case "ticker": return t.ticker;
-                case "timeframe": return (t.timeframe || "1d").toUpperCase();
-                case "source": return t.source;
-                case "signal": return SIGNAL_RANK[t.signal || ""] ?? t.signal;
-                case "direction": return t.direction;
-                case "entry_price": return t.entry_price;
-                case "pnl_1d_pct": return t.pnl_1d_pct;
-                case "pnl_3d_pct": return t.pnl_3d_pct;
-                case "pnl_5d_pct": return t.pnl_5d_pct;
-                case "pnl_10d_pct": return t.pnl_10d_pct;
-                case "pnl_15d_pct": return t.pnl_15d_pct;
-                case "pnl_30d_pct": return t.pnl_30d_pct;
-                case "status": return t.status;
-                default: return null;
-              }
-            });
-            return (
-              <Card>
-                <CardHeader className="pb-2">
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <CardTitle className="text-sm">Paper Trades ({trades.length})</CardTitle>
-                    <div className="flex items-center gap-1.5">
-                      {paperSort && (
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="ghost"
-                          className="h-7 text-xs font-mono text-muted-foreground"
-                          onClick={() => setPaperSort(null)}
-                        >
-                          Clear Sort
-                        </Button>
-                      )}
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        className="h-7 text-xs"
-                        onClick={() => setShowAllPaperHorizons((v) => !v)}
-                      >
-                        {showAllPaperHorizons ? "Compact Columns (+5d/+15d/+30d)" : "Show All 6 Horizons (+1d..+30d)"}
-                      </Button>
-                    </div>
-                  </div>
-                </CardHeader>
-                <CardContent className="p-0">
-                  <div className="max-h-[500px] overflow-auto [&_[data-slot=table-container]]:overflow-visible">
-                    <Table>
-                      <TableHeader className="sticky top-0 z-10 bg-card shadow-[inset_0_-1px_0_hsl(var(--border))]">
-                        <TableRow>
-                          <TableHead className="w-6"></TableHead>
-                          <SortableHead label="Date" sortKey="entry_date" sort={paperSort} onSort={(k, d) => setPaperSort((p) => toggleSort(p, k, d))} defaultDir="desc" />
-                          <SortableHead label="Stock & TF" sortKey="ticker" sort={paperSort} onSort={(k, d) => setPaperSort((p) => toggleSort(p, k, d))} />
-                          <SortableHead label="Signal" sortKey="signal" sort={paperSort} onSort={(k, d) => setPaperSort((p) => toggleSort(p, k, d))} defaultDir="desc" />
-                          <SortableHead label="Strategies Fired" sortKey="source" sort={paperSort} onSort={(k, d) => setPaperSort((p) => toggleSort(p, k, d))} />
-                          <SortableHead label="Entry" sortKey="entry_price" sort={paperSort} onSort={(k, d) => setPaperSort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
-                          {showAllPaperHorizons && (
-                            <>
-                              <SortableHead label="+1d" sortKey="pnl_1d_pct" sort={paperSort} onSort={(k, d) => setPaperSort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
-                              <SortableHead label="+3d" sortKey="pnl_3d_pct" sort={paperSort} onSort={(k, d) => setPaperSort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
-                            </>
-                          )}
-                          <SortableHead label="+5d" sortKey="pnl_5d_pct" sort={paperSort} onSort={(k, d) => setPaperSort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
-                          {showAllPaperHorizons && (
-                            <SortableHead label="+10d" sortKey="pnl_10d_pct" sort={paperSort} onSort={(k, d) => setPaperSort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
-                          )}
-                          <SortableHead label="+15d" sortKey="pnl_15d_pct" sort={paperSort} onSort={(k, d) => setPaperSort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
-                          <SortableHead label="+30d" sortKey="pnl_30d_pct" sort={paperSort} onSort={(k, d) => setPaperSort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
-                          <SortableHead label="Status" sortKey="status" sort={paperSort} onSort={(k, d) => setPaperSort((p) => toggleSort(p, k, d))} />
-                          <TableHead className="text-right">Actions</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {loading ? (
-                          <TableRow><TableCell colSpan={showAllPaperHorizons ? 14 : 11} className="text-center py-6 text-muted-foreground">Loading...</TableCell></TableRow>
-                        ) : sortedTrades.length === 0 ? (
-                          <TableRow>
-                            <TableCell colSpan={showAllPaperHorizons ? 14 : 11} className="text-center py-8 text-muted-foreground">
-                              No paper trades yet. Launch a virtual trade above or click &quot;Paper&quot; on any stock in Live Signals.
-                            </TableCell>
-                          </TableRow>
-                        ) : sortedTrades.map((t) => (
-                          <PaperTradeRow
-                            key={t.id}
-                            t={t}
-                            showAllHorizons={showAllPaperHorizons}
-                            onClose={handleClose}
-                            onDelete={handleDelete}
-                            onInspectChart={(tr) =>
-                              setChartModal({
-                                symbol: tr.ticker,
-                                interval: tr.timeframe || "1d",
-                                subtitle: `${tr.entry_date} · ${(tr.timeframe || "1d").toUpperCase()} · ${tr.signal || tr.direction} @ ₹${tr.entry_price}`,
-                                tradePlan: {
-                                  entry: tr.entry_price,
-                                  stopLoss: tr.stop_loss,
-                                  target1: tr.target_1,
-                                  target2: tr.target_2,
-                                },
-                              })
-                            }
-                          />
-                        ))}
-                      </TableBody>
-                    </Table>
-                  </div>
-                </CardContent>
-              </Card>
-            );
-          })()}
+        <CardContent className="p-0">
+          <div className="max-h-[540px] overflow-auto [&_[data-slot=table-container]]:overflow-visible">
+            <Table>
+              <TableHeader className="sticky top-0 z-10 bg-card shadow-[inset_0_-1px_0_hsl(var(--border))]">
+                <TableRow>
+                  <TableHead className="w-8 pr-1">
+                    <input
+                      type="checkbox"
+                      checked={allVisibleSelected}
+                      onChange={toggleAllVisible}
+                      aria-label="Select all visible trades"
+                      className="h-3.5 w-3.5 rounded border-border accent-primary cursor-pointer"
+                    />
+                  </TableHead>
+                  <SortableHead label="Opened" sortKey="entry_date" sort={paperSort} onSort={(k, d) => setPaperSort((p) => toggleSort(p, k, d))} defaultDir="desc" />
+                  <SortableHead label="Symbol & Setup" sortKey="ticker" sort={paperSort} onSort={(k, d) => setPaperSort((p) => toggleSort(p, k, d))} />
+                  <SortableHead label="Size" sortKey="quantity" sort={paperSort} onSort={(k, d) => setPaperSort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
+                  <SortableHead label="Entry → LTP" sortKey="entry_price" sort={paperSort} onSort={(k, d) => setPaperSort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
+                  <SortableHead label="Live / Net P&L" sortKey="live_pnl" sort={paperSort} onSort={(k, d) => setPaperSort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
+                  <TableHead className="text-xs">SL / Target Range</TableHead>
+                  {showAllPaperHorizons && (
+                    <>
+                      <SortableHead label="+1d" sortKey="pnl_1d_pct" sort={paperSort} onSort={(k, d) => setPaperSort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
+                      <SortableHead label="+3d" sortKey="pnl_3d_pct" sort={paperSort} onSort={(k, d) => setPaperSort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
+                      <SortableHead label="+5d" sortKey="pnl_5d_pct" sort={paperSort} onSort={(k, d) => setPaperSort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
+                      <SortableHead label="+10d" sortKey="pnl_10d_pct" sort={paperSort} onSort={(k, d) => setPaperSort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
+                      <SortableHead label="+15d" sortKey="pnl_15d_pct" sort={paperSort} onSort={(k, d) => setPaperSort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
+                      <SortableHead label="+30d" sortKey="pnl_30d_pct" sort={paperSort} onSort={(k, d) => setPaperSort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
+                    </>
+                  )}
+                  <SortableHead label="Status" sortKey="status" sort={paperSort} onSort={(k, d) => setPaperSort((p) => toggleSort(p, k, d))} />
+                  <TableHead className="text-right text-xs">Actions</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {loading ? (
+                  [0, 1, 2, 3, 4].map((idx) => (
+                    <TableRow key={idx} className="animate-pulse">
+                      <TableCell colSpan={showAllPaperHorizons ? 15 : 10} className="py-3">
+                        <div className="h-5 rounded bg-muted/50 w-full" />
+                      </TableCell>
+                    </TableRow>
+                  ))
+                ) : sortedTrades.length === 0 ? (
+                  <TableRow>
+                    <TableCell colSpan={showAllPaperHorizons ? 15 : 10} className="text-center py-10 text-sm text-muted-foreground">
+                      {trades.length === 0
+                        ? "No paper trades yet. Place your first paper order above or launch one from Live Signals."
+                        : "No paper trades match the current filters."}
+                    </TableCell>
+                  </TableRow>
+                ) : (
+                  sortedTrades.map((t) => (
+                    <PaperTradeRow
+                      key={t.id}
+                      t={t}
+                      selected={selectedIds.has(t.id)}
+                      onToggleSelect={toggleOne}
+                      showAllHorizons={showAllPaperHorizons}
+                      closing={closingId === t.id}
+                      onClose={handleClose}
+                      onDelete={handleDelete}
+                      onInspectChart={(tr) =>
+                        setChartModal({
+                          symbol: tr.ticker,
+                          interval: tr.timeframe || "1d",
+                          subtitle: `${tr.entry_date} · ${(tr.timeframe || "1d").toUpperCase()} · ${tr.signal || tr.direction} @ ₹${tr.entry_price}`,
+                          tradePlan: {
+                            entry: tr.entry_price,
+                            stopLoss: tr.stop_loss,
+                            target1: tr.target_1,
+                            target2: tr.target_2,
+                          },
+                        })
+                      }
+                    />
+                  ))
+                )}
+              </TableBody>
+            </Table>
+          </div>
+        </CardContent>
+      </Card>
 
+      {/* Performance by Strategy (live MTM + settled P&L from Day 1) */}
+      {trades.length > 0 && (() => {
+        const byStrategy: Record<string, PaperTrade[]> = {};
+        trades.forEach((t) => {
+          const key = t.strategy || sourceConfig[t.source]?.label || t.source || "manual";
+          if (!byStrategy[key]) byStrategy[key] = [];
+          byStrategy[key].push(t);
+        });
+
+        const statsPerStrategy = Object.entries(byStrategy).map(([strategy, list]) => {
+          const withLive = list.map((t) => ({
+            pct: Number(t.live_pnl_pct ?? t.closed_pnl_pct ?? t.pnl_5d_pct ?? 0),
+            inr: Number(t.live_pnl_inr ?? 0),
+          }));
+          const wins = withLive.filter((x) => x.pct > 0).length;
+          const totalInr = withLive.reduce((s, x) => s + x.inr, 0);
+          const avgPct = withLive.reduce((s, x) => s + x.pct, 0) / Math.max(1, withLive.length);
+          const activeCnt = list.filter((t) => t.status === "active").length;
+          return {
+            strategy,
+            count: list.length,
+            activeCnt,
+            win_rate: Math.round((wins / Math.max(1, withLive.length)) * 100),
+            avg_pct: Math.round(avgPct * 100) / 100,
+            net_inr: Math.round(totalInr),
+          };
+        });
+
+        const sortedStrategyStats = sortRows(statsPerStrategy, strategyStatsSort, (s, key) => {
+          switch (key) {
+            case "strategy": return s.strategy;
+            case "count": return s.count;
+            case "active": return s.activeCnt;
+            case "win_rate": return s.win_rate;
+            case "avg": return s.avg_pct;
+            case "net_inr": return s.net_inr;
+            default: return null;
+          }
+        });
+
+        return statsPerStrategy.length > 1 ? (
+          <Card className="py-0 overflow-hidden">
+            <CardHeader className="px-4 py-2.5 border-b border-border/60">
+              <CardTitle className="text-sm">Strategy Attribution (Live + Closed P&amp;L)</CardTitle>
+            </CardHeader>
+            <CardContent className="p-0">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <SortableHead label="Strategy" sortKey="strategy" sort={strategyStatsSort} onSort={(k, d) => setStrategyStatsSort((p) => toggleSort(p, k, d))} />
+                    <SortableHead label="Trades" sortKey="count" sort={strategyStatsSort} onSort={(k, d) => setStrategyStatsSort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
+                    <SortableHead label="Active" sortKey="active" sort={strategyStatsSort} onSort={(k, d) => setStrategyStatsSort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
+                    <SortableHead label="Win %" sortKey="win_rate" sort={strategyStatsSort} onSort={(k, d) => setStrategyStatsSort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
+                    <SortableHead label="Avg %" sortKey="avg" sort={strategyStatsSort} onSort={(k, d) => setStrategyStatsSort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
+                    <SortableHead label="Net P&L" sortKey="net_inr" sort={strategyStatsSort} onSort={(k, d) => setStrategyStatsSort((p) => toggleSort(p, k, d))} align="right" defaultDir="desc" />
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {sortedStrategyStats.map((s) => (
+                    <TableRow key={s.strategy}>
+                      <TableCell className="font-medium text-xs sm:text-sm">{s.strategy}</TableCell>
+                      <TableCell className="text-right font-mono text-xs">{s.count}</TableCell>
+                      <TableCell className="text-right font-mono text-xs">{s.activeCnt}</TableCell>
+                      <TableCell className={`text-right font-mono text-xs font-semibold ${s.win_rate >= 55 ? "text-emerald-500" : s.win_rate < 45 ? "text-rose-500" : ""}`}>
+                        {s.win_rate}%
+                      </TableCell>
+                      <TableCell className={`text-right font-mono text-xs ${s.avg_pct >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
+                        {s.avg_pct >= 0 ? "+" : ""}{s.avg_pct}%
+                      </TableCell>
+                      <TableCell className={`text-right font-mono text-xs font-bold ${s.net_inr >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
+                        {s.net_inr >= 0 ? "+" : ""}{fmtInr(s.net_inr)}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </CardContent>
+          </Card>
+        ) : null;
+      })()}
     </div>
   );
 }

@@ -95,11 +95,11 @@ function BrandMark({ onClick }: { onClick?: () => void }) {
       onClick={onClick}
       className="flex items-center gap-2 rounded-lg shrink-0 focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"
     >
-      <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-primary shadow-xs" aria-hidden="true">
-        <TrendingUp className="h-4 w-4 text-primary-foreground" />
+      <div className="flex h-6 w-6 items-center justify-center rounded bg-primary shadow-xs" aria-hidden="true">
+        <TrendingUp className="h-3.5 w-3.5 text-primary-foreground" />
       </div>
-      <span className="font-semibold text-base tracking-tight leading-none">
-        Aqua<span className="text-primary">Pro</span>
+      <span className="font-bold text-sm tracking-tight leading-none font-mono">
+        AQUA<span className="text-primary">PRO</span>
       </span>
     </Link>
   );
@@ -158,8 +158,8 @@ export function Sidebar() {
 
   return (
     <>
-      <header className="fixed top-0 inset-x-0 z-50 h-14 bg-sidebar/95 backdrop-blur-md border-b border-sidebar-border">
-        <div className="h-full max-w-[1720px] mx-auto px-3 sm:px-5 flex items-center justify-between gap-2 xl:gap-4">
+      <header className="fixed top-0 inset-x-0 z-50 h-12 bg-sidebar/95 backdrop-blur-md border-b border-sidebar-border">
+        <div className="h-full max-w-[1720px] mx-auto px-2.5 sm:px-3.5 flex items-center justify-between gap-2 xl:gap-3">
           {/* Left: Mobile Drawer Trigger, Brand & Flat Primary Navigation */}
           <div className="flex items-center gap-2 xl:gap-3 min-w-0">
             <div className="flex items-center gap-2 shrink-0">
@@ -190,10 +190,10 @@ export function Sidebar() {
                     href={item.href}
                     aria-current={active ? "page" : undefined}
                     title={item.hint}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[13px] font-medium whitespace-nowrap transition-smooth ${
+                    className={`inline-flex items-center gap-1.5 px-2 py-1 rounded text-[11px] font-mono uppercase tracking-wide whitespace-nowrap transition-smooth ${
                       active
-                        ? "bg-accent text-accent-foreground border border-primary/25 shadow-xs"
-                        : "text-muted-foreground hover:text-foreground hover:bg-secondary/70"
+                        ? "bg-accent text-accent-foreground border border-primary/40 font-semibold"
+                        : "text-muted-foreground hover:text-foreground hover:bg-secondary/70 border border-transparent"
                     }`}
                   >
                     <ItemIcon className={`h-3.5 w-3.5 shrink-0 ${active ? "text-primary" : ""}`} aria-hidden="true" />
