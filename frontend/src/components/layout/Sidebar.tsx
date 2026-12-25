@@ -43,6 +43,12 @@ type NavItem = {
 
 const PRIMARY_LINKS: NavItem[] = [
   {
+    href: "/terminal",
+    label: "Market",
+    icon: TrendingUp,
+    hint: "Full multi-panel cockpit: chart, blotter, sectors & risk",
+  },
+  {
     href: "/",
     label: "Desk",
     icon: Home,
