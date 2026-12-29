@@ -59,3 +59,16 @@ def footprint_tape(
 ):
     """Return latest classified prints (Time & Sales) for a symbol."""
     return {"symbol": symbol.upper(), "tape": get_footprint_recorder().get_tape(symbol, limit=limit)}
+
+
+@router.get("/signal")
+def footprint_signal(
+    symbol: str = Query(..., min_length=1, max_length=32),
+    timeframe: str = Query("5m", description="1m | 5m | 15m"),
+):
+    """Return computed Order Flow / Footprint signal (bounded score adjustment for main recommender)."""
+    return {
+        "symbol": symbol.upper(),
+        "timeframe": timeframe,
+        **get_footprint_recorder().get_signal(symbol, timeframe=timeframe),
+    }

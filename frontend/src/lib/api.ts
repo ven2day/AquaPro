@@ -1374,6 +1374,28 @@ export interface FootprintStatusDTO {
   persisted_bars: number;
   last_error: string;
 }
+export interface FootprintAnalysisDTO {
+  available: boolean;
+  ohlcv_estimate?: boolean;
+  reason?: string;
+  signal: "STRONG BUY" | "BUY" | "NEUTRAL" | "SELL" | "STRONG SELL";
+  score_adjustment: number;
+  delta?: number;
+  delta_pct?: number;
+  total_bid_vol?: number;
+  total_ask_vol?: number;
+  total_vol?: number;
+  poc: number | null;
+  vah: number | null;
+  val: number | null;
+  buy_imbalances?: number;
+  sell_imbalances?: number;
+  absorption?: "buy" | "sell" | null;
+  divergence?: "bullish" | "bearish" | null;
+  cvd_trend?: "UP" | "DOWN" | "FLAT";
+  headline?: string;
+  bullets: string[];
+}
 export interface FootprintBarsResponse {
   symbol: string;
   timeframe: "1m" | "5m" | "15m";
@@ -1384,6 +1406,7 @@ export interface FootprintBarsResponse {
   ohlcv: FootprintOhlcvDTO[];
   footprint: FootprintBarDTO[];
   tape: FootprintTapeItemDTO[];
+  analysis?: FootprintAnalysisDTO;
   summary: {
     footprint_bars: number;
     ohlcv_bars: number;

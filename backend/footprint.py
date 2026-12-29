@@ -80,6 +80,298 @@ def _bar_bucket_time(ts_sec: int, interval_sec: int) -> int:
     return (ts_sec // interval_sec) * interval_sec
 
 
+def _compute_value_area_from_cells(
+    cells_by_price: dict[float, list[float]],
+    value_area_pct: float = 0.70,
+) -> tuple[float | None, float | None, float | None]:
+    """Return (poc, vah, val) covering `value_area_pct` of total volume around POC."""
+    if not cells_by_price:
+        return None, None, None
+    ordered = sorted(cells_by_price.items(), key=lambda kv: kv[0])
+    vols = [v[0] + v[1] for _, v in ordered]
+    total = sum(vols)
+    if total <= 0:
+        return None, None, None
+    poc_idx = max(range(len(ordered)), key=lambda i: vols[i])
+    lo = hi = poc_idx
+    covered = vols[poc_idx]
+    target = total * value_area_pct
+    while covered < target and (lo > 0 or hi < len(ordered) - 1):
+        up_v = vols[hi + 1] if hi + 1 < len(ordered) else -1.0
+        dn_v = vols[lo - 1] if lo - 1 >= 0 else -1.0
+        if up_v >= dn_v and hi + 1 < len(ordered):
+            hi += 1
+            covered += up_v
+        elif lo - 1 >= 0:
+            lo -= 1
+            covered += dn_v
+        else:
+            break
+    return round(ordered[poc_idx][0], 2), round(ordered[hi][0], 2), round(ordered[lo][0], 2)
+
+
+def compute_footprint_signal(
+    fp_bars: list[dict[str, Any]],
+    *,
+    min_bars: int = 3,
+    min_volume: float = 500.0,
+) -> dict[str, Any]:
+    """Compute a deterministic, bounded Order Flow signal from real recorded footprint bars.
+
+    Returns `available=False, score_adjustment=0.0` when insufficient real tick data exists,
+    so the main recommender never adds noise or fake orderflow scores.
+    """
+    n_bars = len(fp_bars)
+    total_bid = sum(float(b.get("bidVol") or 0.0) for b in fp_bars)
+    total_ask = sum(float(b.get("askVol") or 0.0) for b in fp_bars)
+    total_vol = total_bid + total_ask
+    if n_bars < min_bars or total_vol < min_volume:
+        return {
+            "available": False,
+            "reason": f"Need ≥{min_bars} live bars & ≥{int(min_volume)} shares (have {n_bars} bars, {int(total_vol)} shares).",
+            "signal": "NEUTRAL",
+            "score_adjustment": 0.0,
+            "delta": round(total_ask - total_bid, 2),
+            "delta_pct": round(((total_ask - total_bid) / total_vol * 100.0), 1) if total_vol > 0 else 0.0,
+            "total_bid_vol": round(total_bid, 2),
+            "total_ask_vol": round(total_ask, 2),
+            "total_vol": round(total_vol, 2),
+            "poc": None,
+            "vah": None,
+            "val": None,
+            "buy_imbalances": 0,
+            "sell_imbalances": 0,
+            "absorption": None,
+            "divergence": None,
+            "cvd_trend": "FLAT",
+            "headline": "Insufficient live orderflow",
+            "bullets": [
+                "No real intraday Bid×Ask footprint data yet for this symbol.",
+                "Main signal score uses daily/intraday technicals only (0.00 orderflow adjustment).",
+                "Arm Record Live and wait for NSE market hours (09:15–15:30 IST).",
+            ],
+        }
+
+    # Aggregate price profile + diagonal imbalances across recent bars
+    merged_cells: dict[float, list[float]] = {}
+    buy_imb = 0
+    sell_imb = 0
+    for b in fp_bars:
+        cells = sorted(b.get("cells") or [], key=lambda c: float(c.get("price") or 0.0))
+        for c in cells:
+            p = float(c.get("price") or 0.0)
+            slot = merged_cells.get(p)
+            if slot is None:
+                slot = [0.0, 0.0]
+                merged_cells[p] = slot
+            slot[0] += float(c.get("bidVol") or 0.0)
+            slot[1] += float(c.get("askVol") or 0.0)
+        for i in range(len(cells)):
+            ask_p = float(cells[i].get("askVol") or 0.0)
+            bid_p = float(cells[i].get("bidVol") or 0.0)
+            if i > 0:
+                bid_below = float(cells[i - 1].get("bidVol") or 0.0)
+                if ask_p >= 20 and ask_p >= max(1.0, bid_below) * 3.0:
+                    buy_imb += 1
+            if i + 1 < len(cells):
+                ask_above = float(cells[i + 1].get("askVol") or 0.0)
+                if bid_p >= 20 and bid_p >= max(1.0, ask_above) * 3.0:
+                    sell_imb += 1
+
+    poc, vah, val = _compute_value_area_from_cells(merged_cells, 0.70)
+    delta = total_ask - total_bid
+    delta_pct = (delta / total_vol) * 100.0
+
+    # CVD trend comparing second half vs first half
+    deltas = [float(b.get("delta") or 0.0) for b in fp_bars]
+    half = max(1, len(deltas) // 2)
+    early_d = sum(deltas[:half])
+    late_d = sum(deltas[-half:])
+    cvd_trend = "UP" if late_d > early_d + 0.02 * total_vol else ("DOWN" if late_d < early_d - 0.02 * total_vol else "FLAT")
+
+    # Absorption & Delta Divergence on latest bar
+    last_bar = fp_bars[-1]
+    prev_bar = fp_bars[-2]
+    last_chg = float(last_bar.get("close") or 0.0) - float(last_bar.get("open") or 0.0)
+    last_delta = float(last_bar.get("delta") or 0.0)
+    last_vol = max(1.0, float(last_bar.get("volume") or 1.0))
+    avg_vol = max(1.0, total_vol / n_bars)
+
+    absorption: str | None = None
+    if last_vol >= avg_vol * 1.4 and abs(last_chg) / max(1.0, float(last_bar.get("open") or 1.0)) < 0.0025:
+        if float(last_bar.get("bidVol") or 0.0) > float(last_bar.get("askVol") or 0.0) * 1.25:
+            absorption = "buy"   # heavy selling absorbed without price falling
+        elif float(last_bar.get("askVol") or 0.0) > float(last_bar.get("bidVol") or 0.0) * 1.25:
+            absorption = "sell"  # heavy buying absorbed without price rising
+
+    divergence: str | None = None
+    if float(last_bar.get("low") or 0.0) < float(prev_bar.get("low") or 0.0) and last_delta > 0:
+        divergence = "bullish"
+    elif float(last_bar.get("high") or 0.0) > float(prev_bar.get("high") or 0.0) and last_delta < 0:
+        divergence = "bearish"
+
+    # Bounded score adjustment (-0.75 to +0.75) for the main recommender
+    raw_adj = 0.0
+    bullets: list[str] = []
+    if delta_pct >= 12.0:
+        raw_adj += 0.35
+        bullets.append(f"Aggressive buyers dominate (+{delta_pct:.1f}% net delta).")
+    elif delta_pct >= 5.0:
+        raw_adj += 0.20
+        bullets.append(f"Moderate net buying pressure (+{delta_pct:.1f}% delta).")
+    elif delta_pct <= -12.0:
+        raw_adj -= 0.35
+        bullets.append(f"Aggressive sellers dominate ({delta_pct:.1f}% net delta).")
+    elif delta_pct <= -5.0:
+        raw_adj -= 0.20
+        bullets.append(f"Moderate net selling pressure ({delta_pct:.1f}% delta).")
+    else:
+        bullets.append(f"Balanced two-way orderflow ({delta_pct:+.1f}% delta).")
+
+    if buy_imb > sell_imb + 1:
+        raw_adj += 0.20
+        bullets.append(f"Buy imbalances outnumber sell imbalances ({buy_imb} vs {sell_imb}).")
+    elif sell_imb > buy_imb + 1:
+        raw_adj -= 0.20
+        bullets.append(f"Sell imbalances outnumber buy imbalances ({sell_imb} vs {buy_imb}).")
+
+    if absorption == "buy":
+        raw_adj += 0.20
+        bullets.append("Possible buy absorption: heavy selling failed to push price down.")
+    elif absorption == "sell":
+        raw_adj -= 0.20
+        bullets.append("Possible sell absorption: heavy buying failed to push price up.")
+
+    if divergence == "bullish":
+        raw_adj += 0.15
+        bullets.append("Bullish delta divergence: new low printed with positive delta.")
+    elif divergence == "bearish":
+        raw_adj -= 0.15
+        bullets.append("Bearish delta divergence: new high printed with negative delta.")
+
+    if poc is not None:
+        bullets.append(f"POC at ₹{poc:.2f} (Value Area: ₹{val:.2f} – ₹{vah:.2f}).")
+
+    score_adj = round(max(-0.75, min(0.75, raw_adj)), 2)
+    if score_adj >= 0.50:
+        sig = "STRONG BUY"
+    elif score_adj >= 0.20:
+        sig = "BUY"
+    elif score_adj <= -0.50:
+        sig = "STRONG SELL"
+    elif score_adj <= -0.20:
+        sig = "SELL"
+    else:
+        sig = "NEUTRAL"
+
+    return {
+        "available": True,
+        "reason": "",
+        "signal": sig,
+        "score_adjustment": score_adj,
+        "delta": round(delta, 2),
+        "delta_pct": round(delta_pct, 1),
+        "total_bid_vol": round(total_bid, 2),
+        "total_ask_vol": round(total_ask, 2),
+        "total_vol": round(total_vol, 2),
+        "poc": poc,
+        "vah": vah,
+        "val": val,
+        "buy_imbalances": buy_imb,
+        "sell_imbalances": sell_imb,
+        "absorption": absorption,
+        "divergence": divergence,
+        "cvd_trend": cvd_trend,
+        "headline": f"{sig} · Δ {delta_pct:+.1f}% · POC ₹{poc:.2f}" if poc is not None else f"{sig} · Δ {delta_pct:+.1f}%",
+        "bullets": bullets,
+    }
+
+
+def compute_ohlcv_profile_summary(ohlcv_bars: list[dict[str, Any]], row_size: float) -> dict[str, Any]:
+    """Plain-English session Volume Profile readout when live Bid×Ask ticks aren't recorded yet."""
+    if not ohlcv_bars:
+        return {
+            "available": False,
+            "reason": "No candles available.",
+            "signal": "NEUTRAL",
+            "score_adjustment": 0.0,
+            "poc": None,
+            "vah": None,
+            "val": None,
+            "bullets": ["No market bars loaded for this symbol."],
+        }
+    merged: dict[float, list[float]] = {}
+    step = row_size if row_size > 0 else 0.5
+    up_vol = 0.0
+    dn_vol = 0.0
+    for b in ohlcv_bars:
+        o, h, l, c, v = float(b["open"]), float(b["high"]), float(b["low"]), float(b["close"]), float(b.get("volume") or 0.0)
+        if v <= 0:
+            continue
+        is_up = c >= o
+        if is_up:
+            up_vol += v
+        else:
+            dn_vol += v
+        lo_b = bucket_price(l, step)
+        hi_b = bucket_price(h, step)
+        n_steps = max(1, min(60, int(round((hi_b - lo_b) / step)) + 1))
+        per = v / n_steps
+        for k in range(n_steps):
+            px = round(lo_b + k * step, 4)
+            slot = merged.get(px)
+            if slot is None:
+                slot = [0.0, 0.0]
+                merged[px] = slot
+            if is_up:
+                slot[1] += per
+            else:
+                slot[0] += per
+
+    poc, vah, val = _compute_value_area_from_cells(merged, 0.70)
+    last_c = float(ohlcv_bars[-1]["close"])
+    tot = up_vol + dn_vol
+    dpct = ((up_vol - dn_vol) / tot * 100.0) if tot > 0 else 0.0
+    pos_txt = (
+        f"above Value Area High (₹{vah:.2f}) — buyers holding control"
+        if (vah is not None and last_c > vah)
+        else (
+            f"below Value Area Low (₹{val:.2f}) — sellers holding control"
+            if (val is not None and last_c < val)
+            else f"inside Value Area (₹{val:.2f}–₹{vah:.2f}) — balanced / mean-reverting"
+            if (val is not None and vah is not None)
+            else "waiting for volume distribution"
+        )
+    )
+    bias = "BUY" if (vah is not None and last_c > vah and dpct > 5) else ("SELL" if (val is not None and last_c < val and dpct < -5) else "NEUTRAL")
+    return {
+        "available": False,
+        "ohlcv_estimate": True,
+        "reason": "OHLCV Volume Profile estimate (no live Bid×Ask ticks recorded yet).",
+        "signal": bias,
+        "score_adjustment": 0.0,
+        "delta": round(up_vol - dn_vol, 2),
+        "delta_pct": round(dpct, 1),
+        "total_bid_vol": round(dn_vol, 2),
+        "total_ask_vol": round(up_vol, 2),
+        "total_vol": round(tot, 2),
+        "poc": poc,
+        "vah": vah,
+        "val": val,
+        "buy_imbalances": 0,
+        "sell_imbalances": 0,
+        "absorption": None,
+        "divergence": None,
+        "cvd_trend": "FLAT",
+        "headline": f"OHLCV Profile · POC ₹{poc:.2f} · Est. Δ {dpct:+.1f}%" if poc is not None else "OHLCV Profile",
+        "bullets": [
+            f"Last close ₹{last_c:.2f} is {pos_txt}.",
+            f"Estimated bar-direction volume split: {dpct:+.1f}% (not true Bid×Ask tick flow).",
+            "Main signal score adds 0.00 until real live ticks are recorded during 09:15–15:30 IST.",
+        ],
+    }
+
+
 def _load_persisted_symbols() -> list[str]:
     try:
         raw = get_setting(_SETTINGS_KEY)
@@ -311,11 +603,22 @@ class FootprintRecorder:
         self._prev_side[sym] = side
         return side
 
-    def on_tick(self, tick: dict[str, Any]) -> None:
-        """Process one tick from `DhanLiveFeedHub` synchronously."""
+    def on_tick(self, tick: dict[str, Any], *, allow_closed: bool = False) -> None:
+        """Process one tick from `DhanLiveFeedHub` synchronously.
+
+        Drops stale after-hours snapshots & REST poll replays so `footprint_bars` only stores
+        real executed NSE market-hours order flow.
+        """
         sym = _clean_sym(tick.get("symbol") or "")
         if not sym:
             return
+        source = str(tick.get("source") or "dhan_ws_full")
+        if source == "dhan_rest" and not allow_closed:
+            # REST quote polling repeats frozen closing snapshots with synthetic ltt timestamps.
+            return
+        if not allow_closed and source != "test" and not is_nse_open():
+            return
+
         ltp = float(tick.get("ltp") or 0.0)
         if ltp <= 0 or not math.isfinite(ltp):
             return
@@ -329,7 +632,6 @@ class FootprintRecorder:
         ltq = max(0, int(tick.get("ltq") or 0))
         best_bid = float(tick.get("best_bid") or 0.0)
         best_ask = float(tick.get("best_ask") or 0.0)
-        source = str(tick.get("source") or "dhan_ws_full")
 
         should_flush = False
         with self._lock:
@@ -351,9 +653,8 @@ class FootprintRecorder:
             if cum_vol > prev_vol and prev_vol > 0:
                 delta_vol = cum_vol - prev_vol
             elif cum_vol < prev_vol and cum_vol > 0:
-                # Feed reset (e.g., new session)
-                delta_vol = ltq
-            elif ltq > 0 and (now_sec != prev_ltt or ltp != prev_px):
+                delta_vol = 0
+            elif source in ("dhan_ws_full", "test") and ltq > 0 and (now_sec > prev_ltt or ltp != prev_px):
                 delta_vol = ltq
 
             if cum_vol > 0:
@@ -614,13 +915,19 @@ class FootprintRecorder:
                 b["cells"] = self._rebucket_cells(b["cells"], eff_row_size)
                 b["rowSize"] = eff_row_size
 
-        # Determine honest data mode
+        # Determine honest data mode & orderflow signal analysis
         if fp_bars and len(fp_bars) >= 3:
             data_mode = "live_recorded"
         elif fp_bars:
             data_mode = "hybrid"
         else:
             data_mode = "ohlcv_fallback"
+
+        analysis = (
+            compute_footprint_signal(fp_bars)
+            if fp_bars
+            else compute_ohlcv_profile_summary(ohlcv_bars, eff_row_size)
+        )
 
         total_bid = round(sum(float(b["bidVol"]) for b in fp_bars), 2)
         total_ask = round(sum(float(b["askVol"]) for b in fp_bars), 2)
@@ -637,6 +944,7 @@ class FootprintRecorder:
             "ohlcv": ohlcv_bars,
             "footprint": fp_bars,
             "tape": self.get_tape(sym, limit=60),
+            "analysis": analysis,
             "summary": {
                 "footprint_bars": len(fp_bars),
                 "ohlcv_bars": len(ohlcv_bars),
@@ -647,6 +955,51 @@ class FootprintRecorder:
             },
             "status": self.status(),
         }
+
+    def get_signal(self, symbol: str, timeframe: str = "5m", limit: int = 24) -> dict[str, Any]:
+        """Fast DB/RAM-only Order Flow signal lookup for the main recommender (no network calls)."""
+        sym = _clean_sym(symbol)
+        tf = _normalize_tf(timeframe)
+        fp_map: dict[int, dict[str, Any]] = {}
+        try:
+            ensure_db()
+            with get_db() as conn:
+                rows = conn.execute(
+                    """SELECT bar_time, open, high, low, close, volume, bid_vol, ask_vol,
+                              delta, min_delta, max_delta, trade_count, row_size, cells_json, source
+                       FROM footprint_bars
+                       WHERE symbol = ? AND timeframe = ?
+                       ORDER BY bar_time DESC
+                       LIMIT ?""",
+                    (sym, tf, max(3, min(120, int(limit)))),
+                ).fetchall()
+            for r in reversed(rows):
+                if str(r["source"] or "") == "dhan_rest":
+                    continue
+                try:
+                    cells = json.loads(r["cells_json"] or "[]")
+                except Exception:
+                    cells = []
+                fp_map[int(r["bar_time"])] = {
+                    "time": int(r["bar_time"]),
+                    "open": float(r["open"]),
+                    "high": float(r["high"]),
+                    "low": float(r["low"]),
+                    "close": float(r["close"]),
+                    "volume": float(r["volume"]),
+                    "bidVol": float(r["bid_vol"]),
+                    "askVol": float(r["ask_vol"]),
+                    "delta": float(r["delta"]),
+                    "cells": cells,
+                }
+        except Exception:
+            pass
+        with self._lock:
+            for (b_sym, b_tf, b_time), state in self._bars.items():
+                if b_sym == sym and b_tf == tf and state.source != "dhan_rest":
+                    fp_map[b_time] = state.to_openalgo_bar()
+        fp_bars = [fp_map[k] for k in sorted(fp_map.keys())][-limit:]
+        return compute_footprint_signal(fp_bars)
 
 
 _RECORDER = FootprintRecorder()

@@ -555,11 +555,32 @@ def _analyze_stock(
             score += weights["uptrend_strong"]
             signals.append({"type": "Strong Uptrend", "direction": "BULLISH", "value": "Price > 50 SMA > 100 SMA", "weight": weights["uptrend_strong"]})
 
+        # === LIVE ORDERFLOW / FOOTPRINT SIGNAL (when real DhanHQ live bars exist) ===
+        footprint_signal: dict | None = None
+        if include_forming:
+            try:
+                from backend.footprint import get_footprint_recorder
+
+                fp_sig = get_footprint_recorder().get_signal(ticker, timeframe="5m")
+                footprint_signal = fp_sig
+                adj = float(fp_sig.get("score_adjustment") or 0.0)
+                if fp_sig.get("available") and abs(adj) > 0.0:
+                    score += adj
+                    signals.append({
+                        "type": "Order Flow (Footprint)",
+                        "direction": "BULLISH" if adj > 0 else "BEARISH",
+                        "value": str(fp_sig.get("headline") or ""),
+                        "weight": round(adj, 2),
+                    })
+            except Exception:
+                footprint_signal = None
+
         # Separate Short-Term (1-15d breakout/volume/swing) vs Long-Term (positional trend) scores
         st_types = {
             "Gap Up (Held)", "Gap Up (Filled)", "Gap Down (Filled - Reversal)",
             "Volume Spike (Bullish)", "Breakout (Volume Confirmed)",
             "Breakout (Weak Volume)", "Near Major Support", "RSI Oversold",
+            "Order Flow (Footprint)",
         }
         lt_types = {"Strong Uptrend", "Positional Golden Stack", "Cyclical (Bullish Month)", "Near Major Support"}
         short_term_score = round(sum(s["weight"] for s in signals if s["type"] in st_types), 2)
@@ -762,6 +783,7 @@ def _analyze_stock(
             "signals": signals,
             "strategy_tags": strategy_tags,
             "plain_summary": plain_summary,
+            "footprint_signal": footprint_signal,
             "bullish_signal_count": len(bullish_signals),
             "bearish_signal_count": len(bearish_signals),
             "near_support": round(recent_low, 2),

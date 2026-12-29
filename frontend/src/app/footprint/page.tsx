@@ -107,12 +107,20 @@ export default function FootprintPage() {
 
   const chartHostRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<Chart | null>(null);
+  const candleSeriesRef = useRef<ReturnType<Chart["addSeries"]> | null>(null);
   const fpRef = useRef<Footprint | null>(null);
   const vpRef = useRef<VolumeProfile | null>(null);
   const modeRef = useRef<"footprint" | "ohlcv" | null>(null);
 
-  const hasFootprint = (data?.footprint?.length ?? 0) > 0;
+  const hasRenderableFootprint = useMemo(() => {
+    const bars = data?.footprint ?? [];
+    if (bars.length >= 2) return true;
+    if (bars.length === 1 && bars[0].high > bars[0].low && bars[0].volume > 0) return true;
+    return false;
+  }, [data]);
+  const hasFootprint = hasRenderableFootprint;
   const activeThemeName: FootprintThemeName = isDark ? fpTheme : "daylight";
+  const analysis = data?.analysis;
 
   const loadData = useCallback(
     async (silent = false) => {
@@ -186,13 +194,36 @@ export default function FootprintPage() {
     const el = chartHostRef.current;
     if (!el || !data) return;
 
-    const wantMode: "footprint" | "ohlcv" = data.footprint.length > 0 ? "footprint" : "ohlcv";
+    const wantMode: "footprint" | "ohlcv" = hasRenderableFootprint ? "footprint" : "ohlcv";
+    const seriesBars = wantMode === "footprint"
+      ? data.footprint.map((b) => ({
+          time: b.time,
+          open: b.open,
+          high: b.high === b.low ? b.high + (data.row_size || 0.5) : b.high,
+          low: b.high === b.low ? b.low - (data.row_size || 0.5) : b.low,
+          close: b.close,
+          volume: b.volume,
+        }))
+      : data.ohlcv;
 
-    // Rebuild chart cleanly when switching theme mode or chart mode (footprint vs OHLCV fallback)
+    if (seriesBars.length === 0) {
+      if (chartRef.current) {
+        chartRef.current.destroy();
+        chartRef.current = null;
+        candleSeriesRef.current = null;
+        fpRef.current = null;
+        vpRef.current = null;
+        modeRef.current = null;
+      }
+      return;
+    }
+
+    // Rebuild chart cleanly when switching chart mode (footprint vs OHLCV fallback)
     if (!chartRef.current || modeRef.current !== wantMode) {
       if (chartRef.current) {
         chartRef.current.destroy();
         chartRef.current = null;
+        candleSeriesRef.current = null;
         fpRef.current = null;
         vpRef.current = null;
       }
@@ -201,7 +232,7 @@ export default function FootprintPage() {
         theme: isDark ? darkTheme : lightTheme,
         timeScale: {
           barSpacing: wantMode === "footprint" ? 96 : 10,
-          minBarSpacing: wantMode === "footprint" ? 18 : 2,
+          minBarSpacing: wantMode === "footprint" ? 28 : 2,
           maxBarSpacing: wantMode === "footprint" ? 220 : 80,
           rightOffset: 4,
         },
@@ -209,11 +240,17 @@ export default function FootprintPage() {
       });
       chartRef.current = chart;
       modeRef.current = wantMode;
+      candleSeriesRef.current = chart.addSeries("candlestick");
     } else {
       chartRef.current.setTheme(isDark ? darkTheme : lightTheme);
     }
 
     const chart = chartRef.current;
+    // Always keep the primary candlestick series populated so the Y-axis stays anchored to real ₹ prices
+    if (candleSeriesRef.current) {
+      candleSeriesRef.current.setData(seriesBars);
+    }
+
     if (wantMode === "footprint") {
       if (vpRef.current) {
         chart.removePrimitive(vpRef.current);
@@ -234,8 +271,7 @@ export default function FootprintPage() {
           showVisibleProfile,
           showDeltaLabels: true,
           markDivergence: true,
-          statsRows: ["volume", "delta", "deltaPct", "cvd"],
-          statsPosition: "bottom",
+          statsRows: [],
           formingLastBar: true,
           timezone: "Asia/Kolkata",
         });
@@ -252,6 +288,7 @@ export default function FootprintPage() {
           showZones,
           showUnfinishedAuctions: showAuctions,
           showVisibleProfile,
+          statsRows: [],
         });
       }
       fpRef.current.setBars(data.footprint);
@@ -261,8 +298,6 @@ export default function FootprintPage() {
         chart.removePrimitive(fpRef.current);
         fpRef.current = null;
       }
-      const candleSeries = chart.addSeries("candlestick");
-      candleSeries.setData(data.ohlcv);
       if (data.ohlcv.length > 0 && showVisibleProfile) {
         const vpResult = computeVolumeProfileSessions(data.ohlcv, {
           tickSize: data.row_size || 0.5,
@@ -295,6 +330,7 @@ export default function FootprintPage() {
     }
   }, [
     data,
+    hasRenderableFootprint,
     isDark,
     displayMode,
     cellStyle,
@@ -576,10 +612,15 @@ export default function FootprintPage() {
             )}
           </CardHeader>
           <CardContent className="p-0 relative">
-            <div ref={chartHostRef} className="w-full h-[560px]" />
+            <div ref={chartHostRef} className="w-full h-[520px]" />
             {loading && !data && (
               <div className="absolute inset-0 flex items-center justify-center bg-background/70">
                 <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+              </div>
+            )}
+            {!loading && data && data.ohlcv.length === 0 && !hasRenderableFootprint && (
+              <div className="absolute inset-0 flex items-center justify-center bg-background/80 text-xs font-mono text-muted-foreground px-4 text-center">
+                No intraday bars cached for {symbol} ({timeframe}) yet. Check DhanHQ connection or switch symbol/timeframe.
               </div>
             )}
           </CardContent>
@@ -687,6 +728,113 @@ export default function FootprintPage() {
             </CardContent>
           </Card>
         </div>
+      </div>
+
+      {/* Live What-This-Means Readout + Cheat-Sheet */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-3.5">
+        <Card className="xl:col-span-7 py-0">
+          <CardHeader className="px-4 py-2.5 border-b border-border/70 flex flex-row items-center justify-between gap-2 flex-wrap">
+            <CardTitle className="text-xs font-mono uppercase tracking-wider">
+              What This Chart Means ({symbol})
+            </CardTitle>
+            <div className="flex items-center gap-2">
+              <Badge
+                variant="outline"
+                className={`text-[10px] font-mono ${
+                  analysis?.signal?.includes("BUY")
+                    ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-600 dark:text-emerald-300"
+                    : analysis?.signal?.includes("SELL")
+                      ? "border-rose-500/40 bg-rose-500/15 text-rose-600 dark:text-rose-300"
+                      : "text-muted-foreground"
+                }`}
+              >
+                {analysis?.signal || "NEUTRAL"}
+              </Badge>
+              <span className="text-[11px] font-mono text-muted-foreground">
+                Main Signal Impact:{" "}
+                <strong
+                  className={
+                    (analysis?.score_adjustment ?? 0) > 0
+                      ? "text-emerald-600 dark:text-emerald-400"
+                      : (analysis?.score_adjustment ?? 0) < 0
+                        ? "text-rose-600 dark:text-rose-400"
+                        : "text-foreground"
+                  }
+                >
+                  {(analysis?.score_adjustment ?? 0) > 0 ? "+" : ""}
+                  {(analysis?.score_adjustment ?? 0).toFixed(2)}
+                </strong>
+              </span>
+            </div>
+          </CardHeader>
+          <CardContent className="p-3.5 space-y-3 text-xs">
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 font-mono text-[11px]">
+              <div className="rounded border border-border/70 bg-muted/30 px-2.5 py-1.5">
+                <div className="text-[10px] text-muted-foreground">POC</div>
+                <div className="font-semibold">
+                  {analysis?.poc != null ? `₹${analysis.poc.toFixed(2)}` : "—"}
+                </div>
+              </div>
+              <div className="rounded border border-border/70 bg-muted/30 px-2.5 py-1.5">
+                <div className="text-[10px] text-muted-foreground">VAH</div>
+                <div className="font-semibold">
+                  {analysis?.vah != null ? `₹${analysis.vah.toFixed(2)}` : "—"}
+                </div>
+              </div>
+              <div className="rounded border border-border/70 bg-muted/30 px-2.5 py-1.5">
+                <div className="text-[10px] text-muted-foreground">VAL</div>
+                <div className="font-semibold">
+                  {analysis?.val != null ? `₹${analysis.val.toFixed(2)}` : "—"}
+                </div>
+              </div>
+              <div className="rounded border border-border/70 bg-muted/30 px-2.5 py-1.5">
+                <div className="text-[10px] text-muted-foreground">Net Δ %</div>
+                <div
+                  className={`font-semibold ${
+                    (analysis?.delta_pct ?? 0) > 0
+                      ? "text-emerald-600 dark:text-emerald-400"
+                      : (analysis?.delta_pct ?? 0) < 0
+                        ? "text-rose-600 dark:text-rose-400"
+                        : ""
+                  }`}
+                >
+                  {(analysis?.delta_pct ?? 0) > 0 ? "+" : ""}
+                  {(analysis?.delta_pct ?? 0).toFixed(1)}%
+                </div>
+              </div>
+              <div className="rounded border border-border/70 bg-muted/30 px-2.5 py-1.5">
+                <div className="text-[10px] text-muted-foreground">Imbalances</div>
+                <div className="font-semibold">
+                  <span className="text-emerald-500">{analysis?.buy_imbalances ?? 0}B</span>
+                  {" / "}
+                  <span className="text-rose-500">{analysis?.sell_imbalances ?? 0}S</span>
+                </div>
+              </div>
+            </div>
+            <ul className="space-y-1 text-muted-foreground list-disc pl-4">
+              {(analysis?.bullets ?? ["Load a symbol to compute orderflow interpretation."]).map((line, i) => (
+                <li key={i}>{line}</li>
+              ))}
+            </ul>
+          </CardContent>
+        </Card>
+
+        <Card className="xl:col-span-5 py-0">
+          <CardHeader className="px-4 py-2.5 border-b border-border/70">
+            <CardTitle className="text-xs font-mono uppercase tracking-wider">
+              Quick Guide (How to Read This)
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="p-3.5 text-[11px] space-y-1.5 text-muted-foreground">
+            <div><strong className="text-foreground">Bid × Ask:</strong> Left = aggressive sellers hitting bid (red). Right = aggressive buyers lifting ask (green).</div>
+            <div><strong className="text-foreground">Delta (Δ):</strong> Buy volume minus Sell volume. Positive = buyers in control; negative = sellers in control.</div>
+            <div><strong className="text-foreground">POC:</strong> Point of Control — heaviest-traded price (acts like a magnet / pivot).</div>
+            <div><strong className="text-foreground">VA (VAH / VAL):</strong> Price band holding 70% of volume. Above VAH = bullish acceptance; below VAL = bearish.</div>
+            <div><strong className="text-foreground">Imbalance / Zones:</strong> One side dominates by 3×+ diagonally across stacked prices — marks real institutional urgency.</div>
+            <div><strong className="text-foreground">Absorption:</strong> Huge volume traded near high/low without price moving — hidden limit wall soaking orders.</div>
+            <div><strong className="text-foreground">Main Signal Link:</strong> When ≥3 live bars &amp; ≥500 shares are recorded, this feeds directly into <span className="font-mono">/recommendations</span> (±0.75 weight).</div>
+          </CardContent>
+        </Card>
       </div>
     </div>
   );

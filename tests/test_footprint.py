@@ -98,12 +98,14 @@ def test_footprint_recorder_quote_rule_persistence_and_api(tmp_path, monkeypatch
     rec = FootprintRecorder()
     base_ts = 1767000000
 
-    # Baseline tick sets initial cumulative volume & day
-    rec.on_tick({"symbol": "RELIANCE", "ltp": 1250.0, "volume": 1000, "ltq": 10, "ltt": base_ts, "best_bid": 1249.5, "best_ask": 1250.5})
+    # Baseline tick sets initial cumulative volume & day (marked as source="test" for market-closed tests)
+    rec.on_tick({"symbol": "RELIANCE", "ltp": 1250.0, "volume": 1000, "ltq": 10, "ltt": base_ts, "best_bid": 1249.5, "best_ask": 1250.5, "source": "test"})
     # Lift ask (aggressive BUY, +100 qty)
-    rec.on_tick({"symbol": "RELIANCE", "ltp": 1250.5, "volume": 1100, "ltq": 100, "ltt": base_ts + 5, "best_bid": 1250.0, "best_ask": 1250.5})
+    rec.on_tick({"symbol": "RELIANCE", "ltp": 1250.5, "volume": 1100, "ltq": 100, "ltt": base_ts + 5, "best_bid": 1250.0, "best_ask": 1250.5, "source": "test"})
     # Hit bid (aggressive SELL, +40 qty)
-    rec.on_tick({"symbol": "RELIANCE", "ltp": 1250.0, "volume": 1140, "ltq": 40, "ltt": base_ts + 10, "best_bid": 1250.0, "best_ask": 1250.5})
+    rec.on_tick({"symbol": "RELIANCE", "ltp": 1250.0, "volume": 1140, "ltq": 40, "ltt": base_ts + 10, "best_bid": 1250.0, "best_ask": 1250.5, "source": "test"})
+    # After-hours REST snapshot replay MUST be ignored
+    rec.on_tick({"symbol": "RELIANCE", "ltp": 1250.0, "volume": 1140, "ltq": 5, "ltt": base_ts + 30, "source": "dhan_rest"})
     # Flush to SQLite
     flushed = rec.flush()
     assert flushed == 3  # 1m, 5m, 15m
@@ -148,3 +150,48 @@ def test_footprint_recorder_quote_rule_persistence_and_api(tmp_path, monkeypatch
             unsub_res = client.post("/api/footprint/unsubscribe", json={"symbols": ["TCS"]}, headers=headers)
         assert unsub_res.status_code == 200
         assert "TCS" not in unsub_res.json()["subscribed_symbols"]
+
+        sig_res = client.get("/api/footprint/signal?symbol=RELIANCE&timeframe=5m", headers=headers)
+        assert sig_res.status_code == 200
+        assert sig_res.json()["available"] is False  # only 1 bar, needs >=3 bars & >=500 shares
+
+
+def test_compute_footprint_signal_bounds_and_meaning():
+    from backend.footprint import compute_footprint_signal
+
+    bars = [
+        {
+            "time": 1000, "open": 100.0, "high": 101.0, "low": 99.5, "close": 100.8,
+            "volume": 600, "bidVol": 100, "askVol": 500, "delta": 400,
+            "cells": [
+                {"price": 99.5, "bidVol": 50, "askVol": 20},
+                {"price": 100.0, "bidVol": 30, "askVol": 180},
+                {"price": 100.5, "bidVol": 20, "askVol": 300},
+            ],
+        },
+        {
+            "time": 1300, "open": 100.8, "high": 102.0, "low": 100.5, "close": 101.9,
+            "volume": 700, "bidVol": 150, "askVol": 550, "delta": 400,
+            "cells": [
+                {"price": 100.5, "bidVol": 50, "askVol": 50},
+                {"price": 101.0, "bidVol": 60, "askVol": 220},
+                {"price": 101.5, "bidVol": 40, "askVol": 280},
+            ],
+        },
+        {
+            "time": 1600, "open": 101.9, "high": 102.5, "low": 101.5, "close": 102.4,
+            "volume": 800, "bidVol": 200, "askVol": 600, "delta": 400,
+            "cells": [
+                {"price": 101.5, "bidVol": 80, "askVol": 100},
+                {"price": 102.0, "bidVol": 70, "askVol": 250},
+                {"price": 102.5, "bidVol": 50, "askVol": 250},
+            ],
+        },
+    ]
+    res = compute_footprint_signal(bars)
+    assert res["available"] is True
+    assert res["signal"] in ("BUY", "STRONG BUY")
+    assert 0.0 < res["score_adjustment"] <= 0.75
+    assert res["poc"] is not None and res["vah"] is not None and res["val"] is not None
+    assert res["buy_imbalances"] >= 2
+    assert len(res["bullets"]) >= 2
