@@ -1400,15 +1400,18 @@ export interface FootprintBarsResponse {
   symbol: string;
   timeframe: "1m" | "5m" | "15m";
   row_size: number;
-  data_mode: "live_recorded" | "hybrid" | "ohlcv_fallback";
+  estimated_row_size?: number;
+  data_mode: "live_recorded" | "hybrid" | "estimated_ohlcv" | "ohlcv_fallback";
   recording: boolean;
   market_open: boolean;
   ohlcv: FootprintOhlcvDTO[];
   footprint: FootprintBarDTO[];
+  estimated_footprint?: FootprintBarDTO[];
   tape: FootprintTapeItemDTO[];
   analysis?: FootprintAnalysisDTO;
   summary: {
     footprint_bars: number;
+    estimated_bars?: number;
     ohlcv_bars: number;
     total_bid_vol: number;
     total_ask_vol: number;

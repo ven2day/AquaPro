@@ -111,7 +111,8 @@ export default function FootprintPage() {
   const [showValueArea, setShowValueArea] = useState(true);
   const [showZones, setShowZones] = useState(true);
   const [showAuctions, setShowAuctions] = useState(true);
-  const [showVisibleProfile, setShowVisibleProfile] = useState(true);
+  const [showVisibleProfile, setShowVisibleProfile] = useState(false);
+  const [viewMode, setViewMode] = useState<"clusters" | "profile">("clusters");
 
   const [data, setData] = useState<FootprintBarsResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -126,13 +127,27 @@ export default function FootprintPage() {
   const chartKeyRef = useRef<string | null>(null);
   const reqSeqRef = useRef(0);
 
-  const hasRenderableFootprint = useMemo(() => {
-    const bars = data?.footprint ?? [];
-    if (bars.length >= 2) return true;
-    if (bars.length === 1 && bars[0].high > bars[0].low && bars[0].volume > 0) return true;
-    return false;
+  const activeFootprintBars = useMemo(() => {
+    const live = data?.footprint ?? [];
+    if (live.length >= 2) return live;
+    const est = data?.estimated_footprint ?? [];
+    if (live.length === 1 && est.length > 0) {
+      const merged = new Map<number, (typeof est)[number]>();
+      for (const b of est) merged.set(b.time, b);
+      for (const b of live) merged.set(b.time, b);
+      return Array.from(merged.values()).sort((a, b) => a.time - b.time);
+    }
+    return live.length > 0 ? live : est;
   }, [data]);
-  const hasFootprint = hasRenderableFootprint;
+
+  const isLiveFootprint = (data?.footprint?.length ?? 0) >= 2;
+  const hasRenderableFootprint = useMemo(() => {
+    if (activeFootprintBars.length >= 2) return true;
+    if (activeFootprintBars.length === 1 && activeFootprintBars[0].high > activeFootprintBars[0].low && activeFootprintBars[0].volume > 0) return true;
+    return false;
+  }, [activeFootprintBars]);
+  const hasFootprint = isLiveFootprint;
+  const activeStep = isLiveFootprint ? (data?.row_size ?? 0.5) : (data?.estimated_row_size ?? data?.row_size ?? 0.5);
   const activeThemeName: FootprintThemeName = isDark ? fpTheme : "daylight";
   const analysis = data?.analysis;
 
@@ -216,13 +231,13 @@ export default function FootprintPage() {
     const el = chartHostRef.current;
     if (!el || !data) return;
 
-    const wantMode: "footprint" | "ohlcv" = hasRenderableFootprint ? "footprint" : "ohlcv";
+    const wantMode: "footprint" | "ohlcv" = viewMode === "clusters" && hasRenderableFootprint ? "footprint" : "ohlcv";
     const seriesBars = wantMode === "footprint"
-      ? data.footprint.map((b) => ({
+      ? activeFootprintBars.map((b) => ({
           time: b.time,
           open: b.open,
-          high: b.high === b.low ? b.high + (data.row_size || 0.5) : b.high,
-          low: b.high === b.low ? b.low - (data.row_size || 0.5) : b.low,
+          high: b.high === b.low ? b.high + activeStep : b.high,
+          low: b.high === b.low ? b.low - activeStep : b.low,
           close: b.close,
           volume: b.volume,
         }))
@@ -256,10 +271,10 @@ export default function FootprintPage() {
         const chart = createChart(el, {
           theme: isDark ? darkTheme : lightTheme,
           timeScale: {
-            barSpacing: wantMode === "footprint" ? 96 : 10,
-            minBarSpacing: wantMode === "footprint" ? 28 : 2,
+            barSpacing: wantMode === "footprint" ? 92 : 10,
+            minBarSpacing: wantMode === "footprint" ? 36 : 2,
             maxBarSpacing: wantMode === "footprint" ? 220 : 80,
-            rightOffset: 4,
+            rightOffset: 2,
           },
           crosshairMode: "normal",
         });
@@ -286,7 +301,7 @@ export default function FootprintPage() {
             ...FOOTPRINT_THEMES[activeThemeName],
             displayMode,
             cellStyle,
-            tickSize: data.row_size,
+            tickSize: activeStep,
             showCandle: true,
             showPoc,
             pocStyle: "outline",
@@ -307,7 +322,7 @@ export default function FootprintPage() {
             ...FOOTPRINT_THEMES[activeThemeName],
             displayMode,
             cellStyle,
-            tickSize: data.row_size,
+            tickSize: activeStep,
             showPoc,
             showValueArea,
             showZones,
@@ -316,8 +331,14 @@ export default function FootprintPage() {
             statsRows: [],
           });
         }
-        fpRef.current.setBars(data.footprint);
-        chart.fitContent();
+        fpRef.current.setBars(activeFootprintBars);
+        // Zoom neatly onto the newest ~12 candles so Bid x Ask numbers inside each candle stay crisp and readable
+        const n = activeFootprintBars.length;
+        if (n > 14 && typeof chart.setVisibleLogicalRange === "function") {
+          chart.setVisibleLogicalRange({ from: n - 12, to: n + 0.5 });
+        } else {
+          chart.fitContent();
+        }
       } else {
         if (fpRef.current) {
           chart.removePrimitive(fpRef.current);
@@ -353,19 +374,24 @@ export default function FootprintPage() {
         }
         chart.fitContent();
       }
-      requestAnimationFrame(() => {
-        try {
-          chart.fitContent();
-        } catch {
-          // chart may have been destroyed during unmount
-        }
-      });
+      if (wantMode === "ohlcv") {
+        requestAnimationFrame(() => {
+          try {
+            chart.fitContent();
+          } catch {
+            // chart may have been destroyed during unmount
+          }
+        });
+      }
     } catch (err) {
       setChartError(err instanceof Error ? err.message : "Chart render failed");
     }
   }, [
     data,
     range,
+    viewMode,
+    activeFootprintBars,
+    activeStep,
     hasRenderableFootprint,
     isDark,
     displayMode,
@@ -497,7 +523,31 @@ export default function FootprintPage() {
               ))}
             </div>
 
-            <div className="flex items-center gap-1.5 ml-auto">
+            <div className="flex items-center gap-1.5 ml-auto flex-wrap">
+              <div className="inline-flex rounded-md border border-border bg-muted/40 p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setViewMode("clusters")}
+                  className={`px-2 py-1 rounded text-[11px] font-mono transition-colors ${
+                    viewMode === "clusters"
+                      ? "bg-primary text-primary-foreground font-semibold shadow-xs"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  Clusters
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode("profile")}
+                  className={`px-2 py-1 rounded text-[11px] font-mono transition-colors ${
+                    viewMode === "profile"
+                      ? "bg-background text-foreground font-semibold shadow-xs"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  Profile
+                </button>
+              </div>
               <div className="inline-flex rounded-md border border-border bg-muted/40 p-0.5">
                 {RANGES.map((rg) => (
                   <button
@@ -621,11 +671,18 @@ export default function FootprintPage() {
         <div className="flex items-start gap-2.5 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-200">
           <Info className="h-4 w-4 shrink-0 mt-0.5" />
           <div>
-            <span className="font-semibold">No live Bid×Ask ticks recorded for {symbol} yet.</span>{" "}
-            Showing real OHLCV candles with session <strong>Volume Profile (POC / VAH / VAL)</strong> from{" "}
-            <span className="font-mono">openalgo-charts</span>. Click{" "}
-            <strong>Record Live {symbol}</strong> to arm the DhanHQ v2 Full-packet recorder—true{" "}
-            <strong>Sell × Buy Footprint clusters</strong> will populate automatically during NSE market hours (09:15–15:30 IST).
+            {viewMode === "clusters" && hasRenderableFootprint ? (
+              <>
+                <span className="font-semibold">Showing Estimated Per-Candle Bid×Ask Clusters (from 1m OHLCV sub-bars).</span>{" "}
+                Left (red) = estimated sell volume at bid; Right (green) = estimated buy volume at ask. This is display-only (adds <strong>0.00</strong> to main signal score). Live DhanHQ Full-packet recording replaces these with <strong>real tick-classified Bid×Ask</strong> automatically during NSE hours (09:15–15:30 IST).
+              </>
+            ) : (
+              <>
+                <span className="font-semibold">No live Bid×Ask ticks recorded for {symbol} yet.</span>{" "}
+                Showing real OHLCV candles with session <strong>Volume Profile (POC / VAH / VAL)</strong> from{" "}
+                <span className="font-mono">openalgo-charts</span>. Switch to <strong>Clusters</strong> to see per-candle Bid×Ask estimates now, or click <strong>Record Live {symbol}</strong> for real live ticks during 09:15–15:30 IST.
+              </>
+            )}
           </div>
         </div>
       )}
@@ -638,14 +695,25 @@ export default function FootprintPage() {
               <CardTitle className="text-sm font-mono">
                 {symbol} · {timeframe.toUpperCase()}
               </CardTitle>
-              <Badge variant="outline" className="text-[10px] font-mono">
-                {hasFootprint ? "LIVE FOOTPRINT (BID×ASK)" : "OHLCV + VOLUME PROFILE"}
+              <Badge
+                variant="outline"
+                className={`text-[10px] font-mono ${
+                  isLiveFootprint
+                    ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                    : viewMode === "clusters" && hasRenderableFootprint
+                      ? "border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400"
+                      : ""
+                }`}
+              >
+                {isLiveFootprint
+                  ? "LIVE FOOTPRINT (BID×ASK)"
+                  : viewMode === "clusters" && hasRenderableFootprint
+                    ? "ESTIMATED CLUSTERS (1M)"
+                    : "OHLCV + VOLUME PROFILE"}
               </Badge>
-              {data?.row_size != null && (
-                <span className="text-[11px] font-mono text-muted-foreground">
-                  Step ₹{data.row_size}
-                </span>
-              )}
+              <span className="text-[11px] font-mono text-muted-foreground">
+                Step ₹{activeStep}
+              </span>
             </div>
             {summary && (
               <div className="flex items-center gap-3 text-[11px] font-mono tabular-nums">

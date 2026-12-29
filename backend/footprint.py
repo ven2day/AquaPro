@@ -372,6 +372,130 @@ def compute_ohlcv_profile_summary(ohlcv_bars: list[dict[str, Any]], row_size: fl
     }
 
 
+def _build_estimated_footprint_from_1m(
+    sub_bars_1m: list[dict[str, Any]],
+    tf_seconds: int,
+    row_size: float,
+    limit: int,
+) -> list[dict[str, Any]]:
+    """Build display-only per-candle Bid×Ask Footprint estimates from 1m OHLCV sub-bars.
+
+    Uses intra-bar close-location ratio `(close - low) / (high - low)` to split each 1m bar's
+    volume between aggressive buyers (ask/green) and sellers (bid/red). Never persisted to
+    `footprint_bars` and never used by the main recommender signal score.
+    """
+    if not sub_bars_1m:
+        return []
+    step = row_size if (row_size and row_size > 0) else 0.5
+    buckets: dict[int, dict[str, Any]] = {}
+
+    for b in sub_bars_1m:
+        ts = int(b["time"])
+        bt = _bar_bucket_time(ts, tf_seconds)
+        o, h, l, c = float(b["open"]), float(b["high"]), float(b["low"]), float(b["close"])
+        v = max(0.0, float(b.get("volume") or 0.0))
+        if h < l:
+            h, l = l, h
+
+        slot = buckets.get(bt)
+        if slot is None:
+            slot = {
+                "time": bt,
+                "open": o,
+                "high": h,
+                "low": l,
+                "close": c,
+                "volume": 0.0,
+                "bidVol": 0.0,
+                "askVol": 0.0,
+                "delta": 0.0,
+                "minDelta": 0.0,
+                "maxDelta": 0.0,
+                "tradeCount": 0,
+                "rowSize": step,
+                "cells": {},
+                "source": "estimated_1m" if tf_seconds > 60 else "estimated_1m_range",
+            }
+            buckets[bt] = slot
+        else:
+            if h > slot["high"]:
+                slot["high"] = h
+            if l < slot["low"]:
+                slot["low"] = l
+            slot["close"] = c
+
+        if v <= 0:
+            continue
+
+        span = h - l
+        if span > 1e-6:
+            buy_frac = max(0.15, min(0.85, (c - l) / span))
+        else:
+            buy_frac = 0.58 if c >= o else 0.42
+        ask_total = v * buy_frac
+        bid_total = v - ask_total
+
+        lo_b = bucket_price(l, step)
+        hi_b = bucket_price(h, step)
+        n_rows = max(1, min(40, int(round((hi_b - lo_b) / step)) + 1))
+        per_ask = ask_total / n_rows
+        per_bid = bid_total / n_rows
+        cells = slot["cells"]
+        for k in range(n_rows):
+            px = round(lo_b + k * step, 4)
+            cell = cells.get(px)
+            if cell is None:
+                cell = [0.0, 0.0]
+                cells[px] = cell
+            # Bias ask slightly toward upper half and bid slightly toward lower half for natural auction shape
+            pos = (k / (n_rows - 1)) if n_rows > 1 else 0.5
+            w_ask = 0.7 + 0.6 * pos
+            w_bid = 1.3 - 0.6 * pos
+            cell[0] += per_bid * w_bid
+            cell[1] += per_ask * w_ask
+
+        slot["volume"] += v
+        slot["bidVol"] += bid_total
+        slot["askVol"] += ask_total
+        slot["delta"] += ask_total - bid_total
+        if slot["delta"] < slot["minDelta"]:
+            slot["minDelta"] = slot["delta"]
+        if slot["delta"] > slot["maxDelta"]:
+            slot["maxDelta"] = slot["delta"]
+        slot["tradeCount"] += 1
+
+    out: list[dict[str, Any]] = []
+    for bt in sorted(buckets.keys())[-limit:]:
+        s = buckets[bt]
+        cells_sorted = [
+            {"price": p, "bidVol": round(v[0], 0), "askVol": round(v[1], 0)}
+            for p, v in sorted(s["cells"].items(), key=lambda kv: kv[0])
+        ]
+        # Re-sum exact cell totals so bar delta == sum(askVol - bidVol)
+        b_sum = sum(c["bidVol"] for c in cells_sorted)
+        a_sum = sum(c["askVol"] for c in cells_sorted)
+        out.append(
+            {
+                "time": s["time"],
+                "open": round(s["open"], 2),
+                "high": round(s["high"], 2),
+                "low": round(s["low"], 2),
+                "close": round(s["close"], 2),
+                "volume": round(b_sum + a_sum, 0),
+                "bidVol": round(b_sum, 0),
+                "askVol": round(a_sum, 0),
+                "delta": round(a_sum - b_sum, 0),
+                "minDelta": round(s["minDelta"], 0),
+                "maxDelta": round(s["maxDelta"], 0),
+                "tradeCount": int(s["tradeCount"]),
+                "rowSize": step,
+                "cells": cells_sorted,
+                "source": s["source"],
+            }
+        )
+    return out
+
+
 def _load_persisted_symbols() -> list[str]:
     try:
         raw = get_setting(_SETTINGS_KEY)
@@ -919,11 +1043,59 @@ class FootprintRecorder:
                 b["cells"] = self._rebucket_cells(b["cells"], eff_row_size)
                 b["rowSize"] = eff_row_size
 
+        # 4. Build display-only per-candle Bid×Ask estimates from 1m OHLCV sub-bars
+        #    so users can inspect red/green Bid×Ask clusters on every candle even outside market hours.
+        #    Never written to SQLite `footprint_bars` and never used in the main signal score.
+        estimated_bars: list[dict[str, Any]] = []
+        try:
+            sub_source: list[dict[str, Any]] = []
+            if tf == "1m":
+                sub_source = ohlcv_bars
+            else:
+                yf_sym = normalize_ticker(sym)
+                sub_period = "5d" if eff_period in ("1d", "2d", "5d") else "5d"
+                df_1m = get_history(yf_sym, period=sub_period, interval="1m")
+                if df_1m is not None and not df_1m.empty:
+                    df_1m_tail = df_1m.dropna(subset=["Open", "High", "Low", "Close"]).tail(2000)
+                    for idx, row in df_1m_tail.iterrows():
+                        try:
+                            ts = int(idx.timestamp()) if hasattr(idx, "timestamp") else int(time.time())
+                        except Exception:
+                            continue
+                        sub_source.append(
+                            {
+                                "time": ts,
+                                "open": float(row["Open"]),
+                                "high": float(row["High"]),
+                                "low": float(row["Low"]),
+                                "close": float(row["Close"]),
+                                "volume": float(row.get("Volume") or 0.0),
+                            }
+                        )
+            if not sub_source:
+                sub_source = ohlcv_bars
+            # Use a slightly wider row step for estimated clusters so every candle stays crisp & readable
+            est_step = eff_row_size
+            if tf in ("5m", "15m") and sub_source:
+                avg_rng = sum(max(0.0, float(x["high"]) - float(x["low"])) for x in ohlcv_bars[-30:]) / max(1, min(30, len(ohlcv_bars)))
+                min_est_step = round(max(eff_row_size, avg_rng / 8.0), 2)
+                if min_est_step > est_step:
+                    # Snap to friendly tick multiple
+                    for cand in (0.1, 0.25, 0.5, 1.0, 2.0, 2.5, 5.0, 10.0, 20.0):
+                        if cand >= min_est_step:
+                            est_step = cand
+                            break
+            estimated_bars = _build_estimated_footprint_from_1m(sub_source, TIMEFRAME_SECONDS[tf], est_step, lim)
+        except Exception as exc:
+            _log.debug("Estimated footprint build failed for %s: %s", sym, exc)
+
         # Determine honest data mode & orderflow signal analysis
         if fp_bars and len(fp_bars) >= 3:
             data_mode = "live_recorded"
         elif fp_bars:
             data_mode = "hybrid"
+        elif estimated_bars:
+            data_mode = "estimated_ohlcv"
         else:
             data_mode = "ohlcv_fallback"
 
@@ -942,15 +1114,18 @@ class FootprintRecorder:
             "symbol": sym,
             "timeframe": tf,
             "row_size": eff_row_size,
+            "estimated_row_size": estimated_bars[-1]["rowSize"] if estimated_bars else eff_row_size,
             "data_mode": data_mode,
             "recording": is_recording,
             "market_open": bool(is_nse_open()),
             "ohlcv": ohlcv_bars,
             "footprint": fp_bars,
+            "estimated_footprint": estimated_bars,
             "tape": self.get_tape(sym, limit=60),
             "analysis": analysis,
             "summary": {
                 "footprint_bars": len(fp_bars),
+                "estimated_bars": len(estimated_bars),
                 "ohlcv_bars": len(ohlcv_bars),
                 "total_bid_vol": total_bid,
                 "total_ask_vol": total_ask,
