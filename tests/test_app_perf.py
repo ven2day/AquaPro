@@ -99,3 +99,60 @@ def test_task12_staggered_warmup_skips_populated_and_spaces_calls(tmp_path, monk
     assert "sector" not in called
     assert "ob:15m" not in called
     assert called == ["sr_scan", "delivery", "recommend", "daily_verdict", "decision_board", "ob:1d", "audit"]
+
+
+def test_health_and_auth_status_are_async_and_nonblocking(tmp_path, monkeypatch):
+    import inspect
+
+    monkeypatch.setenv("AQUAPRO_HOME", str(tmp_path))
+    monkeypatch.setenv("TRADINGAGENTS_HOME", str(tmp_path))
+    monkeypatch.setenv("TRADINGAGENTS_ENV", "local")
+    monkeypatch.setenv("TRADINGAGENTS_AUTH_MODE", "local")
+    monkeypatch.setenv("TRADINGAGENTS_AUTH_SECRET", "test-auth-secret-not-for-production")
+    monkeypatch.setenv("TRADINGAGENTS_AUTH_USERNAME", "test-user")
+
+    import backend.app as app_mod
+    import backend.auth as auth_mod
+    import backend.routers.auth as auth_router_mod
+    from tests._support import fresh_test_client, login
+
+    assert inspect.iscoroutinefunction(app_mod.health)
+    assert inspect.iscoroutinefunction(auth_router_mod.status)
+    assert inspect.iscoroutinefunction(auth_mod.valid_session_async)
+
+    with fresh_test_client() as client:
+        r_health = client.get("/api/health")
+        assert r_health.status_code == 200
+        assert r_health.json()["status"] == "ok"
+
+        r_deep = client.get("/api/health?deep=true")
+        assert r_deep.status_code == 200
+        assert r_deep.json()["database"]["ok"] is True
+
+        r_unauth = client.get("/api/auth/status")
+        assert r_unauth.status_code == 200
+        assert r_unauth.json() == {"authenticated": False, "csrf_token": None}
+
+        login(client)
+        r_auth = client.get("/api/auth/status")
+        assert r_auth.status_code == 200
+        assert r_auth.json()["authenticated"] is True
+        assert r_auth.json()["csrf_token"]
+
+
+def test_lifespan_survives_dhan_startup_failure(tmp_path, monkeypatch):
+    monkeypatch.setenv("AQUAPRO_HOME", str(tmp_path))
+    monkeypatch.setenv("TRADINGAGENTS_HOME", str(tmp_path))
+    monkeypatch.setenv("TRADINGAGENTS_ENV", "local")
+    monkeypatch.setenv("TRADINGAGENTS_AUTH_MODE", "local")
+    monkeypatch.delenv("TRADINGAGENTS_AUTH_PASSWORD", raising=False)
+    monkeypatch.delenv("TRADINGAGENTS_AUTH_SECRET", raising=False)
+    monkeypatch.delenv("TRADINGAGENTS_LOCAL_AUTH_SECRET", raising=False)
+
+    from tests._support import fresh_test_client
+
+    with patch("backend.brokers.dhan_auth.ensure_dhan_token_on_startup", side_effect=RuntimeError("dhan hung")):
+        with fresh_test_client() as client:
+            r = client.get("/api/health")
+            assert r.status_code == 200
+            assert r.json()["status"] == "ok"

@@ -11,6 +11,7 @@ allowed Origin and a matching CSRF token.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -300,13 +301,21 @@ def _active_revocations(entries: object, now: float) -> list[dict]:
     return active
 
 
-def _session_revoked(nonce: str) -> bool:
-    global _REVOKED_CACHE
+def _cached_session_revoked(nonce: str) -> bool | None:
     mono = time.monotonic()
     with _REVOKED_CACHE_LOCK:
         cached = _REVOKED_CACHE
         if cached is not None and 0.0 <= (mono - cached[0]) < _REVOKED_CACHE_TTL_SECONDS:
             return nonce in cached[1]
+    return None
+
+
+def _session_revoked(nonce: str) -> bool:
+    global _REVOKED_CACHE
+    cached_hit = _cached_session_revoked(nonce)
+    if cached_hit is not None:
+        return cached_hit
+    mono = time.monotonic()
     now = time.time()
     try:
         with get_db() as conn:
@@ -361,21 +370,41 @@ def revoke_session(value: str | None) -> None:
         _REVOKED_CACHE = None
 
 
-def valid_session(value: str | None) -> bool:
+def _parse_valid_session_nonce(value: str | None) -> str | None:
     secret = auth_secret()
     if not value or not secret:
-        return False
+        return None
     try:
         encoded_payload, encoded_signature = value.split(".", 1)
         payload = _unb64(encoded_payload)
         expected = hmac.new(secret.encode(), payload, hashlib.sha256).digest()
         if not hmac.compare_digest(_unb64(encoded_signature), expected):
-            return False
+            return None
         issued_text, nonce = payload.decode("ascii").split(".", 1)
         issued = int(issued_text)
-        return bool(nonce) and 0 <= time.time() - issued <= SESSION_TTL_SECONDS and not _session_revoked(nonce)
+        if not nonce or not (0 <= time.time() - issued <= SESSION_TTL_SECONDS):
+            return None
+        return nonce
     except (ValueError, TypeError, OverflowError, UnicodeDecodeError):
+        return None
+
+
+def valid_session(value: str | None) -> bool:
+    nonce = _parse_valid_session_nonce(value)
+    if nonce is None:
         return False
+    return not _session_revoked(nonce)
+
+
+async def valid_session_async(value: str | None) -> bool:
+    """Validate session without blocking the event loop on SQLite revocation lookups."""
+    nonce = _parse_valid_session_nonce(value)
+    if nonce is None:
+        return False
+    cached_hit = _cached_session_revoked(nonce)
+    if cached_hit is not None:
+        return not cached_hit
+    return not await asyncio.to_thread(_session_revoked, nonce)
 
 
 def secret_matches(value: str | None) -> bool:
@@ -401,6 +430,12 @@ def authenticate_scope(scope: Mapping[str, Any]) -> tuple[bool, bool]:
     """Return ``(authenticated, uses_cookie)`` without disclosing why failed."""
     session = cookies(scope).get(SESSION_COOKIE)
     return valid_session(session), True
+
+
+async def authenticate_scope_async(scope: Mapping[str, Any]) -> tuple[bool, bool]:
+    """Async variant of ``authenticate_scope`` for ASGI middleware."""
+    session = cookies(scope).get(SESSION_COOKIE)
+    return await valid_session_async(session), True
 
 
 def _is_allowed_origin(value: str | None) -> bool:
@@ -553,7 +588,7 @@ class AuthMiddleware:
             await self.app(scope, receive, send)
             return
 
-        authenticated, uses_cookie = authenticate_scope(scope)
+        authenticated, uses_cookie = await authenticate_scope_async(scope)
         if not authenticated:
             if scope["type"] == "websocket":
                 await send({"type": "websocket.close", "code": 4401, "reason": "authentication required"})

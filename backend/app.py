@@ -118,6 +118,9 @@ async def _run_staggered_warmup(spacing_seconds: float = 6.0) -> None:
             pass
 
 
+_logger = logging.getLogger("aquapro.api")
+
+
 def check_nse_holiday_calendar(today: object = None) -> None:
     """Validate NSE_HOLIDAYS coverage at startup: warn <90d, refuse boot <14d."""
     from datetime import date, datetime
@@ -162,7 +165,10 @@ async def lifespan(app: FastAPI):
     apply_llm_config_to_default()
     # Auto-authenticate DhanHQ v2 if totp_pin credentials are configured
     from backend.brokers.dhan_auth import ensure_dhan_token_on_startup
-    await asyncio.to_thread(ensure_dhan_token_on_startup)
+    try:
+        await asyncio.wait_for(asyncio.to_thread(ensure_dhan_token_on_startup), timeout=8.0)
+    except Exception as exc:
+        _logger.warning("Startup Dhan token check skipped/timed out: %s", exc)
     from backend.forward_tester import start_forward_tester_loop, stop_forward_tester_loop
     from backend.notifications.telegram_bot import start_telegram_bot_loop, stop_telegram_bot_loop
 
@@ -220,7 +226,6 @@ app.add_middleware(
 app.add_middleware(AuthMiddleware)
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 
-_logger = logging.getLogger("aquapro.api")
 _SAFE_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 _SECURITY_HEADERS: tuple[tuple[bytes, bytes], ...] = (
     (b"x-content-type-options", b"nosniff"),
@@ -322,12 +327,7 @@ app.include_router(universes_router.router)
 app.include_router(predictor_router.router)
 
 
-@app.get("/api/health")
-def health(deep: bool = False):
-    payload: dict = {"status": "ok", "service": "aquapro"}
-    if not deep:
-        return payload
-
+def _collect_deep_health() -> dict:
     from backend.market_cache import cache_stats
     from backend.brokers.dhan import dhan_ready
 
@@ -340,11 +340,25 @@ def health(deep: bool = False):
     except Exception:
         db_status = {"ok": False}
 
-    payload["status"] = "ok" if db_status["ok"] else "degraded"
-    payload["database"] = db_status
-    payload["cache"] = cache_stats()
-    payload["dhan_configured"] = bool(dhan_ready())
-    return payload
+    return {
+        "status": "ok" if db_status["ok"] else "degraded",
+        "service": "aquapro",
+        "database": db_status,
+        "cache": cache_stats(),
+        "dhan_configured": bool(dhan_ready()),
+    }
+
+
+@app.get("/api/health")
+async def health(deep: bool = False):
+    payload: dict = {"status": "ok", "service": "aquapro"}
+    if not deep:
+        return payload
+
+    try:
+        return await asyncio.wait_for(asyncio.to_thread(_collect_deep_health), timeout=5.0)
+    except asyncio.TimeoutError:
+        return {"status": "degraded", "service": "aquapro", "database": {"ok": False}, "error": "deep health check timed out"}
 
 
 @app.get("/api/config")

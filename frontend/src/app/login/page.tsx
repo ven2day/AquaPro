@@ -25,8 +25,17 @@ export default function LoginPage() {
       setPassword("");
       router.replace("/");
       router.refresh();
-    } catch {
-      toast.error("Sign-in failed. Check your credentials and try again.");
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "";
+      if (
+        msg.includes("Cannot connect to backend") ||
+        msg.includes("timed out") ||
+        /^API error: 5\d\d\b/.test(msg)
+      ) {
+        toast.error(msg);
+      } else {
+        toast.error("Sign-in failed. Check your credentials and try again.");
+      }
     } finally {
       setSubmitting(false);
     }

@@ -307,9 +307,14 @@ export const login = (credentials: LoginCredentials | string) =>
   fetchAPI(`/api/auth/login`, {
     method: "POST",
     body: JSON.stringify(typeof credentials === "string" ? { secret: credentials } : credentials),
+    timeoutMs: 15_000,
   });
 export const logout = () => fetchAPI(`/api/auth/logout`, { method: "POST" });
-export const getAuthStatus = () => fetchAPI<AuthStatus>(`/api/auth/status`);
+export const getAuthStatus = (options?: { timeoutMs?: number; cacheTtlMs?: number }) =>
+  fetchAPI<AuthStatus>(`/api/auth/status`, {
+    timeoutMs: options?.timeoutMs ?? 8_000,
+    cacheTtlMs: options?.cacheTtlMs,
+  });
 
 // Equity Portfolio Analysis
 export const runEquityPortfolioReview = () =>
