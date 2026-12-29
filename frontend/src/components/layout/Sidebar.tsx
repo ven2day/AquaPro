@@ -96,6 +96,13 @@ const RESEARCH_GROUPS: { title: string; items: NavItem[] }[] = [
         matchPrefixes: ["/orderblocks"],
       },
       {
+        href: "/footprint",
+        label: "Footprint",
+        icon: Activity,
+        hint: "Orderflow Bid×Ask clusters, Delta, POC & Time & Sales (openalgo-charts)",
+        matchPrefixes: ["/futprint"],
+      },
+      {
         href: "/predictor",
         label: "6-Model Predictor",
         icon: Radar,

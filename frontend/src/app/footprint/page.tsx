@@ -1,0 +1,693 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useTheme } from "next-themes";
+import { toast } from "sonner";
+import {
+  Activity,
+  CircleDot,
+  Info,
+  Loader2,
+  Radio,
+  RefreshCw,
+  Square,
+  X,
+} from "lucide-react";
+import { createChart, darkTheme, lightTheme, type Chart } from "openalgo-charts";
+import {
+  FOOTPRINT_THEMES,
+  Footprint,
+  VolumeProfile,
+  computeVolumeProfileSessions,
+  type FootprintCellStyle,
+  type FootprintDisplayMode,
+  type FootprintThemeName,
+} from "openalgo-charts/profile";
+
+import { TickerSearch } from "@/components/TickerSearch";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { useVisibleInterval } from "@/hooks/useVisibleInterval";
+import {
+  getFootprintBars,
+  subscribeFootprint,
+  unsubscribeFootprint,
+  type FootprintBarsResponse,
+} from "@/lib/api";
+import { errorMessage } from "@/lib/utils";
+
+const QUICK_SYMBOLS = ["RELIANCE", "HDFCBANK", "TCS", "INFY", "ICICIBANK", "SBIN"] as const;
+const TIMEFRAMES = ["1m", "5m", "15m"] as const;
+
+const DISPLAY_MODES: { value: FootprintDisplayMode; label: string }[] = [
+  { value: "bidask", label: "Bid × Ask" },
+  { value: "imbalance", label: "Imbalance" },
+  { value: "delta", label: "Delta" },
+  { value: "deltaPct", label: "Delta %" },
+  { value: "volume", label: "Volume" },
+  { value: "deltaShadedVolume", label: "Vol (Δ Color)" },
+];
+
+const CELL_STYLES: { value: FootprintCellStyle; label: string }[] = [
+  { value: "profile", label: "Profile" },
+  { value: "heatmap", label: "Heatmap" },
+  { value: "ladder", label: "Ladder" },
+];
+
+const FP_THEME_OPTIONS: { value: FootprintThemeName; label: string }[] = [
+  { value: "ocean", label: "Ocean" },
+  { value: "forest", label: "Forest" },
+  { value: "ember", label: "Ember" },
+  { value: "neon", label: "Neon" },
+  { value: "monochrome", label: "Mono" },
+];
+
+function fmtTimeIST(epochSec: number): string {
+  try {
+    return new Intl.DateTimeFormat("en-IN", {
+      timeZone: "Asia/Kolkata",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+    }).format(new Date(epochSec * 1000));
+  } catch {
+    return String(epochSec);
+  }
+}
+
+function fmtNum(v: number): string {
+  const abs = Math.abs(v);
+  if (abs >= 1_000_000) return `${(v / 1_000_000).toFixed(2)}M`;
+  if (abs >= 1_000) return `${(v / 1_000).toFixed(1)}K`;
+  return Math.round(v).toLocaleString("en-IN");
+}
+
+export default function FootprintPage() {
+  const { resolvedTheme } = useTheme();
+  const isDark = resolvedTheme !== "light";
+
+  const [symbol, setSymbol] = useState("RELIANCE");
+  const [searchInput, setSearchInput] = useState("RELIANCE");
+  const [timeframe, setTimeframe] = useState<"1m" | "5m" | "15m">("5m");
+  const [displayMode, setDisplayMode] = useState<FootprintDisplayMode>("bidask");
+  const [cellStyle, setCellStyle] = useState<FootprintCellStyle>("profile");
+  const [fpTheme, setFpTheme] = useState<FootprintThemeName>("ocean");
+
+  const [showPoc, setShowPoc] = useState(true);
+  const [showValueArea, setShowValueArea] = useState(true);
+  const [showZones, setShowZones] = useState(true);
+  const [showAuctions, setShowAuctions] = useState(true);
+  const [showVisibleProfile, setShowVisibleProfile] = useState(true);
+
+  const [data, setData] = useState<FootprintBarsResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [busySub, setBusySub] = useState(false);
+
+  const chartHostRef = useRef<HTMLDivElement | null>(null);
+  const chartRef = useRef<Chart | null>(null);
+  const fpRef = useRef<Footprint | null>(null);
+  const vpRef = useRef<VolumeProfile | null>(null);
+  const modeRef = useRef<"footprint" | "ohlcv" | null>(null);
+
+  const hasFootprint = (data?.footprint?.length ?? 0) > 0;
+  const activeThemeName: FootprintThemeName = isDark ? fpTheme : "daylight";
+
+  const loadData = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoading(true);
+      try {
+        const res = await getFootprintBars(symbol, timeframe, 120);
+        setData(res);
+      } catch (e) {
+        if (!silent) toast.error(errorMessage(e, "Failed to load footprint data"));
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [symbol, timeframe],
+  );
+
+  useEffect(() => {
+    void loadData(false);
+  }, [loadData]);
+
+  // Poll cleanly while visible (faster during NSE hours when recording)
+  const pollMs = data?.market_open && data?.recording ? 3000 : 15000;
+  useVisibleInterval(() => {
+    void loadData(true);
+  }, pollMs);
+
+  const handleApplySymbol = (raw: string) => {
+    const clean = raw.trim().toUpperCase().replace(/\.(NS|BO)$/i, "");
+    if (!clean) return;
+    setSymbol(clean);
+    setSearchInput(clean);
+  };
+
+  const handleToggleRecord = async () => {
+    setBusySub(true);
+    try {
+      if (data?.recording) {
+        const res = await unsubscribeFootprint([symbol]);
+        toast.info(`Stopped recording ${symbol}`, {
+          description: `${res.subscribed_symbols.length} symbols active`,
+        });
+      } else {
+        const res = await subscribeFootprint([symbol]);
+        toast.success(`Live DhanHQ Full-packet recording armed for ${symbol}`, {
+          description: data?.market_open
+            ? "Capturing real Bid×Ask ticks now."
+            : "Market closed — will capture Bid×Ask automatically at 09:15 IST.",
+        });
+        setData((prev) => (prev ? { ...prev, recording: true, status: res.status } : prev));
+      }
+      await loadData(true);
+    } catch (e) {
+      toast.error(errorMessage(e, "Failed to update live recording"));
+    } finally {
+      setBusySub(false);
+    }
+  };
+
+  const handleRemoveSub = async (symToRemove: string) => {
+    try {
+      await unsubscribeFootprint([symToRemove]);
+      toast.info(`Removed ${symToRemove} from recorder`);
+      await loadData(true);
+    } catch (e) {
+      toast.error(errorMessage(e, "Unsubscribe failed"));
+    }
+  };
+
+  // Mount & update openalgo-charts engine
+  useEffect(() => {
+    const el = chartHostRef.current;
+    if (!el || !data) return;
+
+    const wantMode: "footprint" | "ohlcv" = data.footprint.length > 0 ? "footprint" : "ohlcv";
+
+    // Rebuild chart cleanly when switching theme mode or chart mode (footprint vs OHLCV fallback)
+    if (!chartRef.current || modeRef.current !== wantMode) {
+      if (chartRef.current) {
+        chartRef.current.destroy();
+        chartRef.current = null;
+        fpRef.current = null;
+        vpRef.current = null;
+      }
+
+      const chart = createChart(el, {
+        theme: isDark ? darkTheme : lightTheme,
+        timeScale: {
+          barSpacing: wantMode === "footprint" ? 96 : 10,
+          minBarSpacing: wantMode === "footprint" ? 18 : 2,
+          maxBarSpacing: wantMode === "footprint" ? 220 : 80,
+          rightOffset: 4,
+        },
+        crosshairMode: "normal",
+      });
+      chartRef.current = chart;
+      modeRef.current = wantMode;
+    } else {
+      chartRef.current.setTheme(isDark ? darkTheme : lightTheme);
+    }
+
+    const chart = chartRef.current;
+    if (wantMode === "footprint") {
+      if (vpRef.current) {
+        chart.removePrimitive(vpRef.current);
+        vpRef.current = null;
+      }
+      if (!fpRef.current) {
+        const fp = new Footprint({
+          ...FOOTPRINT_THEMES[activeThemeName],
+          displayMode,
+          cellStyle,
+          tickSize: data.row_size,
+          showCandle: true,
+          showPoc,
+          pocStyle: "outline",
+          showValueArea,
+          showZones,
+          showUnfinishedAuctions: showAuctions,
+          showVisibleProfile,
+          showDeltaLabels: true,
+          markDivergence: true,
+          statsRows: ["volume", "delta", "deltaPct", "cvd"],
+          statsPosition: "bottom",
+          formingLastBar: true,
+          timezone: "Asia/Kolkata",
+        });
+        fpRef.current = fp;
+        chart.addPrimitive(fp, 0);
+      } else {
+        fpRef.current.setOptions({
+          ...FOOTPRINT_THEMES[activeThemeName],
+          displayMode,
+          cellStyle,
+          tickSize: data.row_size,
+          showPoc,
+          showValueArea,
+          showZones,
+          showUnfinishedAuctions: showAuctions,
+          showVisibleProfile,
+        });
+      }
+      fpRef.current.setBars(data.footprint);
+      chart.fitContent();
+    } else {
+      if (fpRef.current) {
+        chart.removePrimitive(fpRef.current);
+        fpRef.current = null;
+      }
+      const candleSeries = chart.addSeries("candlestick");
+      candleSeries.setData(data.ohlcv);
+      if (data.ohlcv.length > 0 && showVisibleProfile) {
+        const vpResult = computeVolumeProfileSessions(data.ohlcv, {
+          tickSize: data.row_size || 0.5,
+          session: "day",
+          valueAreaPercent: 0.7,
+          deltaFromBarDirection: true,
+          timezone: "Asia/Kolkata",
+        });
+        if (!vpRef.current) {
+          const vp = new VolumeProfile(vpResult, {
+            displayMode: "buySell",
+            side: "left",
+            width: 90,
+            showPoc,
+            showValueArea,
+            showPocLabel: true,
+            showValueAreaLabels: true,
+          });
+          vpRef.current = vp;
+          chart.addPrimitive(vp, 0);
+        } else {
+          vpRef.current.setData(vpResult);
+          vpRef.current.setOptions({ showPoc, showValueArea });
+        }
+      } else if (vpRef.current) {
+        chart.removePrimitive(vpRef.current);
+        vpRef.current = null;
+      }
+      chart.fitContent();
+    }
+  }, [
+    data,
+    isDark,
+    displayMode,
+    cellStyle,
+    activeThemeName,
+    showPoc,
+    showValueArea,
+    showZones,
+    showAuctions,
+    showVisibleProfile,
+  ]);
+
+  // Cleanup chart on unmount
+  useEffect(() => {
+    return () => {
+      if (chartRef.current) {
+        chartRef.current.destroy();
+        chartRef.current = null;
+        fpRef.current = null;
+        vpRef.current = null;
+      }
+    };
+  }, []);
+
+  const summary = data?.summary;
+  const status = data?.status;
+  const subscribedList = useMemo(() => status?.subscribed_symbols ?? [], [status]);
+
+  return (
+    <div className="space-y-4">
+      {/* Header & Controls */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5">
+          <Activity className="h-5 w-5 text-primary" />
+          <div>
+            <h1 className="text-lg font-semibold tracking-tight leading-tight">
+              Footprint &amp; Order Flow
+            </h1>
+            <p className="text-xs text-muted-foreground">
+              Powered by <span className="font-mono">openalgo-charts</span> + DhanHQ v2 Full Packet (5-level Bid/Ask depth)
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 flex-wrap">
+          <Badge
+            variant="outline"
+            className={
+              status?.dhan_ws_connected
+                ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-mono text-[11px]"
+                : "border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400 font-mono text-[11px]"
+            }
+          >
+            <CircleDot className="h-3 w-3 mr-1" />
+            {status?.dhan_ws_connected ? "DHAN WS FULL LIVE" : `WS: ${(status?.dhan_ws_mode || "idle").toUpperCase()}`}
+          </Badge>
+
+          <Button
+            size="sm"
+            variant={data?.recording ? "destructive" : "default"}
+            onClick={handleToggleRecord}
+            disabled={busySub}
+            className="h-8 text-xs gap-1.5"
+          >
+            {busySub ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : data?.recording ? (
+              <Square className="h-3 w-3 fill-current" />
+            ) : (
+              <Radio className="h-3.5 w-3.5" />
+            )}
+            {data?.recording ? `Recording ${symbol}` : `Record Live ${symbol}`}
+          </Button>
+
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => void loadData(false)}
+            disabled={loading}
+            className="h-8 text-xs gap-1"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+            Refresh
+          </Button>
+        </div>
+      </div>
+
+      {/* Symbol & Orderflow Toolbar */}
+      <Card className="py-0">
+        <CardContent className="p-3 space-y-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <form
+              className="flex items-center gap-1.5"
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleApplySymbol(searchInput);
+              }}
+            >
+              <div className="w-48">
+                <TickerSearch
+                  value={searchInput}
+                  onChange={(v) => setSearchInput(v.toUpperCase())}
+                  placeholder="RELIANCE, TCS..."
+                  className="h-8 text-xs"
+                />
+              </div>
+              <Button type="submit" size="sm" variant="secondary" className="h-8 text-xs">
+                Load
+              </Button>
+            </form>
+
+            <div className="flex items-center gap-1 flex-wrap">
+              {QUICK_SYMBOLS.map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  onClick={() => handleApplySymbol(s)}
+                  className={`px-2 py-1 rounded text-[11px] font-mono border transition-colors ${
+                    symbol === s
+                      ? "bg-primary text-primary-foreground border-primary font-semibold"
+                      : "border-border text-muted-foreground hover:text-foreground hover:bg-muted/50"
+                  }`}
+                >
+                  {s}
+                </button>
+              ))}
+            </div>
+
+            <div className="inline-flex rounded-md border border-border bg-muted/40 p-0.5 ml-auto">
+              {TIMEFRAMES.map((tf) => (
+                <button
+                  key={tf}
+                  type="button"
+                  onClick={() => setTimeframe(tf)}
+                  className={`px-2.5 py-1 rounded text-[11px] font-mono transition-colors ${
+                    timeframe === tf
+                      ? "bg-background text-foreground font-semibold shadow-xs"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {tf}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-border/60 text-[11px]">
+            <div className="flex items-center gap-1">
+              <span className="text-muted-foreground font-mono mr-1">MODE</span>
+              {DISPLAY_MODES.map((m) => (
+                <button
+                  key={m.value}
+                  type="button"
+                  onClick={() => setDisplayMode(m.value)}
+                  className={`px-2 py-0.5 rounded border font-mono transition-colors ${
+                    displayMode === m.value
+                      ? "bg-foreground text-background border-foreground"
+                      : "border-border text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-1">
+              <span className="text-muted-foreground font-mono mr-1">STYLE</span>
+              {CELL_STYLES.map((cs) => (
+                <button
+                  key={cs.value}
+                  type="button"
+                  onClick={() => setCellStyle(cs.value)}
+                  className={`px-2 py-0.5 rounded border font-mono transition-colors ${
+                    cellStyle === cs.value
+                      ? "bg-foreground text-background border-foreground"
+                      : "border-border text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {cs.label}
+                </button>
+              ))}
+            </div>
+
+            {isDark && (
+              <div className="flex items-center gap-1">
+                <span className="text-muted-foreground font-mono mr-1">PALETTE</span>
+                {FP_THEME_OPTIONS.map((t) => (
+                  <button
+                    key={t.value}
+                    type="button"
+                    onClick={() => setFpTheme(t.value)}
+                    className={`px-2 py-0.5 rounded border font-mono transition-colors ${
+                      fpTheme === t.value
+                        ? "bg-foreground text-background border-foreground"
+                        : "border-border text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div className="flex items-center gap-1 ml-auto flex-wrap">
+              {[
+                { label: "POC", on: showPoc, toggle: () => setShowPoc((v) => !v) },
+                { label: "VA", on: showValueArea, toggle: () => setShowValueArea((v) => !v) },
+                { label: "Zones", on: showZones, toggle: () => setShowZones((v) => !v) },
+                { label: "Auctions", on: showAuctions, toggle: () => setShowAuctions((v) => !v) },
+                { label: "VP", on: showVisibleProfile, toggle: () => setShowVisibleProfile((v) => !v) },
+              ].map((ov) => (
+                <button
+                  key={ov.label}
+                  type="button"
+                  onClick={ov.toggle}
+                  className={`px-2 py-0.5 rounded border font-mono transition-colors ${
+                    ov.on
+                      ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-600 dark:text-emerald-300"
+                      : "border-border text-muted-foreground"
+                  }`}
+                >
+                  {ov.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Honest Data-Mode Banner */}
+      {!hasFootprint && !loading && (
+        <div className="flex items-start gap-2.5 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-200">
+          <Info className="h-4 w-4 shrink-0 mt-0.5" />
+          <div>
+            <span className="font-semibold">No live Bid×Ask ticks recorded for {symbol} yet.</span>{" "}
+            Showing real OHLCV candles with session <strong>Volume Profile (POC / VAH / VAL)</strong> from{" "}
+            <span className="font-mono">openalgo-charts</span>. Click{" "}
+            <strong>Record Live {symbol}</strong> to arm the DhanHQ v2 Full-packet recorder—true{" "}
+            <strong>Sell × Buy Footprint clusters</strong> will populate automatically during NSE market hours (09:15–15:30 IST).
+          </div>
+        </div>
+      )}
+
+      {/* Main Chart + Side Panel */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-3.5">
+        <Card className="xl:col-span-9 py-0 overflow-hidden">
+          <CardHeader className="px-4 py-2.5 border-b border-border/70 flex flex-row items-center justify-between">
+            <div className="flex items-center gap-2 flex-wrap">
+              <CardTitle className="text-sm font-mono">
+                {symbol} · {timeframe.toUpperCase()}
+              </CardTitle>
+              <Badge variant="outline" className="text-[10px] font-mono">
+                {hasFootprint ? "LIVE FOOTPRINT (BID×ASK)" : "OHLCV + VOLUME PROFILE"}
+              </Badge>
+              {data?.row_size != null && (
+                <span className="text-[11px] font-mono text-muted-foreground">
+                  Step ₹{data.row_size}
+                </span>
+              )}
+            </div>
+            {summary && (
+              <div className="flex items-center gap-3 text-[11px] font-mono tabular-nums">
+                <span className="text-emerald-600 dark:text-emerald-400">
+                  Buy {fmtNum(summary.total_ask_vol)}
+                </span>
+                <span className="text-rose-600 dark:text-rose-400">
+                  Sell {fmtNum(summary.total_bid_vol)}
+                </span>
+                <span
+                  className={
+                    summary.total_delta >= 0
+                      ? "text-emerald-600 dark:text-emerald-400 font-semibold"
+                      : "text-rose-600 dark:text-rose-400 font-semibold"
+                  }
+                >
+                  Δ {summary.total_delta >= 0 ? "+" : ""}
+                  {fmtNum(summary.total_delta)}
+                </span>
+              </div>
+            )}
+          </CardHeader>
+          <CardContent className="p-0 relative">
+            <div ref={chartHostRef} className="w-full h-[560px]" />
+            {loading && !data && (
+              <div className="absolute inset-0 flex items-center justify-center bg-background/70">
+                <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+              </div>
+            )}
+          </CardContent>
+        </Card>
+
+        {/* Right Rail: Time & Sales + Recorder Status */}
+        <div className="xl:col-span-3 space-y-3.5">
+          <Card className="py-0">
+            <CardHeader className="px-3.5 py-2.5 border-b border-border/70">
+              <CardTitle className="text-xs font-mono uppercase tracking-wider">
+                Recorder Status
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="p-3 space-y-2 text-[11px] font-mono">
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">Market</span>
+                <span>{status?.market_open ? "OPEN (IST)" : "CLOSED"}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">Ticks Seen</span>
+                <span>{(status?.ticks_processed ?? 0).toLocaleString("en-IN")}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">Classified</span>
+                <span>{(status?.trades_classified ?? 0).toLocaleString("en-IN")}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">Saved Bars</span>
+                <span>{(status?.persisted_bars ?? 0).toLocaleString("en-IN")}</span>
+              </div>
+              {subscribedList.length > 0 && (
+                <div className="pt-2 border-t border-border/60">
+                  <div className="text-[10px] text-muted-foreground mb-1.5">
+                    RECORDING ({subscribedList.length})
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {subscribedList.map((s) => (
+                      <span
+                        key={s}
+                        className="inline-flex items-center gap-1 rounded border border-border bg-muted/40 px-1.5 py-0.5 text-[10px]"
+                      >
+                        {s}
+                        <button
+                          type="button"
+                          onClick={() => void handleRemoveSub(s)}
+                          className="text-muted-foreground hover:text-rose-500"
+                          aria-label={`Stop recording ${s}`}
+                        >
+                          <X className="h-2.5 w-2.5" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {status?.last_error && (
+                <div className="pt-1 text-[10px] text-rose-500 break-words">
+                  {status.last_error}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+
+          <Card className="py-0 overflow-hidden">
+            <CardHeader className="px-3.5 py-2.5 border-b border-border/70">
+              <CardTitle className="text-xs font-mono uppercase tracking-wider">
+                Time &amp; Sales ({symbol})
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="p-0 max-h-[360px] overflow-y-auto">
+              {(data?.tape?.length ?? 0) === 0 ? (
+                <div className="p-4 text-center text-[11px] text-muted-foreground font-mono">
+                  Waiting for live DhanHQ prints…
+                </div>
+              ) : (
+                <table className="w-full text-[11px] font-mono tabular-nums">
+                  <thead className="sticky top-0 bg-card border-b border-border/60 text-muted-foreground">
+                    <tr>
+                      <th className="px-2.5 py-1.5 text-left font-normal">Time</th>
+                      <th className="px-2 py-1.5 text-right font-normal">Price</th>
+                      <th className="px-2 py-1.5 text-right font-normal">Qty</th>
+                      <th className="px-2.5 py-1.5 text-right font-normal">Side</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data!.tape.map((t, i) => (
+                      <tr key={`${t.time}-${i}`} className="border-b border-border/30">
+                        <td className="px-2.5 py-1 text-muted-foreground">{fmtTimeIST(t.time)}</td>
+                        <td className="px-2 py-1 text-right">₹{t.price.toFixed(2)}</td>
+                        <td className="px-2 py-1 text-right">{t.qty.toLocaleString("en-IN")}</td>
+                        <td
+                          className={`px-2.5 py-1 text-right font-semibold ${
+                            t.side === "ask"
+                              ? "text-emerald-600 dark:text-emerald-400"
+                              : "text-rose-600 dark:text-rose-400"
+                          }`}
+                        >
+                          {t.side === "ask" ? "BUY" : "SELL"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </CardContent>
+          </Card>
+        </div>
+      </div>
+    </div>
+  );
+}

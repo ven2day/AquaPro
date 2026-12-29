@@ -30,6 +30,7 @@ _log = logging.getLogger("aquapro.dhan_live_feed")
 TICKER_PACKET = 2
 QUOTE_PACKET = 4
 PREV_CLOSE_PACKET = 6
+FULL_PACKET = 8
 DISCONNECT_PACKET = 50
 
 HEADER_SIZE = 8
@@ -38,11 +39,14 @@ QUOTE_FMT = "<BHBifhifiiiffff"  # 50 bytes
 PREV_CLOSE_FMT = "<BHBifi"      # 16 bytes (code, len, seg, sid, prev_close_f32, prev_oi_i32)
 PREV_CLOSE_FLOAT_FMT = "<BHBiff"
 DISCONNECT_FMT = "<BHBIH"       # 10 bytes
+FULL_HEAD_FMT = "<BHBifhifiiiffffii"  # 58 bytes header+core (code..ltt..oi)
+FULL_DEPTH_FMT = "<iihhff"      # 20 bytes per depth level (x5 = 100 bytes)
 
 QUOTE_SIZE = struct.calcsize(QUOTE_FMT)            # 50
 TICKER_SIZE = struct.calcsize(TICKER_FMT)          # 16
 PREV_CLOSE_SIZE = struct.calcsize(PREV_CLOSE_FMT)  # 16
 DISCONNECT_SIZE = struct.calcsize(DISCONNECT_FMT)  # 10
+FULL_MIN_SIZE = 162                                # 8 header + 54 core + 100 (5x20) depth
 
 
 def _clean_sym(raw: str) -> str:
@@ -55,6 +59,56 @@ def _clean_sym(raw: str) -> str:
 
 def parse_market_packet(code: int, packet: bytes) -> Optional[dict[str, Any]]:
     """Decode one DhanHQ v2 Live Market Feed binary packet."""
+    if code == FULL_PACKET and len(packet) >= FULL_MIN_SIZE:
+        # DhanHQ v2 Full packet (162 bytes):
+        # 0..7 header (<BHBI)
+        # 8..11 ltp (f), 12..13 ltq (h), 14..17 ltt (i), 18..21 atp (f), 22..25 volume (i),
+        # 26..29 sell_qty (i), 30..33 buy_qty (i), 34..37 oi (i), 38..41 oi_high (i),
+        # 42..45 oi_low (i), 46..49 open (f), 50..53 close (f), 54..57 high (f), 58..61 low (f),
+        # 62..161 5x20B depth levels (<iihhff each: bid_qty, ask_qty, bid_orders, ask_orders, bid_px, ask_px)
+        seg = packet[3]
+        sid = struct.unpack("<I", packet[4:8])[0]
+        ltp, ltq, ltt, atp, volume = struct.unpack("<fhifi", packet[8:26])
+        sell_qty, buy_qty = struct.unpack("<ii", packet[26:34])
+        oi = struct.unpack("<i", packet[34:38])[0]
+        open_p, close_p, high_p, low_p = struct.unpack("<ffff", packet[46:62])
+        depth: list[dict[str, Any]] = []
+        for i in range(5):
+            st = 62 + i * 20
+            bq, aq, bo, ao, bp, ap = struct.unpack(FULL_DEPTH_FMT, packet[st : st + 20])
+            depth.append(
+                {
+                    "bid_qty": int(bq),
+                    "ask_qty": int(aq),
+                    "bid_orders": int(bo),
+                    "ask_orders": int(ao),
+                    "bid_price": round(float(bp), 2),
+                    "ask_price": round(float(ap), 2),
+                }
+            )
+        best_bid = depth[0]["bid_price"] if depth and depth[0]["bid_price"] > 0 else 0.0
+        best_ask = depth[0]["ask_price"] if depth and depth[0]["ask_price"] > 0 else 0.0
+        return {
+            "type": "full",
+            "exchange_segment": EXCHANGE_SEGMENTS.get(seg, str(seg)),
+            "security_id": str(sid),
+            "ltp": round(float(ltp), 2),
+            "ltq": int(ltq),
+            "ltt": int(ltt),
+            "atp": round(float(atp), 2),
+            "volume": int(volume),
+            "sell_qty": int(sell_qty),
+            "buy_qty": int(buy_qty),
+            "oi": int(oi),
+            "open": round(float(open_p), 2),
+            "close": round(float(close_p), 2),
+            "high": round(float(high_p), 2),
+            "low": round(float(low_p), 2),
+            "best_bid": best_bid,
+            "best_ask": best_ask,
+            "depth": depth,
+        }
+
     if code == QUOTE_PACKET and len(packet) >= QUOTE_SIZE:
         u = struct.unpack(QUOTE_FMT, packet[:QUOTE_SIZE])
         return {
@@ -154,6 +208,19 @@ class DhanLiveFeedHub:
         # Downstream async listener callbacks: (loop, async_callable(tick_dict))
         self._listeners: dict[int, tuple[asyncio.AbstractEventLoop, Callable[[dict[str, Any]], Any]]] = {}
         self._next_listener_id = 1
+
+        # Synchronous in-process tick hooks (used by FootprintRecorder)
+        self._tick_hooks: list[Callable[[dict[str, Any]], None]] = []
+
+    def register_tick_hook(self, callback: Callable[[dict[str, Any]], None]) -> None:
+        with self._lock:
+            if callback not in self._tick_hooks:
+                self._tick_hooks.append(callback)
+
+    def unregister_tick_hook(self, callback: Callable[[dict[str, Any]], None]) -> None:
+        with self._lock:
+            if callback in self._tick_hooks:
+                self._tick_hooks.remove(callback)
 
     # --- Public status / snapshots ---
 
@@ -311,7 +378,7 @@ class DhanLiveFeedHub:
                 await ws.send(
                     json.dumps(
                         {
-                            "RequestCode": 17,
+                            "RequestCode": 21,  # Full packet (includes 5-level market depth for Footprint)
                             "InstrumentCount": len(batch),
                             "InstrumentList": batch,
                         }
@@ -330,7 +397,7 @@ class DhanLiveFeedHub:
                 await ws.send(
                     json.dumps(
                         {
-                            "RequestCode": 18,
+                            "RequestCode": 22,  # Full packet unsubscribe
                             "InstrumentCount": len(batch),
                             "InstrumentList": batch,
                         }
@@ -453,6 +520,11 @@ class DhanLiveFeedHub:
                         if ltp <= 0:
                             continue
                         prev_close = float(ohlc.get("close") or q.get("close") or 0.0)
+                        depth_obj = q.get("depth") or {}
+                        buys = depth_obj.get("buy") if isinstance(depth_obj, dict) else None
+                        sells = depth_obj.get("sell") if isinstance(depth_obj, dict) else None
+                        best_bid = float(buys[0].get("price") or 0.0) if isinstance(buys, list) and buys else 0.0
+                        best_ask = float(sells[0].get("price") or 0.0) if isinstance(sells, list) and sells else 0.0
                         tick_patch = {
                             "ltp": round(ltp, 2),
                             "open": round(float(ohlc.get("open") or ltp), 2),
@@ -466,6 +538,8 @@ class DhanLiveFeedHub:
                             "sell_qty": int(q.get("sell_quantity") or 0),
                             "ltq": int(q.get("last_quantity") or 0),
                             "ltt": int(now_ms // 1000),
+                            "best_bid": round(best_bid, 2) if best_bid > 0 else None,
+                            "best_ask": round(best_ask, 2) if best_ask > 0 else None,
                             "source": "dhan_rest",
                             "ts_ms": now_ms,
                         }
@@ -492,7 +566,13 @@ class DhanLiveFeedHub:
         now_ms = int(time.time() * 1000)
         patch: dict[str, Any] = {"source": "dhan_ws", "ts_ms": now_ms}
         ptype = pkt["type"]
-        if ptype == "quote":
+        if ptype == "full":
+            for f in ("ltp", "ltq", "ltt", "atp", "volume", "sell_qty", "buy_qty", "oi", "open", "close", "high", "low", "best_bid", "best_ask", "depth"):
+                patch[f] = pkt[f]
+            patch["source"] = "dhan_ws_full"
+            if pkt.get("close") and pkt["close"] > 0:
+                patch["close"] = pkt["close"]
+        elif ptype == "quote":
             for f in ("ltp", "ltq", "ltt", "atp", "volume", "sell_qty", "buy_qty", "open", "close", "high", "low"):
                 patch[f] = pkt[f]
             if pkt.get("close") and pkt["close"] > 0:
@@ -520,8 +600,14 @@ class DhanLiveFeedHub:
             self._packets_received += 1
             self._last_tick_ts_ms = int(patch.get("ts_ms") or time.time() * 1000)
             listeners = list(self._listeners.values())
+            hooks = list(self._tick_hooks)
 
         msg = {"type": "tick", **cur}
+        for hook in hooks:
+            try:
+                hook(msg)
+            except Exception:
+                pass
         for loop, cb in listeners:
             try:
                 loop.call_soon_threadsafe(cb, msg)

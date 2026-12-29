@@ -41,6 +41,7 @@ const nextConfig: NextConfig = {
       { source: "/universes/swingers", destination: "/sectors?tab=watchlists", permanent: false },
       { source: "/universes/swing-history", destination: "/predictor?tab=all_models", permanent: false },
       { source: "/predictor/accuracy", destination: "/predictor?tab=all_models", permanent: false },
+      { source: "/futprint", destination: "/footprint", permanent: false },
     ];
   },
 };

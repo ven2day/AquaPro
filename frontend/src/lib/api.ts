@@ -90,6 +90,7 @@ function defaultGetCacheTtlMs(path: string): number {
     path.includes("live=true") ||
     path.startsWith("/api/dhan/cas/status") ||
     path.startsWith("/api/cview/") ||
+    path.startsWith("/api/footprint/") ||
     path.startsWith("/api/dhan/auto-sell") ||
     path.startsWith("/api/dhan/holdings") ||
     path.startsWith("/api/dhan/orders") ||
@@ -1320,4 +1321,99 @@ export const saveCViewLayout = (name: string, layout: Record<string, unknown>) =
 export const deleteCViewLayout = (id: number) =>
   fetchAPI(`/api/cview/layouts/${id}`, { method: "DELETE" });
 export const getCViewWebSocketUrl = (): string => `${getWebSocketBase()}/api/cview/ws`;
+
+// Footprint / Order Flow APIs (openalgo-charts + DhanHQ v2 Full Packet)
+export interface FootprintCellDTO {
+  price: number;
+  bidVol: number;
+  askVol: number;
+}
+export interface FootprintBarDTO {
+  time: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+  bidVol: number;
+  askVol: number;
+  delta: number;
+  minDelta?: number;
+  maxDelta?: number;
+  tradeCount?: number;
+  rowSize?: number;
+  cells: FootprintCellDTO[];
+  source?: string;
+}
+export interface FootprintOhlcvDTO {
+  time: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+}
+export interface FootprintTapeItemDTO {
+  time: number;
+  price: number;
+  qty: number;
+  side: "bid" | "ask";
+  bid: number | null;
+  ask: number | null;
+  source: string;
+}
+export interface FootprintStatusDTO {
+  started: boolean;
+  market_open: boolean;
+  dhan_ws_mode: string;
+  dhan_ws_connected: boolean;
+  subscribed_symbols: string[];
+  ticks_processed: number;
+  trades_classified: number;
+  in_memory_bars: number;
+  persisted_bars: number;
+  last_error: string;
+}
+export interface FootprintBarsResponse {
+  symbol: string;
+  timeframe: "1m" | "5m" | "15m";
+  row_size: number;
+  data_mode: "live_recorded" | "hybrid" | "ohlcv_fallback";
+  recording: boolean;
+  market_open: boolean;
+  ohlcv: FootprintOhlcvDTO[];
+  footprint: FootprintBarDTO[];
+  tape: FootprintTapeItemDTO[];
+  summary: {
+    footprint_bars: number;
+    ohlcv_bars: number;
+    total_bid_vol: number;
+    total_ask_vol: number;
+    total_delta: number;
+    total_trades: number;
+  };
+  status: FootprintStatusDTO;
+}
+
+export const getFootprintStatus = () => fetchAPI<FootprintStatusDTO>(`/api/footprint/status`);
+export const getFootprintBars = (
+  symbol: string,
+  timeframe: "1m" | "5m" | "15m" = "5m",
+  limit = 120,
+  rowSize?: number,
+) => {
+  const qs = new URLSearchParams({ symbol, timeframe, limit: String(limit) });
+  if (rowSize && rowSize > 0) qs.set("row_size", String(rowSize));
+  return fetchAPI<FootprintBarsResponse>(`/api/footprint/bars?${qs.toString()}`);
+};
+export const subscribeFootprint = (symbols: string[]) =>
+  fetchAPI<{ ok: boolean; subscribed_symbols: string[]; status: FootprintStatusDTO }>(
+    `/api/footprint/subscribe`,
+    { method: "POST", body: JSON.stringify({ symbols }) },
+  );
+export const unsubscribeFootprint = (symbols: string[]) =>
+  fetchAPI<{ ok: boolean; subscribed_symbols: string[]; status: FootprintStatusDTO }>(
+    `/api/footprint/unsubscribe`,
+    { method: "POST", body: JSON.stringify({ symbols }) },
+  );
 

@@ -716,7 +716,32 @@ def ensure_db():
                 updated_at TEXT DEFAULT (datetime('now'))
             );
 
+            -- Live DhanHQ Footprint / Order Flow bars (bid x ask volume per price bucket)
+            CREATE TABLE IF NOT EXISTS footprint_bars (
+                symbol TEXT NOT NULL,
+                timeframe TEXT NOT NULL,
+                bar_time INTEGER NOT NULL,
+                open REAL NOT NULL,
+                high REAL NOT NULL,
+                low REAL NOT NULL,
+                close REAL NOT NULL,
+                volume REAL NOT NULL DEFAULT 0,
+                bid_vol REAL NOT NULL DEFAULT 0,
+                ask_vol REAL NOT NULL DEFAULT 0,
+                delta REAL NOT NULL DEFAULT 0,
+                min_delta REAL NOT NULL DEFAULT 0,
+                max_delta REAL NOT NULL DEFAULT 0,
+                trade_count INTEGER NOT NULL DEFAULT 0,
+                row_size REAL NOT NULL,
+                cells_json TEXT NOT NULL DEFAULT '[]',
+                source TEXT NOT NULL DEFAULT 'dhan_ws_full',
+                updated_at TEXT DEFAULT (datetime('now')),
+                PRIMARY KEY (symbol, timeframe, bar_time)
+            );
+
             -- Relational & hot-query indexes
+            CREATE INDEX IF NOT EXISTS idx_footprint_bars_sym_tf_time
+                ON footprint_bars(symbol, timeframe, bar_time DESC);
             CREATE INDEX IF NOT EXISTS idx_chart_drawings_symbol
                 ON chart_drawings(symbol);
             CREATE INDEX IF NOT EXISTS idx_chart_alerts_symbol_active
