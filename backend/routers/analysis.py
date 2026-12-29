@@ -278,9 +278,9 @@ def update_pnl(task_id: str, data: PnLUpdate):
     pnl_pct = round((pnl_amount / data.entry_price) * 100, 2)
     pnl_status = "win" if pnl_amount > 0 else ("loss" if pnl_amount < 0 else "breakeven")
 
-    # Flip for SELL/SHORT signals
+    # Flip for SELL / STRONG SELL signals (and legacy SHORT/UNDERWEIGHT rows)
     signal = (analysis.get("signal") or "").upper()
-    if signal in ("SELL", "UNDERWEIGHT", "SHORT"):
+    if signal in ("SELL", "STRONG SELL", "UNDERWEIGHT", "SHORT"):
         pnl_amount = -pnl_amount
         pnl_pct = -pnl_pct
         pnl_status = "win" if pnl_amount > 0 else ("loss" if pnl_amount < 0 else "breakeven")

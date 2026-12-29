@@ -1335,6 +1335,53 @@ def update_paper_trade_status(trade_id: int, status: str):
         )
 
 
+CLOSED_PAPER_STATUSES = (
+    "stop_hit",
+    "target_hit",
+    "time_exit",
+    "quarantined",
+    "expired",
+    "manually_closed",
+)
+
+
+def close_paper_trade_record(
+    trade_id: int,
+    status: str,
+    close_price: float,
+    closed_pnl_pct: float,
+    note: str | None = None,
+) -> None:
+    """Persist structured exit status, exit price, realized P&L %, and timestamp."""
+    _migrate_paper_trades_columns()
+    with get_db() as conn:
+        if note:
+            conn.execute(
+                """UPDATE paper_trades SET
+                    status = ?,
+                    current_price = ?,
+                    close_price = ?,
+                    closed_pnl_pct = ?,
+                    closed_at = datetime('now'),
+                    notes = CASE WHEN COALESCE(notes, '') = '' THEN ? ELSE notes || '\n' || ? END,
+                    updated_at = datetime('now')
+                   WHERE id = ?""",
+                (status, round(float(close_price), 2), round(float(close_price), 2), round(float(closed_pnl_pct), 2), note, note, trade_id),
+            )
+        else:
+            conn.execute(
+                """UPDATE paper_trades SET
+                    status = ?,
+                    current_price = ?,
+                    close_price = ?,
+                    closed_pnl_pct = ?,
+                    closed_at = datetime('now'),
+                    updated_at = datetime('now')
+                   WHERE id = ?""",
+                (status, round(float(close_price), 2), round(float(close_price), 2), round(float(closed_pnl_pct), 2), trade_id),
+            )
+
+
 def delete_paper_trade(trade_id: int):
     with get_db() as conn:
         conn.execute("DELETE FROM paper_trades WHERE id = ?", (trade_id,))
@@ -1356,9 +1403,10 @@ def bulk_delete_paper_trades(ids: list[int] | None = None, status: str | None = 
             cur = conn.execute("DELETE FROM paper_trades")
             return int(cur.rowcount or 0)
         if st == "closed":
-            cur = conn.execute("DELETE FROM paper_trades WHERE status IN ('expired', 'manually_closed')")
+            ph = ",".join("?" for _ in CLOSED_PAPER_STATUSES)
+            cur = conn.execute(f"DELETE FROM paper_trades WHERE status IN ({ph})", CLOSED_PAPER_STATUSES)
             return int(cur.rowcount or 0)
-        if st in ("active", "expired", "manually_closed"):
+        if st in ("active",) + CLOSED_PAPER_STATUSES:
             cur = conn.execute("DELETE FROM paper_trades WHERE status = ?", (st,))
             return int(cur.rowcount or 0)
         return 0

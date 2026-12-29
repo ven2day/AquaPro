@@ -18,6 +18,7 @@ import pandas as pd
 
 from backend.db import (
     add_paper_trade,
+    close_paper_trade_record,
     ensure_db,
     get_db,
     get_setting,
@@ -153,7 +154,8 @@ def _default_config() -> dict[str, Any]:
         "wallet_capital_inr": DEFAULT_WALLET_CAPITAL_INR,
         "isolated_wallets": True,
         "capital_per_trade": 12500.0,
-        "include_statutory_costs": False,
+        "include_statutory_costs": True,
+        "swing_buy_only": True,
         "min_adv_cr": 0.0,
         "mirror_to_paper_trades": True,
         "strict_paper_only": True,
@@ -245,8 +247,11 @@ def get_forward_test_config() -> dict[str, Any]:
     cfg["max_open_trades"] = max(1, min(25, int(cfg.get("max_open_trades") or 2)))
     cfg["wallet_capital_inr"] = max(5000.0, min(5000000.0, float(cfg.get("wallet_capital_inr") or DEFAULT_WALLET_CAPITAL_INR)))
     cfg["isolated_wallets"] = bool(cfg.get("isolated_wallets", True))
-    cfg["capital_per_trade"] = max(1000.0, min(500000.0, float(cfg.get("capital_per_trade") or 12500.0)))
-    cfg["include_statutory_costs"] = bool(cfg.get("include_statutory_costs", False))
+    raw_cap_per_trade = max(1000.0, min(500000.0, float(cfg.get("capital_per_trade") or 12500.0)))
+    # Never let a single trade exceed the wallet (prevents 1-trade blowout + 1-share dust orders).
+    cfg["capital_per_trade"] = min(raw_cap_per_trade, cfg["wallet_capital_inr"])
+    cfg["include_statutory_costs"] = bool(cfg.get("include_statutory_costs", True))
+    cfg["swing_buy_only"] = bool(cfg.get("swing_buy_only", True))
     cfg["min_adv_cr"] = max(0.0, min(500.0, float(cfg.get("min_adv_cr") or 0.0)))
     safety = get_live_safety_state()
     cfg["strict_paper_only"] = not bool(safety.get("master_live_unlocked") and not safety.get("sandbox_only") and not safety.get("kill_switch_engaged"))
@@ -268,13 +273,15 @@ def save_forward_test_config(updates: dict[str, Any]) -> dict[str, Any]:
         "isolated_wallets",
         "capital_per_trade",
         "include_statutory_costs",
+        "swing_buy_only",
         "min_adv_cr",
         "mirror_to_paper_trades",
     ):
         if key in updates and updates[key] is not None:
             cfg[key] = updates[key]
     cfg["enabled"] = bool(cfg["enabled"])
-    cfg["include_statutory_costs"] = bool(cfg.get("include_statutory_costs", False))
+    cfg["include_statutory_costs"] = bool(cfg.get("include_statutory_costs", True))
+    cfg["swing_buy_only"] = bool(cfg.get("swing_buy_only", True))
     cfg["isolated_wallets"] = bool(cfg.get("isolated_wallets", True))
     cfg["mirror_to_paper_trades"] = bool(cfg["mirror_to_paper_trades"])
     cfg["universe"] = str(cfg["universe"] or "nifty50").strip().lower()
@@ -549,6 +556,7 @@ def _evaluate_open_trade(trade: dict[str, Any], hist: pd.DataFrame) -> dict[str,
         }
 
     days_held = 0
+    prev_ref_close = entry_price
     for idx in post_indices:
         days_held += 1
         b_open = float(opens[idx])
@@ -556,6 +564,22 @@ def _evaluate_open_trade(trade: dict[str, Any], hist: pd.DataFrame) -> dict[str,
         b_low = float(lows[idx])
         b_close = float(closes[idx])
         b_date = bar_dates[idx]
+
+        # Guard against unadjusted corporate actions / stock splits (NSE daily circuit max is 20%).
+        if prev_ref_close > 0 and abs(b_close - prev_ref_close) / prev_ref_close > 0.35:
+            return {
+                "status": "closed",
+                "trading_days_held": days_held,
+                "current_price": round(b_close, 2),
+                "exit_price": round(b_close, 2),
+                "exit_date": b_date,
+                "exit_reason": "SPLIT_ADJUST",
+                "gross_pnl_pct": 0.0,
+                "net_pnl_pct": 0.0,
+                "net_pnl_inr": 0.0,
+                "quantity": qty,
+            }
+        prev_ref_close = b_close
 
         exit_price: Optional[float] = None
         exit_reason: Optional[str] = None
@@ -616,12 +640,23 @@ def _evaluate_open_trade(trade: dict[str, Any], hist: pd.DataFrame) -> dict[str,
     }
 
 
+_EXIT_REASON_TO_PAPER_STATUS: dict[str, str] = {
+    "SL": "stop_hit",
+    "TARGET": "target_hit",
+    "TIME_EXIT": "time_exit",
+    "EOD_EXIT": "time_exit",
+    "MANUAL": "manually_closed",
+    "SELL_SIGNAL": "manually_closed",
+    "SPLIT_ADJUST": "quarantined",
+}
+
+
 def _sync_mirrored_paper_trade(paper_trade_id: Optional[int], eval_res: dict[str, Any]) -> None:
     if not paper_trade_id:
         return
     price = eval_res.get("exit_price") or eval_res.get("current_price")
     days = int(eval_res.get("trading_days_held") or 0)
-    if price:
+    if price and eval_res.get("exit_reason") != "SPLIT_ADJUST":
         field = "price_1d" if days <= 1 else ("price_3d" if days <= 3 else ("price_5d" if days <= 5 else "price_10d"))
         payload = {field: float(price)}
         if eval_res.get("status") == "closed" and field != "price_5d":
@@ -631,10 +666,24 @@ def _sync_mirrored_paper_trade(paper_trade_id: Optional[int], eval_res: dict[str
         except Exception:
             pass
     if eval_res.get("status") == "closed":
+        reason = str(eval_res.get("exit_reason") or "").upper()
+        paper_status = _EXIT_REASON_TO_PAPER_STATUS.get(reason, "expired")
+        exit_px = float(price or 0.0)
+        net_pct = float(eval_res.get("net_pnl_pct") or 0.0)
+        note = f"Auto-closed ({reason or 'EXIT'}) @ ₹{round(exit_px, 2)} · Net P&L: {net_pct:+.2f}%"
         try:
-            update_paper_trade_status(paper_trade_id, "expired")
+            close_paper_trade_record(
+                paper_trade_id,
+                status=paper_status,
+                close_price=exit_px,
+                closed_pnl_pct=net_pct,
+                note=note,
+            )
         except Exception:
-            pass
+            try:
+                update_paper_trade_status(paper_trade_id, paper_status)
+            except Exception:
+                pass
 
 
 def _detect_lgbm_v2_and_zigzag_candidates(
@@ -1045,7 +1094,8 @@ def run_forward_test_cycle(
         open_count = len(remaining_open)
         global_slots_left = max(0, int(cfg["max_open_trades"]) - open_count)
         isolated_wallets = bool(cfg.get("isolated_wallets", True))
-        wallet_budget = max(float(cfg.get("wallet_capital_inr") or DEFAULT_WALLET_CAPITAL_INR), float(cfg["capital_per_trade"]))
+        wallet_budget = float(cfg.get("wallet_capital_inr") or DEFAULT_WALLET_CAPITAL_INR)
+        swing_buy_only = bool(cfg.get("swing_buy_only", True))
 
         current_regime: Optional[str] = None
         try:
@@ -1058,10 +1108,56 @@ def run_forward_test_cycle(
         opened_now: list[dict[str, Any]] = []
         skipped_cap = 0
         skipped_illiquid = 0
+        skipped_short_delivery = 0
         for cand in candidates:
             strat = cand["strategy"]
             tkr = str(cand["ticker"]).upper()
             sig_date = str(cand["signal_date"])
+            is_intraday = cand.get("style") == "intraday" or (strat in INTRADAY_STRATEGIES)
+
+            # Real NSE cash-delivery rule: no naked overnight SHORT positions on swing trades.
+            # On SELL/STRONG SELL signals, exit any matching open BUY position instead of shorting.
+            if swing_buy_only and not is_intraday and cand["direction"] == "SHORT":
+                if (strat, tkr) in active_pairs:
+                    with get_db() as conn:
+                        open_hit = conn.execute(
+                            "SELECT * FROM forward_test_trades WHERE strategy = ? AND ticker = ? AND direction = 'LONG' AND status = 'open' LIMIT 1",
+                            (strat, tkr),
+                        ).fetchone()
+                    if open_hit:
+                        tr_hit = dict(open_hit)
+                        exit_p = float(cand["entry_price"])
+                        gross_pct = _calc_pnl_pct("LONG", float(tr_hit["entry_price"]), exit_p)
+                        net_pct = gross_pct - float(tr_hit.get("slippage_pct") or 0.0)
+                        net_inr = float(tr_hit["capital_allocated"]) * net_pct / 100.0
+                        with get_db() as conn:
+                            conn.execute(
+                                """UPDATE forward_test_trades
+                                   SET status = 'closed', current_price = ?, exit_price = ?, exit_date = ?,
+                                       exit_reason = 'SELL_SIGNAL', gross_pnl_pct = ?, net_pnl_pct = ?,
+                                       net_pnl_inr = ?, updated_at = datetime('now')
+                                   WHERE id = ?""",
+                                (round(exit_p, 2), round(exit_p, 2), sig_date, round(gross_pct, 2), round(net_pct, 2), round(net_inr, 2), tr_hit["id"]),
+                            )
+                        _sync_mirrored_paper_trade(
+                            tr_hit.get("paper_trade_id"),
+                            {
+                                "status": "closed",
+                                "exit_price": exit_p,
+                                "exit_reason": "SELL_SIGNAL",
+                                "net_pnl_pct": round(net_pct, 2),
+                                "trading_days_held": tr_hit.get("trading_days_held") or 1,
+                            },
+                        )
+                        active_pairs.discard((strat, tkr))
+                        strat_open_counts[strat] = max(0, strat_open_counts.get(strat, 1) - 1)
+                        strat_open_cap[strat] = max(0.0, strat_open_cap.get(strat, 0.0) - float(tr_hit.get("capital_allocated") or 0.0))
+                        global_slots_left += 1
+                        closed_now += 1
+                else:
+                    skipped_short_delivery += 1
+                continue
+
             if (strat, tkr) in active_pairs or (strat, tkr, sig_date) in seen_keys:
                 continue
 
@@ -1087,17 +1183,26 @@ def run_forward_test_cycle(
                 sl_price = float(cand.get("stop_loss_price") or round(entry_p * (1.0 - sl_pct), 2))
                 tgt_price = float(cand.get("target_price") or round(entry_p * (1.0 + tgt_pct), 2))
 
-            cap_alloc = float(cfg["capital_per_trade"])
+            # Equal-sized allocation strictly capped inside wallet budget.
+            # Skip when remaining cash cannot fund a full position (never open 1-share dust trades).
+            cap_alloc = min(float(cfg["capital_per_trade"]), wallet_budget)
             if isolated_wallets:
                 avail_wallet = max(0.0, wallet_budget - strat_open_cap.get(strat, 0.0))
-                if avail_wallet < entry_p:
+                if avail_wallet < cap_alloc or cap_alloc < entry_p:
                     skipped_cap += 1
                     continue
-                cap_alloc = min(cap_alloc, avail_wallet)
+            else:
+                total_used = sum(strat_open_cap.values())
+                avail_wallet = max(0.0, wallet_budget - total_used)
+                if avail_wallet < cap_alloc or cap_alloc < entry_p:
+                    skipped_cap += 1
+                    continue
 
-            qty = max(1, int(cap_alloc / entry_p))
+            qty = int(cap_alloc // entry_p)
+            if qty < 1:
+                skipped_cap += 1
+                continue
             actual_cap = round(qty * entry_p, 2)
-            is_intraday = cand.get("style") == "intraday" or (strat in INTRADAY_STRATEGIES)
             hist_df = intraday_frames.get(normalize_ticker(tkr)) if is_intraday else uni_frames.get(normalize_ticker(tkr))
             cost_info = estimate_nse_roundtrip_cost(
                 actual_cap,
@@ -1143,6 +1248,14 @@ def run_forward_test_cycle(
             if cfg["mirror_to_paper_trades"]:
                 setup_sig = (cand.get("setup_details") or {}).get("signal_type")
                 sig_name = str(setup_sig or _STRATEGY_SIGNAL_MAP.get((strat, cand["direction"]), strat_label))
+                conf_up = str(cand.get("confidence") or "MEDIUM").upper()
+                succ_prob = float(cand.get("success_probability") or 0)
+                is_strong = conf_up == "HIGH" or succ_prob >= 65
+                paper_sig = (
+                    ("STRONG BUY" if is_strong else "BUY")
+                    if cand["direction"] == "LONG"
+                    else ("STRONG SELL" if is_strong else "SELL")
+                )
                 try:
                     paper_id = add_paper_trade(
                         {
@@ -1150,8 +1263,8 @@ def run_forward_test_cycle(
                             "source": "forward_test",
                             "strategy": f"Forward: {strat_label}",
                             "direction": cand["direction"],
-                            "signal": "BUY" if cand["direction"] == "LONG" else "SELL",
-                            "confidence": str(cand.get("confidence") or "MEDIUM"),
+                            "signal": paper_sig,
+                            "confidence": conf_up,
                             "success_probability": cand.get("success_probability"),
                             "triggered_signals": [{"type": sig_name, "direction": "BULLISH" if cand["direction"] == "LONG" else "BEARISH"}],
                             "entry_price": entry_p,
@@ -1244,6 +1357,7 @@ def run_forward_test_cycle(
             "updated_open_count": updated_open,
             "skipped_max_cap": skipped_cap,
             "skipped_illiquid": skipped_illiquid,
+            "skipped_short_delivery": skipped_short_delivery,
             "cost_model": "nse_statutory_plus_impact" if cfg.get("include_statutory_costs") else "flat_slippage",
             "ai_cost_inr": 0,
         }
@@ -1295,7 +1409,13 @@ def close_forward_trade(trade_id: int) -> dict[str, Any]:
         )
     _sync_mirrored_paper_trade(
         tr.get("paper_trade_id"),
-        {"status": "closed", "exit_price": exit_price, "trading_days_held": tr.get("trading_days_held") or 1},
+        {
+            "status": "closed",
+            "exit_price": exit_price,
+            "exit_reason": "MANUAL",
+            "net_pnl_pct": round(net_pct, 2),
+            "trading_days_held": tr.get("trading_days_held") or 1,
+        },
     )
     return {"ok": True, "id": trade_id, "exit_price": round(exit_price, 2), "net_pnl_pct": round(net_pct, 2)}
 

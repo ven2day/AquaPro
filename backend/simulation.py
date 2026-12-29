@@ -18,6 +18,7 @@ from tradingagents.utils.market_calendar import next_trading_day, is_trading_day
 from backend.scanner import UNIVERSES
 from backend.db import (
     add_paper_trade,
+    close_paper_trade_record,
     list_paper_trades,
     update_paper_trade_current_prices,
     update_paper_trade_prices,
@@ -66,6 +67,21 @@ def _fetch_latest_close(symbol: str, timeframe: str = "1d") -> tuple[float | Non
         return None, f"Could not get a live price for {symbol} right now."
 
 
+def _normalize_paper_signal(signal: str | None) -> str:
+    s = (signal or "BUY").strip().upper().replace("_", " ")
+    if s in ("STRONG BUY", "OVERWEIGHT"):
+        return "STRONG BUY"
+    if s in ("BUY", "LONG", "ACCUMULATE"):
+        return "BUY"
+    if s in ("STRONG SELL",):
+        return "STRONG SELL"
+    if s in ("SELL", "UNDERWEIGHT", "SHORT", "REDUCE"):
+        return "SELL"
+    if s == "HOLD":
+        return "HOLD"
+    return "BUY"
+
+
 def open_paper_trade(
     ticker: str,
     source: str = "manual",
@@ -104,7 +120,37 @@ def open_paper_trade(
             return {"ok": False, "error": err or f"No price data for {symbol}"}
 
     entry_px = round(float(current_price), 2)
-    direction = "SHORT" if signal and signal.upper() in ("SELL", "STRONG SELL", "UNDERWEIGHT", "SHORT") else "LONG"
+    norm_signal = _normalize_paper_signal(signal)
+    is_sell_signal = norm_signal in ("SELL", "STRONG SELL")
+
+    # Real NSE cash-delivery rule: SELL / STRONG SELL closes an existing holding instead of
+    # opening a naked overnight SHORT position.
+    if is_sell_signal:
+        existing_long = next(
+            (
+                t
+                for t in list_paper_trades(status="active")
+                if str(t.get("ticker") or "").upper() == ticker.upper()
+                and str(t.get("direction") or "LONG").upper() == "LONG"
+            ),
+            None,
+        )
+        if existing_long is not None:
+            closed = close_paper_trade(int(existing_long["id"]))
+            if closed.get("ok"):
+                closed["action"] = "closed_existing"
+                closed["signal"] = norm_signal
+            return closed
+        return {
+            "ok": False,
+            "error": (
+                f"No active {ticker.upper()} holding to {norm_signal}. "
+                "Overnight cash-equity shorting is disabled (matches real NSE delivery rules)."
+            ),
+        }
+
+    direction = "LONG"
+    signal = norm_signal
 
     # Compute share quantity & capital allocation
     if quantity is not None and int(quantity) >= 1:
@@ -297,11 +343,11 @@ def refresh_paper_trade_prices(trade_id: int = None) -> dict:  # type: ignore[as
 
     # Batch-fetch live/latest closes for active trades in parallel (not one by one)
     active_trades = [t for t in all_trades if t["status"] == "active"]
+    live_updates: dict[int, float] = {}
     if active_trades and getattr(yf, "Ticker", None) is _ORIG_YF_TICKER:
         try:
             active_syms = list({normalize_ticker(t["ticker"]) for t in active_trades})
             prefetched = prefetch_histories(active_syms, period="1mo", interval="1d", max_workers=6, force_refresh=False)
-            live_updates: dict[int, float] = {}
             for tr in active_trades:
                 try:
                     sym = normalize_ticker(tr["ticker"])
@@ -343,9 +389,70 @@ def refresh_paper_trade_prices(trade_id: int = None) -> dict:  # type: ignore[as
             update_paper_trade_prices(trade["id"], prices)
             updated_count += 1
 
+        # Guard against unadjusted corporate actions / stock splits (e.g. 20:1 split)
+        entry_px = float(trade.get("entry_price") or 0.0)
+        cur_px = float(live_updates.get(trade["id"]) or trade.get("current_price") or 0.0)
+        if trade["status"] == "active" and entry_px > 0 and cur_px > 0 and abs(cur_px - entry_px) / entry_px > 0.35:
+            close_paper_trade_record(
+                trade["id"],
+                status="quarantined",
+                close_price=cur_px,
+                closed_pnl_pct=0.0,
+                note=f"Quarantined: >35% price jump (₹{entry_px} → ₹{cur_px}) looks like a stock split / corporate action.",
+            )
+            continue
+
+        # Auto-close active trades on Stop-Loss / Target / holding horizon (like real brackets)
+        if trade["status"] == "active" and entry_px > 0 and cur_px > 0:
+            sl_val = trade.get("stop_loss")
+            t1_val = trade.get("target_1")
+            mult = -1.0 if str(trade.get("direction") or "LONG").upper() == "SHORT" else 1.0
+            realized_pct = round(mult * (cur_px - entry_px) / entry_px * 100.0, 2)
+            strat_txt = str(trade.get("strategy") or "")
+            if sl_val is not None and (
+                (mult > 0 and cur_px <= float(sl_val)) or (mult < 0 and cur_px >= float(sl_val))
+            ):
+                close_paper_trade_record(
+                    trade["id"],
+                    status="stop_hit",
+                    close_price=cur_px,
+                    closed_pnl_pct=realized_pct,
+                    note=f"Stop-loss hit (SL ₹{sl_val}) @ ₹{cur_px} · P&L: {realized_pct:+.2f}%",
+                )
+                continue
+            if t1_val is not None and (
+                (mult > 0 and cur_px >= float(t1_val)) or (mult < 0 and cur_px <= float(t1_val))
+            ):
+                close_paper_trade_record(
+                    trade["id"],
+                    status="target_hit",
+                    close_price=cur_px,
+                    closed_pnl_pct=realized_pct,
+                    note=f"Target hit (T1 ₹{t1_val}) @ ₹{cur_px} · P&L: {realized_pct:+.2f}%",
+                )
+                continue
+            # Respect "+15d" horizon on AI Simulation Desk trades (~21 calendar days)
+            if "+15d" in strat_txt and days_since >= 21:
+                close_paper_trade_record(
+                    trade["id"],
+                    status="time_exit",
+                    close_price=cur_px,
+                    closed_pnl_pct=realized_pct,
+                    note=f"Horizon exit (+15d) @ ₹{cur_px} · P&L: {realized_pct:+.2f}%",
+                )
+                continue
+
         # Auto-expire only after 30 trading days window (~45 calendar days)
         if days_since > 45 and trade["status"] == "active":
-            update_paper_trade_status(trade["id"], "expired")
+            mult = -1.0 if str(trade.get("direction") or "LONG").upper() == "SHORT" else 1.0
+            realized_pct = round(mult * (cur_px - entry_px) / entry_px * 100.0, 2) if entry_px > 0 and cur_px > 0 else 0.0
+            close_paper_trade_record(
+                trade["id"],
+                status="time_exit",
+                close_price=cur_px or entry_px,
+                closed_pnl_pct=realized_pct,
+                note=f"Max hold exit (>45d) @ ₹{cur_px or entry_px} · P&L: {realized_pct:+.2f}%",
+            )
 
     # Also refresh shadow trades so they stay in sync with paper trades.
     # Best-effort, never raises.
@@ -414,21 +521,33 @@ def enrich_paper_trades(trades: list[dict], *, use_cached_live: bool = True) -> 
                 cur = cur or entry
             cur_f = round(float(cur), 2) if cur is not None else round(entry, 2)
             tr["current_price"] = cur_f
-            pnl_pct = round(mult * (cur_f - entry) / entry * 100.0, 2) if entry > 0 else 0.0
-            pnl_inr = round(mult * (cur_f - entry) * qty, 2)
-            tr["live_pnl_pct"] = pnl_pct
-            tr["live_pnl_inr"] = pnl_inr
+            split_suspect = entry > 0 and cur_f > 0 and abs(cur_f - entry) / entry > 0.35
+            tr["split_suspect"] = split_suspect
+            if split_suspect:
+                tr["live_pnl_pct"] = 0.0
+                tr["live_pnl_inr"] = 0.0
+            else:
+                pnl_pct = round(mult * (cur_f - entry) / entry * 100.0, 2) if entry > 0 else 0.0
+                pnl_inr = round(mult * (cur_f - entry) * qty, 2)
+                tr["live_pnl_pct"] = pnl_pct
+                tr["live_pnl_inr"] = pnl_inr
         else:
             close_px = tr.get("close_price") or tr.get("price_30d") or tr.get("price_15d") or tr.get("price_10d") or tr.get("price_5d") or tr.get("price_3d") or tr.get("price_1d") or tr.get("current_price") or entry
             close_f = round(float(close_px), 2) if close_px is not None else round(entry, 2)
             tr["close_price"] = close_f
             tr["current_price"] = close_f
             c_pct = tr.get("closed_pnl_pct")
-            if c_pct is None and entry > 0:
-                c_pct = round(mult * (close_f - entry) / entry * 100.0, 2)
-            tr["closed_pnl_pct"] = c_pct
-            tr["live_pnl_pct"] = c_pct
-            tr["live_pnl_inr"] = round(mult * (close_f - entry) * qty, 2)
+            if status == "quarantined":
+                tr["split_suspect"] = True
+                tr["closed_pnl_pct"] = 0.0
+                tr["live_pnl_pct"] = 0.0
+                tr["live_pnl_inr"] = 0.0
+            else:
+                if c_pct is None and entry > 0:
+                    c_pct = round(mult * (close_f - entry) / entry * 100.0, 2)
+                tr["closed_pnl_pct"] = c_pct
+                tr["live_pnl_pct"] = c_pct
+                tr["live_pnl_inr"] = round(mult * (close_f - entry) * qty, 2)
         out.append(tr)
     return out
 
@@ -453,9 +572,9 @@ def paper_trading_stats() -> dict:
         }
 
     active_list = [t for t in trades if t["status"] == "active"]
-    closed_list = [t for t in trades if t["status"] != "active"]
-    deployed = round(sum(float(t.get("capital_inr") or 0.0) for t in active_list), 2)
-    unrl_inr = round(sum(float(t.get("live_pnl_inr") or 0.0) for t in active_list), 2)
+    closed_list = [t for t in trades if t["status"] not in ("active", "quarantined")]
+    deployed = round(sum(float(t.get("capital_inr") or 0.0) for t in active_list if not t.get("split_suspect")), 2)
+    unrl_inr = round(sum(float(t.get("live_pnl_inr") or 0.0) for t in active_list if not t.get("split_suspect")), 2)
     unrl_pct = round((unrl_inr / deployed * 100.0), 2) if deployed > 0 else 0.0
     real_inr = round(sum(float(t.get("live_pnl_inr") or 0.0) for t in closed_list), 2)
     closed_wins = sum(1 for t in closed_list if float(t.get("live_pnl_pct") or 0.0) > 0.0)

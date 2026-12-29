@@ -839,6 +839,7 @@ def test_forward_tester_paper_lifecycle_and_api(isolated_home, monkeypatch):
                 "stop_loss_pct": 3.0,
                 "target_pct": 5.0,
                 "slippage_pct": 0.15,
+                "include_statutory_costs": False,
                 "max_open_trades": 2,
                 "capital_per_trade": 20000.0,
             },

@@ -473,12 +473,12 @@ def create_portfolio_manager(llm: Any, memory: Any):
 
 ---
 
-**Rating Scale** (use exactly one):
+**Rating Scale** (use exactly one — NSE cash delivery, no naked overnight shorts):
 - **Strong Buy**: High conviction — enter immediately with full planned position
 - **Buy**: Favorable setup — enter with partial position, scale in on dips
 - **Hold**: No new action — maintain existing position if any
-- **Sell**: Exit existing position or avoid entry
-- **Short**: Consider short position or put options (for F&O eligible stocks)
+- **Sell**: Exit existing holding or avoid new entry
+- **Strong Sell**: Urgent exit of existing holding — high downside risk, do not buy
 
 **Context:**
 - Research Manager's investment plan: **{state['investment_plan']}**
@@ -486,7 +486,7 @@ def create_portfolio_manager(llm: Any, memory: Any):
 - Lessons from past decisions: **{past_memory_str}**
 
 **Required Output Structure:**
-1. **Rating**: One of Strong Buy / Buy / Hold / Sell / Short
+1. **Rating**: One of Strong Buy / Buy / Hold / Sell / Strong Sell
 2. **Entry Price**: Specific price level or "at market"
 3. **Stop-Loss**: Mandatory — specific price with reasoning
 4. **Target 1**: First profit-taking level

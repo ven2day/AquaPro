@@ -70,7 +70,16 @@ export interface PaperTradesPanelProps {
 }
 
 type StatusFilter = "all" | "active" | "closed";
-type DirectionFilter = "ALL" | "LONG" | "SHORT";
+type SignalFilter = "ALL" | "STRONG BUY" | "BUY" | "SELL" | "STRONG SELL";
+
+function normalizeBlotterSignal(sig: string | null | undefined, dir?: string | null): string {
+  const s = (sig || "").trim().toUpperCase().replace(/_/g, " ");
+  if (s === "STRONG BUY" || s === "OVERWEIGHT") return "STRONG BUY";
+  if (s === "BUY" || s === "LONG") return "BUY";
+  if (s === "STRONG SELL") return "STRONG SELL";
+  if (s === "SELL" || s === "SHORT" || s === "UNDERWEIGHT") return "SELL";
+  return (dir || "").toUpperCase() === "SHORT" ? "SELL" : "BUY";
+}
 
 function fmtInr(v: number): string {
   const abs = Math.abs(Math.round(v));
@@ -102,7 +111,7 @@ export function PaperTradesPanel({
 
   // Blotter controls
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
-  const [dirFilter, setDirFilter] = useState<DirectionFilter>("ALL");
+  const [dirFilter, setDirFilter] = useState<SignalFilter>("ALL");
   const [searchText, setSearchText] = useState("");
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [closingId, setClosingId] = useState<number | null>(null);
@@ -193,9 +202,20 @@ export function PaperTradesPanel({
         stop_loss?: number;
         target_1?: number;
         timeframe?: string;
+        action?: string;
       };
       if (res.ok === false) {
         toast.error(res.error || `Failed to open ${ticker}`);
+      } else if (res.action === "closed_existing") {
+        toast.success(`Closed existing ${ticker} holding (${quickSignal})`, {
+          description: "Matches NSE cash-delivery rules (no overnight short).",
+        });
+        setQuickTicker("");
+        setSlText("");
+        setT1Text("");
+        setQuickNotes("");
+        await onReload();
+        onReloadSummary();
       } else {
         const tfLabel = (res.timeframe || quickTimeframe).toUpperCase();
         toast.success(`Paper Order Filled: ${ticker} (${tfLabel} · ${quickSignal})`, {
@@ -306,7 +326,7 @@ export function PaperTradesPanel({
     return trades.filter((t) => {
       if (statusFilter === "active" && t.status !== "active") return false;
       if (statusFilter === "closed" && t.status === "active") return false;
-      if (dirFilter !== "ALL" && (t.direction || "LONG") !== dirFilter) return false;
+      if (dirFilter !== "ALL" && normalizeBlotterSignal(t.signal, t.direction) !== dirFilter) return false;
       if (q) {
         const hit =
           t.ticker.toUpperCase().includes(q) ||
@@ -493,34 +513,34 @@ export function PaperTradesPanel({
               />
             </div>
 
-            {/* Side */}
-            <div className="sm:col-span-3 lg:col-span-2">
+            {/* Signal */}
+            <div className="sm:col-span-3 lg:col-span-3">
               <label className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground block mb-1">
-                Side
+                Signal
               </label>
-              <div className="grid grid-cols-2 gap-1 rounded-md border border-input p-0.5 bg-muted/30 h-9">
-                <button
-                  type="button"
-                  onClick={() => setQuickSignal("BUY")}
-                  className={`rounded text-xs font-semibold flex items-center justify-center gap-1 transition-colors ${
-                    quickSignal.includes("BUY")
-                      ? "bg-emerald-600 text-white shadow-xs"
-                      : "text-muted-foreground hover:text-foreground"
-                  }`}
-                >
-                  <TrendingUp className="h-3 w-3" /> BUY
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setQuickSignal("SELL")}
-                  className={`rounded text-xs font-semibold flex items-center justify-center gap-1 transition-colors ${
-                    quickSignal.includes("SELL")
-                      ? "bg-rose-600 text-white shadow-xs"
-                      : "text-muted-foreground hover:text-foreground"
-                  }`}
-                >
-                  <TrendingDown className="h-3 w-3" /> SELL
-                </button>
+              <div className="grid grid-cols-4 gap-0.5 rounded-md border border-input p-0.5 bg-muted/30 h-9">
+                {(
+                  [
+                    ["STRONG BUY", "S.BUY", "bg-emerald-700 text-white"],
+                    ["BUY", "BUY", "bg-emerald-600 text-white"],
+                    ["SELL", "SELL", "bg-rose-600 text-white"],
+                    ["STRONG SELL", "S.SELL", "bg-rose-700 text-white"],
+                  ] as const
+                ).map(([sig, label, activeCls]) => (
+                  <button
+                    key={sig}
+                    type="button"
+                    title={sig}
+                    onClick={() => setQuickSignal(sig)}
+                    className={`rounded text-[10px] font-semibold flex items-center justify-center transition-colors ${
+                      quickSignal === sig
+                        ? `${activeCls} shadow-xs`
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
               </div>
             </div>
 
@@ -703,12 +723,12 @@ export function PaperTradesPanel({
               </div>
 
               <div className="inline-flex rounded-lg border border-border bg-muted/40 p-0.5 text-xs">
-                {(["ALL", "LONG", "SHORT"] as const).map((df) => (
+                {(["ALL", "STRONG BUY", "BUY", "SELL", "STRONG SELL"] as const).map((df) => (
                   <button
                     key={df}
                     type="button"
                     onClick={() => setDirFilter(df)}
-                    className={`px-2 py-1 rounded-md font-mono text-[11px] transition-colors ${
+                    className={`px-2 py-1 rounded-md font-mono text-[10px] transition-colors ${
                       dirFilter === df
                         ? "bg-background text-foreground font-semibold shadow-xs"
                         : "text-muted-foreground hover:text-foreground"

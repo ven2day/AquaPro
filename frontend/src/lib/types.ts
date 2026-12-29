@@ -201,4 +201,4 @@ export interface WSEvent {
   stats?: AnalysisStatsSummary;
 }
 
-export type Signal = "STRONG BUY" | "BUY" | "HOLD" | "SELL" | "SHORT" | "OVERWEIGHT" | "UNDERWEIGHT";
+export type Signal = "STRONG BUY" | "BUY" | "HOLD" | "SELL" | "STRONG SELL" | "SHORT" | "OVERWEIGHT" | "UNDERWEIGHT";

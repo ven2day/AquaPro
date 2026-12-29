@@ -111,6 +111,7 @@ export interface PaperTrade {
   closed_at?: string | null;
   live_pnl_pct?: number | null;
   live_pnl_inr?: number | null;
+  split_suspect?: boolean;
   stop_loss?: number | null;
   target_1?: number | null;
   target_2?: number | null;
@@ -128,7 +129,7 @@ export interface PaperTrade {
   pnl_10d_pct: number | null;
   pnl_15d_pct?: number | null;
   pnl_30d_pct?: number | null;
-  status: "active" | "expired" | "manually_closed";
+  status: "active" | "stop_hit" | "target_hit" | "time_exit" | "quarantined" | "expired" | "manually_closed";
   notes: string | null;
   regime_at_entry: string | null;
   updated_at: string;
@@ -705,12 +706,20 @@ export function PaperTradeRow({
           </div>
         </TableCell>
         <TableCell className="text-right whitespace-nowrap tabular-nums">
-          <div className={`text-xs sm:text-sm font-bold font-mono ${isPositive ? "text-emerald-600 dark:text-emerald-400" : isNegative ? "text-rose-600 dark:text-rose-400" : "text-muted-foreground"}`}>
-            {liveInr >= 0 ? "+" : "−"}₹{Math.abs(Math.round(liveInr)).toLocaleString("en-IN")}
-          </div>
-          <div className={`text-[11px] font-mono ${isPositive ? "text-emerald-600/90 dark:text-emerald-400/90" : isNegative ? "text-rose-600/90 dark:text-rose-400/90" : "text-muted-foreground"}`}>
-            {livePct >= 0 ? "+" : ""}{livePct.toFixed(2)}%
-          </div>
+          {t.split_suspect ? (
+            <div className="text-[11px] font-mono text-amber-600 dark:text-amber-400">
+              Split adj.
+            </div>
+          ) : (
+            <>
+              <div className={`text-xs sm:text-sm font-bold font-mono ${isPositive ? "text-emerald-600 dark:text-emerald-400" : isNegative ? "text-rose-600 dark:text-rose-400" : "text-muted-foreground"}`}>
+                {liveInr >= 0 ? "+" : "−"}₹{Math.abs(Math.round(liveInr)).toLocaleString("en-IN")}
+              </div>
+              <div className={`text-[11px] font-mono ${isPositive ? "text-emerald-600/90 dark:text-emerald-400/90" : isNegative ? "text-rose-600/90 dark:text-rose-400/90" : "text-muted-foreground"}`}>
+                {livePct >= 0 ? "+" : ""}{livePct.toFixed(2)}%
+              </div>
+            </>
+          )}
         </TableCell>
         <TableCell className="min-w-[135px]">
           {t.stop_loss != null && t.target_1 != null && bracketPct != null ? (
@@ -753,12 +762,28 @@ export function PaperTradeRow({
             className={`text-[10px] uppercase font-mono ${
               t.status === "active"
                 ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-                : t.status === "manually_closed"
-                  ? "border-sky-500/35 bg-sky-500/10 text-sky-700 dark:text-sky-300"
-                  : "text-muted-foreground"
+                : t.status === "target_hit"
+                  ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                  : t.status === "stop_hit"
+                    ? "border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300"
+                    : t.status === "quarantined"
+                      ? "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                      : t.status === "manually_closed" || t.status === "time_exit"
+                        ? "border-sky-500/35 bg-sky-500/10 text-sky-700 dark:text-sky-300"
+                        : "text-muted-foreground"
             }`}
           >
-            {t.status === "manually_closed" ? "closed" : t.status}
+            {t.status === "manually_closed"
+              ? "closed"
+              : t.status === "target_hit"
+                ? "target hit"
+                : t.status === "stop_hit"
+                  ? "stop hit"
+                  : t.status === "time_exit"
+                    ? "time exit"
+                    : t.status === "quarantined"
+                      ? "split adj"
+                      : t.status}
           </Badge>
         </TableCell>
         <TableCell>
