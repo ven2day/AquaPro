@@ -99,7 +99,16 @@ def test_footprint_recorder_quote_rule_persistence_and_api(tmp_path, monkeypatch
     base_ts = 1767000000
 
     # Baseline tick sets initial cumulative volume & day (marked as source="test" for market-closed tests)
-    rec.on_tick({"symbol": "RELIANCE", "ltp": 1250.0, "volume": 1000, "ltq": 10, "ltt": base_ts, "best_bid": 1249.5, "best_ask": 1250.5, "source": "test"})
+    sample_depth = [
+        {"bid_price": 1250.0, "bid_qty": 800, "bid_orders": 12, "ask_price": 1250.5, "ask_qty": 200, "ask_orders": 4},
+        {"bid_price": 1249.5, "bid_qty": 500, "bid_orders": 8, "ask_price": 1251.0, "ask_qty": 300, "ask_orders": 6},
+    ]
+    rec.on_tick({"symbol": "RELIANCE", "ltp": 1250.0, "volume": 1000, "ltq": 10, "ltt": base_ts, "best_bid": 1249.5, "best_ask": 1250.5, "depth": sample_depth, "source": "test"})
+    dom = rec.get_dom("RELIANCE")
+    assert dom["liquidity_bias"] == "BUY WALL"
+    assert dom["spread"] == 0.5
+    assert dom["total_bid_qty"] == 1300
+    assert dom["total_ask_qty"] == 500
     # Lift ask (aggressive BUY, +100 qty)
     rec.on_tick({"symbol": "RELIANCE", "ltp": 1250.5, "volume": 1100, "ltq": 100, "ltt": base_ts + 5, "best_bid": 1250.0, "best_ask": 1250.5, "source": "test"})
     # Hit bid (aggressive SELL, +40 qty)

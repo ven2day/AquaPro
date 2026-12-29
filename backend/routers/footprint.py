@@ -74,3 +74,9 @@ def footprint_signal(
         "timeframe": timeframe,
         **get_footprint_recorder().get_signal(symbol, timeframe=timeframe),
     }
+
+
+@router.get("/dom")
+def footprint_dom(symbol: str = Query(..., min_length=1, max_length=32)):
+    """Return latest 5-level live Market Depth (DOM) ladder for a symbol."""
+    return get_footprint_recorder().get_dom(symbol)

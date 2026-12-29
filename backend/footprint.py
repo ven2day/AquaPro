@@ -636,6 +636,8 @@ class FootprintRecorder:
         self._bars: dict[tuple[str, str, int], _LiveBarState] = {}
         # Rolling tape: symbol -> deque of classified prints
         self._tape: dict[str, deque[dict[str, Any]]] = {}
+        # Latest 5-level DOM snapshot per symbol (from DhanHQ v2 Full packet)
+        self._dom: dict[str, dict[str, Any]] = {}
         # Counters
         self._ticks_processed = 0
         self._trades_classified = 0
@@ -740,8 +742,6 @@ class FootprintRecorder:
         if source == "dhan_rest" and not allow_closed:
             # REST quote polling repeats frozen closing snapshots with synthetic ltt timestamps.
             return
-        if not allow_closed and source != "test" and not is_nse_open():
-            return
 
         ltp = float(tick.get("ltp") or 0.0)
         if ltp <= 0 or not math.isfinite(ltp):
@@ -751,6 +751,13 @@ class FootprintRecorder:
         if now_sec <= 1_600_000_000 or now_sec > int(time.time()) + 300:
             now_sec = int(time.time())
         ist_day = datetime.fromtimestamp(now_sec, tz=timezone.utc).astimezone(IST).strftime("%Y-%m-%d")
+
+        raw_depth = tick.get("depth")
+        if isinstance(raw_depth, list) and raw_depth:
+            self._update_dom_snapshot(sym, ltp, raw_depth, source, now_sec)
+
+        if not allow_closed and source != "test" and not is_nse_open():
+            return
 
         cum_vol = int(tick.get("volume") or 0)
         ltq = max(0, int(tick.get("ltq") or 0))
@@ -916,6 +923,82 @@ class FootprintRecorder:
             "in_memory_bars": mem_bars,
             "persisted_bars": db_bars,
             "last_error": hub_status.get("last_error") or "",
+        }
+
+    def _update_dom_snapshot(
+        self,
+        sym: str,
+        ltp: float,
+        raw_depth: list[dict[str, Any]],
+        source: str,
+        ts_sec: int,
+    ) -> None:
+        bids = []
+        asks = []
+        total_b = 0
+        total_a = 0
+        for lvl in raw_depth[:5]:
+            bp = round(float(lvl.get("bid_price") or 0.0), 2)
+            bq = max(0, int(lvl.get("bid_qty") or 0))
+            bo = max(0, int(lvl.get("bid_orders") or 0))
+            ap = round(float(lvl.get("ask_price") or 0.0), 2)
+            aq = max(0, int(lvl.get("ask_qty") or 0))
+            ao = max(0, int(lvl.get("ask_orders") or 0))
+            if bp > 0:
+                bids.append({"price": bp, "qty": bq, "orders": bo})
+                total_b += bq
+            if ap > 0:
+                asks.append({"price": ap, "qty": aq, "orders": ao})
+                total_a += aq
+        max_q = max([x["qty"] for x in bids + asks] or [1])
+        for x in bids:
+            x["pct"] = round(x["qty"] / max_q * 100.0, 1)
+        for x in asks:
+            x["pct"] = round(x["qty"] / max_q * 100.0, 1)
+        # Sort asks low->high (UI displays top->bottom reversed) and bids high->low
+        asks.sort(key=lambda x: x["price"])
+        bids.sort(key=lambda x: x["price"], reverse=True)
+        best_bid = bids[0]["price"] if bids else 0.0
+        best_ask = asks[0]["price"] if asks else 0.0
+        spread = round(max(0.0, best_ask - best_bid), 2) if (best_bid > 0 and best_ask > 0) else 0.0
+        spread_bps = round((spread / ltp) * 10000.0, 1) if (spread > 0 and ltp > 0) else 0.0
+        ratio = round(total_b / max(1, total_a), 2) if (total_b + total_a) > 0 else 1.0
+        bias = "BUY WALL" if ratio >= 1.35 else ("SELL WALL" if ratio <= 0.74 else "BALANCED")
+        with self._lock:
+            self._dom[sym] = {
+                "symbol": sym,
+                "ltp": round(ltp, 2),
+                "time": ts_sec,
+                "source": source,
+                "bids": bids,
+                "asks": asks,
+                "total_bid_qty": total_b,
+                "total_ask_qty": total_a,
+                "imbalance_ratio": ratio,
+                "spread": spread,
+                "spread_bps": spread_bps,
+                "liquidity_bias": bias,
+            }
+
+    def get_dom(self, symbol: str) -> dict[str, Any]:
+        sym = _clean_sym(symbol)
+        with self._lock:
+            snap = self._dom.get(sym)
+            if snap:
+                return dict(snap)
+        return {
+            "symbol": sym,
+            "ltp": 0.0,
+            "time": 0,
+            "source": "none",
+            "bids": [],
+            "asks": [],
+            "total_bid_qty": 0,
+            "total_ask_qty": 0,
+            "imbalance_ratio": 1.0,
+            "spread": 0.0,
+            "spread_bps": 0.0,
+            "liquidity_bias": "WAITING",
         }
 
     def get_tape(self, symbol: str, limit: int = 60) -> list[dict[str, Any]]:
@@ -1110,6 +1193,30 @@ class FootprintRecorder:
         total_delta = round(total_ask - total_bid, 2)
         total_trades = sum(int(b.get("tradeCount") or 0) for b in fp_bars)
 
+        # Build CVD + per-bar Delta strip from live bars (or estimated bars when market closed)
+        src_for_cvd = fp_bars if len(fp_bars) >= 2 else estimated_bars
+        cvd_running = 0.0
+        cvd_series: list[dict[str, Any]] = []
+        for idx, b in enumerate(src_for_cvd[-80:]):
+            bd = float(b.get("delta") or 0.0)
+            bv = max(1.0, float(b.get("volume") or 1.0))
+            cvd_running += bd
+            prev_b = src_for_cvd[-80:][idx - 1] if idx > 0 else b
+            is_div = (
+                (float(b.get("low") or 0.0) < float(prev_b.get("low") or 0.0) and bd > 0)
+                or (float(b.get("high") or 0.0) > float(prev_b.get("high") or 0.0) and bd < 0)
+            )
+            cvd_series.append(
+                {
+                    "time": int(b["time"]),
+                    "delta": round(bd, 0),
+                    "cvd": round(cvd_running, 0),
+                    "deltaPct": round((bd / bv) * 100.0, 1),
+                    "volume": round(bv, 0),
+                    "divergence": bool(is_div),
+                }
+            )
+
         return {
             "symbol": sym,
             "timeframe": tf,
@@ -1121,6 +1228,8 @@ class FootprintRecorder:
             "ohlcv": ohlcv_bars,
             "footprint": fp_bars,
             "estimated_footprint": estimated_bars,
+            "cvd_series": cvd_series,
+            "dom": self.get_dom(sym),
             "tape": self.get_tape(sym, limit=60),
             "analysis": analysis,
             "summary": {

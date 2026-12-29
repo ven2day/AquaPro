@@ -1396,6 +1396,34 @@ export interface FootprintAnalysisDTO {
   headline?: string;
   bullets: string[];
 }
+export interface FootprintDomLevelDTO {
+  price: number;
+  qty: number;
+  orders: number;
+  pct: number;
+}
+export interface FootprintDomDTO {
+  symbol: string;
+  ltp: number;
+  time: number;
+  source: string;
+  bids: FootprintDomLevelDTO[];
+  asks: FootprintDomLevelDTO[];
+  total_bid_qty: number;
+  total_ask_qty: number;
+  imbalance_ratio: number;
+  spread: number;
+  spread_bps: number;
+  liquidity_bias: "BUY WALL" | "SELL WALL" | "BALANCED" | "WAITING";
+}
+export interface FootprintCvdPointDTO {
+  time: number;
+  delta: number;
+  cvd: number;
+  deltaPct: number;
+  volume: number;
+  divergence: boolean;
+}
 export interface FootprintBarsResponse {
   symbol: string;
   timeframe: "1m" | "5m" | "15m";
@@ -1407,6 +1435,8 @@ export interface FootprintBarsResponse {
   ohlcv: FootprintOhlcvDTO[];
   footprint: FootprintBarDTO[];
   estimated_footprint?: FootprintBarDTO[];
+  cvd_series?: FootprintCvdPointDTO[];
+  dom?: FootprintDomDTO;
   tape: FootprintTapeItemDTO[];
   analysis?: FootprintAnalysisDTO;
   summary: {

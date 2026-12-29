@@ -178,11 +178,25 @@ export default function FootprintPage() {
     void loadData(false);
   }, [loadData]);
 
-  // Poll cleanly while visible (faster during NSE hours when recording)
-  const pollMs = data?.market_open && data?.recording ? 3000 : 15000;
+  // Poll cleanly while visible (ultra-responsive 2s during NSE hours when recording)
+  const pollMs = data?.market_open && data?.recording ? 2000 : 15000;
   useVisibleInterval(() => {
     void loadData(true);
   }, pollMs);
+
+  const handleQuickZoom = (barsToShow: number | "fit") => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    const total = viewMode === "clusters" && hasRenderableFootprint
+      ? activeFootprintBars.length
+      : (data?.ohlcv?.length ?? 0);
+    if (total === 0) return;
+    if (barsToShow === "fit" || typeof chart.setVisibleLogicalRange !== "function") {
+      chart.fitContent();
+      return;
+    }
+    chart.setVisibleLogicalRange({ from: Math.max(0, total - barsToShow), to: total + 0.5 });
+  };
 
   const handleApplySymbol = (raw: string) => {
     const clean = raw.trim().toUpperCase().replace(/\.(NS|BO)$/i, "");
@@ -257,6 +271,7 @@ export default function FootprintPage() {
 
     // Rebuild chart cleanly whenever symbol, timeframe, or mode changes so Y-axis/timeScale never stick to a prior stock
     const nextChartKey = `${data.symbol}:${data.timeframe}:${range}:${wantMode}`;
+    const prevChartKey = chartKeyRef.current;
     try {
       setChartError(null);
       if (!chartRef.current || chartKeyRef.current !== nextChartKey) {
@@ -286,6 +301,7 @@ export default function FootprintPage() {
       }
 
       const chart = chartRef.current;
+      const isNewChart = prevChartKey !== nextChartKey;
       // Always keep the primary candlestick series populated so the Y-axis stays anchored to real ₹ prices
       if (candleSeriesRef.current) {
         candleSeriesRef.current.setData(seriesBars);
@@ -332,12 +348,14 @@ export default function FootprintPage() {
           });
         }
         fpRef.current.setBars(activeFootprintBars);
-        // Zoom neatly onto the newest ~12 candles so Bid x Ask numbers inside each candle stay crisp and readable
-        const n = activeFootprintBars.length;
-        if (n > 14 && typeof chart.setVisibleLogicalRange === "function") {
-          chart.setVisibleLogicalRange({ from: n - 12, to: n + 0.5 });
-        } else {
-          chart.fitContent();
+        // Only reset zoom on symbol/timeframe/mode switch — never jump user's zoom during live ticks!
+        if (isNewChart) {
+          const n = activeFootprintBars.length;
+          if (n > 14 && typeof chart.setVisibleLogicalRange === "function") {
+            chart.setVisibleLogicalRange({ from: n - 12, to: n + 0.5 });
+          } else {
+            chart.fitContent();
+          }
         }
       } else {
         if (fpRef.current) {
@@ -372,9 +390,11 @@ export default function FootprintPage() {
           chart.removePrimitive(vpRef.current);
           vpRef.current = null;
         }
-        chart.fitContent();
+        if (isNewChart) {
+          chart.fitContent();
+        }
       }
-      if (wantMode === "ohlcv") {
+      if (wantMode === "ohlcv" && isNewChart) {
         requestAnimationFrame(() => {
           try {
             chart.fitContent();
@@ -716,7 +736,20 @@ export default function FootprintPage() {
               </span>
             </div>
             {summary && (
-              <div className="flex items-center gap-3 text-[11px] font-mono tabular-nums">
+              <div className="flex items-center gap-2 text-[11px] font-mono tabular-nums flex-wrap">
+                <div className="inline-flex rounded border border-border/70 bg-muted/30 p-0.5 mr-1">
+                  {([8, 14, 24, "fit"] as const).map((z) => (
+                    <button
+                      key={String(z)}
+                      type="button"
+                      onClick={() => handleQuickZoom(z)}
+                      className="px-1.5 py-0.5 rounded text-[10px] text-muted-foreground hover:text-foreground hover:bg-background/80 transition-colors"
+                      title={z === "fit" ? "Fit all loaded bars" : `Zoom to last ${z} candles`}
+                    >
+                      {z === "fit" ? "Fit" : `${z}`}
+                    </button>
+                  ))}
+                </div>
                 <span className="text-emerald-600 dark:text-emerald-400">
                   Buy {fmtNum(summary.total_ask_vol)}
                 </span>
@@ -758,6 +791,79 @@ export default function FootprintPage() {
                 No intraday bars cached for {symbol} ({timeframe}) yet. Check DhanHQ connection or switch symbol/timeframe.
               </div>
             )}
+            {/* Smooth Per-Bar Delta Histogram + Cumulative Volume Delta (CVD) Sub-Pane */}
+            {(data?.cvd_series?.length ?? 0) >= 2 && (() => {
+              const pts = data!.cvd_series!;
+              const w = 900;
+              const h = 84;
+              const maxAbsD = Math.max(1, ...pts.map((p) => Math.abs(p.delta)));
+              const cvds = pts.map((p) => p.cvd);
+              const minC = Math.min(...cvds);
+              const maxC = Math.max(...cvds);
+              const cSpan = Math.max(1, maxC - minC);
+              const stepX = w / pts.length;
+              const linePts = pts
+                .map((p, i) => {
+                  const x = i * stepX + stepX / 2;
+                  const y = h - 8 - ((p.cvd - minC) / cSpan) * (h - 18);
+                  return `${x.toFixed(1)},${y.toFixed(1)}`;
+                })
+                .join(" ");
+              const lastCvd = pts[pts.length - 1]?.cvd ?? 0;
+              return (
+                <div className="border-t border-border/70 bg-muted/15 px-3 py-2">
+                  <div className="flex items-center justify-between text-[10px] font-mono text-muted-foreground mb-1">
+                    <span>
+                      DELTA HISTOGRAM &amp; CVD ({isLiveFootprint ? "LIVE" : "EST. 1M"}) ·{" "}
+                      <span className="text-sky-400">Blue line = CVD</span> ·{" "}
+                      <span className="text-amber-400">Dot = Divergence</span>
+                    </span>
+                    <span className={lastCvd >= 0 ? "text-emerald-500 font-semibold" : "text-rose-500 font-semibold"}>
+                      CVD {lastCvd >= 0 ? "+" : ""}
+                      {fmtNum(lastCvd)}
+                    </span>
+                  </div>
+                  <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-[84px] block">
+                    <line x1="0" y1={h / 2} x2={w} y2={h / 2} stroke="currentColor" strokeOpacity="0.15" strokeDasharray="3 3" />
+                    {pts.map((p, i) => {
+                      const barH = Math.max(2, (Math.abs(p.delta) / maxAbsD) * (h / 2 - 6));
+                      const x = i * stepX + 1;
+                      const bw = Math.max(1.5, stepX - 2);
+                      const y = p.delta >= 0 ? h / 2 - barH : h / 2;
+                      return (
+                        <g key={`${p.time}-${i}`}>
+                          <rect
+                            x={x}
+                            y={y}
+                            width={bw}
+                            height={barH}
+                            rx={1}
+                            fill={p.delta >= 0 ? "#10b981" : "#f43f5e"}
+                            fillOpacity={0.55}
+                          />
+                          {p.divergence && (
+                            <circle
+                              cx={x + bw / 2}
+                              cy={p.delta >= 0 ? Math.max(5, y - 3) : Math.min(h - 5, y + barH + 3)}
+                              r={2.5}
+                              fill="#f59e0b"
+                            />
+                          )}
+                        </g>
+                      );
+                    })}
+                    <polyline
+                      fill="none"
+                      stroke="#38bdf8"
+                      strokeWidth="1.8"
+                      strokeLinejoin="round"
+                      strokeLinecap="round"
+                      points={linePts}
+                    />
+                  </svg>
+                </div>
+              );
+            })()}
           </CardContent>
         </Card>
 
@@ -814,6 +920,82 @@ export default function FootprintPage() {
               {status?.last_error && (
                 <div className="pt-1 text-[10px] text-rose-500 break-words">
                   {status.last_error}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+
+          {/* Live 5-Level Market Depth (DOM) Ladder */}
+          <Card className="py-0 overflow-hidden">
+            <CardHeader className="px-3.5 py-2.5 border-b border-border/70 flex flex-row items-center justify-between">
+              <CardTitle className="text-xs font-mono uppercase tracking-wider">
+                DOM Depth (5-Lvl)
+              </CardTitle>
+              <Badge
+                variant="outline"
+                className={`text-[9px] font-mono ${
+                  data?.dom?.liquidity_bias === "BUY WALL"
+                    ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-500"
+                    : data?.dom?.liquidity_bias === "SELL WALL"
+                      ? "border-rose-500/40 bg-rose-500/15 text-rose-500"
+                      : "text-muted-foreground"
+                }`}
+              >
+                {data?.dom?.liquidity_bias || "WAITING"}
+              </Badge>
+            </CardHeader>
+            <CardContent className="p-2.5 text-[11px] font-mono tabular-nums">
+              {!data?.dom || (data.dom.asks.length === 0 && data.dom.bids.length === 0) ? (
+                <div className="py-3 text-center text-[10px] text-muted-foreground">
+                  Live 5-level Bid/Ask book streams during NSE hours (09:15–15:30 IST).
+                </div>
+              ) : (
+                <div className="space-y-1">
+                  {[...data.dom.asks].reverse().map((lvl, i) => (
+                    <div key={`a-${i}`} className="relative flex justify-between px-1.5 py-0.5 rounded overflow-hidden">
+                      <div
+                        className="absolute inset-y-0 right-0 bg-rose-500/20"
+                        style={{ width: `${Math.max(4, lvl.pct)}%` }}
+                      />
+                      <span className="relative text-rose-400">₹{lvl.price.toFixed(2)}</span>
+                      <span className="relative text-foreground">{lvl.qty.toLocaleString("en-IN")}</span>
+                      <span className="relative text-[10px] text-muted-foreground">({lvl.orders})</span>
+                    </div>
+                  ))}
+                  <div className="flex items-center justify-between border-y border-border/60 py-1 px-1 text-[10px] text-muted-foreground">
+                    <span>Spread ₹{data.dom.spread.toFixed(2)}</span>
+                    <span>Ratio {data.dom.imbalance_ratio.toFixed(2)}×</span>
+                  </div>
+                  {data.dom.bids.map((lvl, i) => (
+                    <div key={`b-${i}`} className="relative flex justify-between px-1.5 py-0.5 rounded overflow-hidden">
+                      <div
+                        className="absolute inset-y-0 left-0 bg-emerald-500/20"
+                        style={{ width: `${Math.max(4, lvl.pct)}%` }}
+                      />
+                      <span className="relative text-emerald-400">₹{lvl.price.toFixed(2)}</span>
+                      <span className="relative text-foreground">{lvl.qty.toLocaleString("en-IN")}</span>
+                      <span className="relative text-[10px] text-muted-foreground">({lvl.orders})</span>
+                    </div>
+                  ))}
+                  <div className="pt-1.5">
+                    <div className="h-1.5 w-full rounded-full overflow-hidden flex bg-muted">
+                      <div
+                        className="bg-emerald-500 h-full"
+                        style={{
+                          width: `${
+                            data.dom.total_bid_qty + data.dom.total_ask_qty > 0
+                              ? (data.dom.total_bid_qty / (data.dom.total_bid_qty + data.dom.total_ask_qty)) * 100
+                              : 50
+                          }%`,
+                        }}
+                      />
+                      <div className="bg-rose-500 h-full flex-1" />
+                    </div>
+                    <div className="flex justify-between text-[10px] mt-0.5 text-muted-foreground">
+                      <span className="text-emerald-400">Bid {fmtNum(data.dom.total_bid_qty)}</span>
+                      <span className="text-rose-400">Ask {fmtNum(data.dom.total_ask_qty)}</span>
+                    </div>
+                  </div>
                 </div>
               )}
             </CardContent>
