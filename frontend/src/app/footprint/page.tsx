@@ -103,6 +103,7 @@ export default function FootprintPage() {
 
   const [data, setData] = useState<FootprintBarsResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [chartError, setChartError] = useState<string | null>(null);
   const [busySub, setBusySub] = useState(false);
 
   const chartHostRef = useRef<HTMLDivElement | null>(null);
@@ -110,7 +111,8 @@ export default function FootprintPage() {
   const candleSeriesRef = useRef<ReturnType<Chart["addSeries"]> | null>(null);
   const fpRef = useRef<Footprint | null>(null);
   const vpRef = useRef<VolumeProfile | null>(null);
-  const modeRef = useRef<"footprint" | "ohlcv" | null>(null);
+  const chartKeyRef = useRef<string | null>(null);
+  const reqSeqRef = useRef(0);
 
   const hasRenderableFootprint = useMemo(() => {
     const bars = data?.footprint ?? [];
@@ -124,14 +126,22 @@ export default function FootprintPage() {
 
   const loadData = useCallback(
     async (silent = false) => {
-      if (!silent) setLoading(true);
+      const seq = ++reqSeqRef.current;
+      if (!silent) {
+        setLoading(true);
+        setChartError(null);
+      }
       try {
         const res = await getFootprintBars(symbol, timeframe, 120);
+        if (seq !== reqSeqRef.current) return; // ignore stale response from previous symbol
         setData(res);
       } catch (e) {
-        if (!silent) toast.error(errorMessage(e, "Failed to load footprint data"));
+        if (seq !== reqSeqRef.current) return;
+        const msg = errorMessage(e, "Failed to load footprint data");
+        setChartError(msg);
+        if (!silent) toast.error(msg);
       } finally {
-        if (!silent) setLoading(false);
+        if (seq === reqSeqRef.current && !silent) setLoading(false);
       }
     },
     [symbol, timeframe],
@@ -213,120 +223,133 @@ export default function FootprintPage() {
         candleSeriesRef.current = null;
         fpRef.current = null;
         vpRef.current = null;
-        modeRef.current = null;
+        chartKeyRef.current = null;
       }
       return;
     }
 
-    // Rebuild chart cleanly when switching chart mode (footprint vs OHLCV fallback)
-    if (!chartRef.current || modeRef.current !== wantMode) {
-      if (chartRef.current) {
-        chartRef.current.destroy();
-        chartRef.current = null;
-        candleSeriesRef.current = null;
-        fpRef.current = null;
-        vpRef.current = null;
-      }
+    // Rebuild chart cleanly whenever symbol, timeframe, or mode changes so Y-axis/timeScale never stick to a prior stock
+    const nextChartKey = `${data.symbol}:${data.timeframe}:${wantMode}`;
+    try {
+      setChartError(null);
+      if (!chartRef.current || chartKeyRef.current !== nextChartKey) {
+        if (chartRef.current) {
+          chartRef.current.destroy();
+          chartRef.current = null;
+          candleSeriesRef.current = null;
+          fpRef.current = null;
+          vpRef.current = null;
+        }
 
-      const chart = createChart(el, {
-        theme: isDark ? darkTheme : lightTheme,
-        timeScale: {
-          barSpacing: wantMode === "footprint" ? 96 : 10,
-          minBarSpacing: wantMode === "footprint" ? 28 : 2,
-          maxBarSpacing: wantMode === "footprint" ? 220 : 80,
-          rightOffset: 4,
-        },
-        crosshairMode: "normal",
-      });
-      chartRef.current = chart;
-      modeRef.current = wantMode;
-      candleSeriesRef.current = chart.addSeries("candlestick");
-    } else {
-      chartRef.current.setTheme(isDark ? darkTheme : lightTheme);
-    }
-
-    const chart = chartRef.current;
-    // Always keep the primary candlestick series populated so the Y-axis stays anchored to real ₹ prices
-    if (candleSeriesRef.current) {
-      candleSeriesRef.current.setData(seriesBars);
-    }
-
-    if (wantMode === "footprint") {
-      if (vpRef.current) {
-        chart.removePrimitive(vpRef.current);
-        vpRef.current = null;
-      }
-      if (!fpRef.current) {
-        const fp = new Footprint({
-          ...FOOTPRINT_THEMES[activeThemeName],
-          displayMode,
-          cellStyle,
-          tickSize: data.row_size,
-          showCandle: true,
-          showPoc,
-          pocStyle: "outline",
-          showValueArea,
-          showZones,
-          showUnfinishedAuctions: showAuctions,
-          showVisibleProfile,
-          showDeltaLabels: true,
-          markDivergence: true,
-          statsRows: [],
-          formingLastBar: true,
-          timezone: "Asia/Kolkata",
+        const chart = createChart(el, {
+          theme: isDark ? darkTheme : lightTheme,
+          timeScale: {
+            barSpacing: wantMode === "footprint" ? 96 : 10,
+            minBarSpacing: wantMode === "footprint" ? 28 : 2,
+            maxBarSpacing: wantMode === "footprint" ? 220 : 80,
+            rightOffset: 4,
+          },
+          crosshairMode: "normal",
         });
-        fpRef.current = fp;
-        chart.addPrimitive(fp, 0);
+        chartRef.current = chart;
+        chartKeyRef.current = nextChartKey;
+        candleSeriesRef.current = chart.addSeries("candlestick");
       } else {
-        fpRef.current.setOptions({
-          ...FOOTPRINT_THEMES[activeThemeName],
-          displayMode,
-          cellStyle,
-          tickSize: data.row_size,
-          showPoc,
-          showValueArea,
-          showZones,
-          showUnfinishedAuctions: showAuctions,
-          showVisibleProfile,
-          statsRows: [],
-        });
+        chartRef.current.setTheme(isDark ? darkTheme : lightTheme);
       }
-      fpRef.current.setBars(data.footprint);
-      chart.fitContent();
-    } else {
-      if (fpRef.current) {
-        chart.removePrimitive(fpRef.current);
-        fpRef.current = null;
+
+      const chart = chartRef.current;
+      // Always keep the primary candlestick series populated so the Y-axis stays anchored to real ₹ prices
+      if (candleSeriesRef.current) {
+        candleSeriesRef.current.setData(seriesBars);
       }
-      if (data.ohlcv.length > 0 && showVisibleProfile) {
-        const vpResult = computeVolumeProfileSessions(data.ohlcv, {
-          tickSize: data.row_size || 0.5,
-          session: "day",
-          valueAreaPercent: 0.7,
-          deltaFromBarDirection: true,
-          timezone: "Asia/Kolkata",
-        });
-        if (!vpRef.current) {
-          const vp = new VolumeProfile(vpResult, {
-            displayMode: "buySell",
-            side: "left",
-            width: 90,
+
+      if (wantMode === "footprint") {
+        if (vpRef.current) {
+          chart.removePrimitive(vpRef.current);
+          vpRef.current = null;
+        }
+        if (!fpRef.current) {
+          const fp = new Footprint({
+            ...FOOTPRINT_THEMES[activeThemeName],
+            displayMode,
+            cellStyle,
+            tickSize: data.row_size,
+            showCandle: true,
+            showPoc,
+            pocStyle: "outline",
+            showValueArea,
+            showZones,
+            showUnfinishedAuctions: showAuctions,
+            showVisibleProfile,
+            showDeltaLabels: true,
+            markDivergence: true,
+            statsRows: [],
+            formingLastBar: true,
+            timezone: "Asia/Kolkata",
+          });
+          fpRef.current = fp;
+          chart.addPrimitive(fp, 0);
+        } else {
+          fpRef.current.setOptions({
+            ...FOOTPRINT_THEMES[activeThemeName],
+            displayMode,
+            cellStyle,
+            tickSize: data.row_size,
             showPoc,
             showValueArea,
-            showPocLabel: true,
-            showValueAreaLabels: true,
+            showZones,
+            showUnfinishedAuctions: showAuctions,
+            showVisibleProfile,
+            statsRows: [],
           });
-          vpRef.current = vp;
-          chart.addPrimitive(vp, 0);
-        } else {
-          vpRef.current.setData(vpResult);
-          vpRef.current.setOptions({ showPoc, showValueArea });
         }
-      } else if (vpRef.current) {
-        chart.removePrimitive(vpRef.current);
-        vpRef.current = null;
+        fpRef.current.setBars(data.footprint);
+        chart.fitContent();
+      } else {
+        if (fpRef.current) {
+          chart.removePrimitive(fpRef.current);
+          fpRef.current = null;
+        }
+        if (data.ohlcv.length > 0 && showVisibleProfile) {
+          const vpResult = computeVolumeProfileSessions(data.ohlcv, {
+            tickSize: data.row_size || 0.5,
+            session: "day",
+            valueAreaPercent: 0.7,
+            deltaFromBarDirection: true,
+            timezone: "Asia/Kolkata",
+          });
+          if (!vpRef.current) {
+            const vp = new VolumeProfile(vpResult, {
+              displayMode: "buySell",
+              side: "left",
+              width: 90,
+              showPoc,
+              showValueArea,
+              showPocLabel: true,
+              showValueAreaLabels: true,
+            });
+            vpRef.current = vp;
+            chart.addPrimitive(vp, 0);
+          } else {
+            vpRef.current.setData(vpResult);
+            vpRef.current.setOptions({ showPoc, showValueArea });
+          }
+        } else if (vpRef.current) {
+          chart.removePrimitive(vpRef.current);
+          vpRef.current = null;
+        }
+        chart.fitContent();
       }
-      chart.fitContent();
+      requestAnimationFrame(() => {
+        try {
+          chart.fitContent();
+        } catch {
+          // chart may have been destroyed during unmount
+        }
+      });
+    } catch (err) {
+      setChartError(err instanceof Error ? err.message : "Chart render failed");
     }
   }, [
     data,
@@ -348,8 +371,10 @@ export default function FootprintPage() {
       if (chartRef.current) {
         chartRef.current.destroy();
         chartRef.current = null;
+        candleSeriesRef.current = null;
         fpRef.current = null;
         vpRef.current = null;
+        chartKeyRef.current = null;
       }
     };
   }, []);
@@ -432,6 +457,7 @@ export default function FootprintPage() {
                 <TickerSearch
                   value={searchInput}
                   onChange={(v) => setSearchInput(v.toUpperCase())}
+                  onSelect={(t) => handleApplySymbol(t)}
                   placeholder="RELIANCE, TCS..."
                   className="h-8 text-xs"
                 />
@@ -612,13 +638,23 @@ export default function FootprintPage() {
             )}
           </CardHeader>
           <CardContent className="p-0 relative">
-            <div ref={chartHostRef} className="w-full h-[520px]" />
-            {loading && !data && (
-              <div className="absolute inset-0 flex items-center justify-center bg-background/70">
-                <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+            <div ref={chartHostRef} className="relative w-full h-[520px] overflow-hidden" />
+            {loading && (
+              <div className="absolute inset-0 flex items-center justify-center bg-background/60 z-10 pointer-events-none">
+                <div className="flex items-center gap-2 rounded-md border border-border bg-card px-3 py-1.5 text-xs font-mono shadow-sm">
+                  <Loader2 className="h-4 w-4 animate-spin text-primary" />
+                  Loading {symbol}…
+                </div>
               </div>
             )}
-            {!loading && data && data.ohlcv.length === 0 && !hasRenderableFootprint && (
+            {chartError && (
+              <div className="absolute inset-0 flex items-center justify-center bg-background/85 z-20 px-4 text-center">
+                <div className="rounded-md border border-rose-500/40 bg-rose-500/10 px-4 py-2.5 text-xs font-mono text-rose-500">
+                  {chartError}
+                </div>
+              </div>
+            )}
+            {!loading && !chartError && data && data.ohlcv.length === 0 && !hasRenderableFootprint && (
               <div className="absolute inset-0 flex items-center justify-center bg-background/80 text-xs font-mono text-muted-foreground px-4 text-center">
                 No intraday bars cached for {symbol} ({timeframe}) yet. Check DhanHQ connection or switch symbol/timeframe.
               </div>

@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 interface Props {
   value: string;
   onChange: (ticker: string) => void;
+  onSelect?: (ticker: string) => void;
   placeholder?: string;
   disabled?: boolean;
   className?: string;
@@ -23,6 +24,7 @@ interface StockResult {
 export function TickerSearch({
   value,
   onChange,
+  onSelect,
   placeholder,
   disabled,
   className,
@@ -84,6 +86,7 @@ export function TickerSearch({
   const handleSelect = (ticker: string) => {
     setQuery(ticker);
     onChange(ticker);
+    onSelect?.(ticker);
     setShowDropdown(false);
     setActiveIndex(-1);
   };
