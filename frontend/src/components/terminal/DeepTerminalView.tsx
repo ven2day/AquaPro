@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -11,6 +10,7 @@ import {
   getConcentrationSummary,
   getCurrentRegime,
   getDailyVerdict,
+  getDecisionBoard,
   getFiiDiiBias,
   getMarketStatus,
   getPaperTradingStats,
@@ -31,6 +31,8 @@ import { AlphaBlotter } from "@/components/terminal/AlphaBlotter";
 import { SectorMatrixPanel } from "@/components/terminal/SectorMatrixPanel";
 import { PortfolioRiskPanel } from "@/components/terminal/PortfolioRiskPanel";
 import { DeskOpsRail } from "@/components/terminal/DeskOpsRail";
+import { DecisionSheetModal } from "@/components/decision/DecisionSheetModal";
+import type { DecisionBoardPayload, DecisionItem } from "@/components/decision/DecisionVerdictBadge";
 import type {
   MarketStatus,
   SelectedSymbolMeta,
@@ -55,15 +57,13 @@ import {
   Activity,
   Calculator,
   Clock,
+  ExternalLink,
   FlaskConical,
   Radar,
   RefreshCw,
+  ShieldCheck,
 } from "lucide-react";
-
-const InteractiveStockChart = dynamic(
-  () => import("@/components/charts/InteractiveStockChart").then((m) => m.InteractiveStockChart),
-  { ssr: false, loading: () => <div className="h-[410px] animate-pulse rounded bg-muted/30" /> },
-);
+import { cviewUrl } from "@/lib/cview";
 
 export function DeepTerminalView() {
   const router = useRouter();
@@ -83,6 +83,8 @@ export function DeepTerminalView() {
   const [regime, setRegime] = useState<TerminalRegime | null>(null);
   const [fiiDii, setFiiDii] = useState<TerminalFiiDii | null>(null);
   const [recs, setRecs] = useState<TerminalRecommendations | null>(null);
+  const [decisionBoard, setDecisionBoard] = useState<DecisionBoardPayload | null>(null);
+  const [decisionSheetItem, setDecisionSheetItem] = useState<DecisionItem | null>(null);
   const [bottoms, setBottoms] = useState<TerminalBottomItem[]>([]);
   const [watchlist, setWatchlist] = useState<WatchlistItem[]>([]);
   const [positions, setPositions] = useState<TerminalPositionsPayload | null>(null);
@@ -94,6 +96,7 @@ export function DeepTerminalView() {
   const [analyses, setAnalyses] = useState<AnalysisHistoryItem[]>([]);
 
   const [loadingRecs, setLoadingRecs] = useState(true);
+  const [loadingDecision, setLoadingDecision] = useState(true);
   const [loadingBottoms, setLoadingBottoms] = useState(true);
   const [loadingWatch, setLoadingWatch] = useState(true);
   const [loadingRadar, setLoadingRadar] = useState(true);
@@ -103,11 +106,43 @@ export function DeepTerminalView() {
     async (opts?: { forceRefresh?: boolean }) => {
       const fr = Boolean(opts?.forceRefresh);
       if (!recs) setLoadingRecs(true);
+      if (!decisionBoard) setLoadingDecision(true);
       if (bottoms.length === 0) setLoadingBottoms(true);
 
       void getDailyVerdict(universe)
         .then((d) => setVerdict(d as TerminalVerdict))
         .catch(() => {});
+
+      void getDecisionBoard(universe, 50000, fr)
+        .then((d) => {
+          const payload = d as DecisionBoardPayload;
+          setDecisionBoard(payload);
+          const firstDesk = payload.buy_now?.[0] || payload.holdings_actions?.[0];
+          if (firstDesk) {
+            setSelectedMeta((prev) =>
+              prev
+                ? prev
+                : {
+                    ticker: firstDesk.ticker,
+                    price: firstDesk.price,
+                    changePct: firstDesk.change_pct,
+                    sector: firstDesk.sector || null,
+                    direction: firstDesk.holding ? `${firstDesk.holding.holding_action} · ${firstDesk.action_label}` : firstDesk.action_label,
+                    score: firstDesk.conviction_pct,
+                    tradePlan: {
+                      entry: firstDesk.trade_plan?.entry ?? firstDesk.price,
+                      stopLoss: firstDesk.trade_plan?.stop_loss ?? null,
+                      target1: firstDesk.trade_plan?.target_1 ?? null,
+                      target2: firstDesk.trade_plan?.target_2 ?? null,
+                      rrRatio: firstDesk.trade_plan?.rr_ratio ?? null,
+                    },
+                    swing: firstDesk.ml_10d_up_pct != null ? { prob_up_10d: firstDesk.ml_10d_up_pct } : null,
+                  },
+            );
+          }
+        })
+        .catch(() => {})
+        .finally(() => setLoadingDecision(false));
 
       void getRecommendations(universe, 2, fr, "1d", true, undefined, liveMode)
         .then((d) => {
@@ -364,6 +399,25 @@ export function DeepTerminalView() {
   };
 
   const tp = selectedMeta?.tradePlan;
+  const decisionByTicker = useMemo(() => {
+    const map = new Map<string, DecisionItem>();
+    if (!decisionBoard) return map;
+    for (const list of [
+      decisionBoard.avoids,
+      decisionBoard.conflicts,
+      decisionBoard.wait_pullback,
+      decisionBoard.holdings_actions,
+      decisionBoard.buy_now,
+    ]) {
+      for (const it of list || []) {
+        map.set(it.ticker.toUpperCase(), it);
+      }
+    }
+    return map;
+  }, [decisionBoard]);
+
+  const activeDecision = decisionByTicker.get(activeSymbol) || null;
+
   const chg = selectedMeta?.changePct;
   const nifty = marketStatus?.nifty;
   const banknifty = marketStatus?.banknifty;
@@ -490,83 +544,94 @@ export function DeepTerminalView() {
         paperStats={paperStats}
       />
 
-      {/* Row 3: Primary Cockpit — Left 7 cols Terminal Chart + Execution Plan | Right 5 cols Alpha Blotter */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-2.5 items-stretch">
-        <div className="xl:col-span-7 flex flex-col rounded-lg border border-border/80 bg-card/95 overflow-hidden min-w-0">
-          {/* Chart Telemetry Header */}
-          <div className="px-3 py-2 border-b border-border/70 bg-muted/25 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 flex-wrap font-mono tabular-nums min-w-0">
-              <span className="text-sm font-bold tracking-tight text-foreground">{activeSymbol}</span>
-              {selectedMeta?.price != null && (
-                <span className="text-sm font-semibold text-foreground">
-                  ₹{selectedMeta.price.toLocaleString("en-IN", { maximumFractionDigits: 2 })}
-                </span>
-              )}
-              {chg != null && (
-                <span className={`text-xs font-semibold ${chg >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
-                  {chg >= 0 ? "+" : ""}{chg.toFixed(2)}%
-                </span>
-              )}
-              {selectedMeta?.direction && (
-                <Badge
-                  variant="outline"
-                  className={`text-[9px] px-1.5 py-0 ${
-                    selectedMeta.direction.includes("SELL") || selectedMeta.direction === "AVOID_BEARISH"
-                      ? "border-rose-500/45 text-rose-500 bg-rose-500/10"
-                      : "border-emerald-500/45 text-emerald-500 bg-emerald-500/10"
-                  }`}
-                >
-                  {selectedMeta.direction}
-                </Badge>
-              )}
-              {selectedMeta?.rsi != null && (
-                <span className="text-[10px] text-muted-foreground hidden sm:inline">
-                  RSI <strong className="text-foreground">{selectedMeta.rsi.toFixed(0)}</strong>
-                </span>
-              )}
-              {selectedMeta?.swing?.mansfield_rs_pct != null && (
-                <span className="text-[10px] text-muted-foreground hidden md:inline">
-                  RS <strong className={selectedMeta.swing.mansfield_rs_pct >= 0 ? "text-emerald-500" : "text-rose-500"}>
-                    {selectedMeta.swing.mansfield_rs_pct >= 0 ? "+" : ""}{selectedMeta.swing.mansfield_rs_pct.toFixed(1)}%
-                  </strong>
-                </span>
-              )}
-              {selectedMeta?.flow?.label && (
-                <Badge variant="outline" className="text-[9px] px-1.5 py-0 hidden lg:inline-flex">
-                  Flow {selectedMeta.flow.label}
-                </Badge>
-              )}
-              {selectedMeta?.swing?.hmm_state && (
-                <span className="text-[10px] text-sky-400 hidden xl:inline">
-                  {selectedMeta.swing.hmm_state}
-                </span>
-              )}
+      {/* Row 3: Primary Cockpit — Left 5 cols Symbol Quant & Trade Plan | Right 7 cols Auto-Aligned Alpha Blotter */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch">
+        <div className="lg:col-span-5 flex flex-col rounded-[8px] border border-border bg-card overflow-hidden min-w-0">
+          {/* Selected Symbol Header */}
+          <div className="px-4 py-3 border-b border-border bg-background/35 space-y-2.5">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0 tabular-nums">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-lg font-bold tracking-tight text-foreground">{activeSymbol}</span>
+                  {selectedMeta?.direction && (
+                    <Badge
+                      variant="outline"
+                      className={`text-[10.5px] px-1.5 py-0 font-semibold ${
+                        selectedMeta.direction.includes("SELL") || selectedMeta.direction === "AVOID_BEARISH"
+                          ? "border-rose-500/45 text-rose-500 bg-rose-500/10"
+                          : "border-emerald-500/45 text-emerald-500 bg-emerald-500/10"
+                      }`}
+                    >
+                      {selectedMeta.direction}
+                    </Badge>
+                  )}
+                </div>
+                <div className="flex items-baseline gap-2.5 mt-1 flex-wrap">
+                  <span className="text-xl font-bold text-foreground">
+                    {selectedMeta?.price != null
+                      ? `₹${selectedMeta.price.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`
+                      : "—"}
+                  </span>
+                  {chg != null && (
+                    <span className={`text-sm font-semibold ${chg >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
+                      {chg >= 0 ? "+" : ""}{chg.toFixed(2)}%
+                    </span>
+                  )}
+                  {selectedMeta?.sector && (
+                    <span className="text-[12px] text-muted-foreground truncate">{selectedMeta.sector}</span>
+                  )}
+                </div>
+              </div>
+              <a
+                href={cviewUrl(activeSymbol)}
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[6px] bg-primary text-primary-foreground text-[12px] font-semibold hover:bg-[#1e4bd8] transition-colors shrink-0"
+                title={`Open ${activeSymbol} in ChartDesk (live DhanHQ v2, drawings, 100+ indicators)`}
+              >
+                Charts <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+              </a>
             </div>
 
-            <div className="flex items-center gap-1 shrink-0">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {activeDecision && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => setDecisionSheetItem(activeDecision)}
+                  className="h-8 px-2.5 text-[12px] gap-1.5 text-accent-foreground"
+                >
+                  <ShieldCheck className="h-3.5 w-3.5" /> 4-Gate Sheet ({activeDecision.gates_passed}/{activeDecision.gates_total})
+                </Button>
+              )}
               <Button
                 type="button"
                 size="sm"
                 variant="outline"
                 disabled={trackingPaper}
                 onClick={() => void handleTrackPaper()}
-                className="h-6 px-2 text-[10px] font-mono gap-1"
+                className="h-8 px-2.5 text-[12px] gap-1.5"
               >
-                <FlaskConical className="h-3 w-3" /> Paper ₹50k
+                <FlaskConical className="h-3.5 w-3.5" /> Paper ₹50k
               </Button>
               <Link
                 href={`/predictor?symbol=${encodeURIComponent(activeSymbol)}`}
-                className="inline-flex items-center h-6 px-2 rounded border border-primary/40 bg-primary/10 text-[10px] font-mono font-semibold text-primary hover:bg-primary/20 transition-colors"
+                className="inline-flex items-center h-8 px-2.5 rounded-[6px] border border-border bg-background text-[12px] font-medium text-foreground hover:bg-secondary transition-colors"
               >
                 6-Model AI →
+              </Link>
+              <Link
+                href={`/predictor?symbol=${encodeURIComponent(activeSymbol)}&tab=debate`}
+                className="inline-flex items-center h-8 px-2.5 rounded-[6px] border border-border bg-background text-[12px] font-medium text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors"
+              >
+                Debate
               </Link>
             </div>
           </div>
 
-          {/* Quick Leader Chips */}
+          {/* Quick Leader Chips — wraps cleanly with zero clipping or horizontal scroll */}
           {quickChips.length > 0 && (
-            <div className="px-3 py-1 border-b border-border/50 flex items-center gap-1 overflow-x-auto bg-background/30">
-              <span className="text-[9px] font-mono uppercase tracking-wider text-muted-foreground mr-1 shrink-0">
+            <div className="px-4 py-2 border-b border-border flex flex-wrap items-center gap-1.5 bg-background/25">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground mr-0.5">
                 Top:
               </span>
               {quickChips.map((q) => (
@@ -574,95 +639,175 @@ export function DeepTerminalView() {
                   key={q.ticker}
                   type="button"
                   onClick={() => handleSelectTickerByName(q.ticker)}
-                  className={`px-2 py-0.5 rounded text-[10px] font-mono whitespace-nowrap transition-colors ${
+                  className={`px-2 py-0.5 rounded-[4px] text-[11.5px] tabular-nums whitespace-nowrap transition-colors ${
                     activeSymbol === q.ticker.toUpperCase()
-                      ? "bg-primary/15 text-primary border border-primary/40 font-bold"
-                      : "text-muted-foreground hover:text-foreground hover:bg-muted/40 border border-transparent"
+                      ? "bg-accent text-accent-foreground font-semibold"
+                      : "text-muted-foreground hover:text-foreground hover:bg-secondary"
                   }`}
                 >
-                  {q.ticker} <span className="opacity-70">{q.score >= 0 ? "+" : ""}{q.score.toFixed(1)}</span>
+                  {q.ticker} <span className="opacity-75">{q.score >= 0 ? "+" : ""}{q.score.toFixed(1)}</span>
                 </button>
               ))}
             </div>
           )}
 
-          {/* Live TradingView Candlestick Chart with Trade Plan + S/R overlays */}
-          <div className="flex-1 min-h-[406px]">
-            <InteractiveStockChart
-              symbol={activeSymbol}
-              height={406}
-              embedded
-              tradePlanLines={
-                tp
-                  ? {
-                      entry: tp.entry ?? undefined,
-                      stopLoss: tp.stopLoss ?? undefined,
-                      target1: tp.target1 ?? undefined,
-                      target2: tp.target2 ?? undefined,
-                    }
-                  : undefined
-              }
-              supportResistance={selectedMeta?.supportResistance}
-            />
+          {/* Pure-CSS Price Ladder (SL -> Entry -> LTP -> T1 -> T2) */}
+          <div className="px-4 py-3.5 space-y-3 flex-1">
+            <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              <span>Execution Ladder</span>
+              <span className="text-foreground tabular-nums">
+                {tp?.rrRatio != null ? `R:R 1 : ${tp.rrRatio.toFixed(1)}` : "Select signal"}
+              </span>
+            </div>
+            {(() => {
+              const vals = [tp?.stopLoss, tp?.entry, selectedMeta?.price, tp?.target1, tp?.target2].filter(
+                (v): v is number => typeof v === "number" && Number.isFinite(v) && v > 0,
+              );
+              const lo = vals.length ? Math.min(...vals) : 0;
+              const hi = vals.length ? Math.max(...vals) : 0;
+              const span = hi - lo;
+              const pct = (v?: number | null) =>
+                v != null && span > 0 ? Math.max(0, Math.min(100, ((v - lo) / span) * 100)) : null;
+              const pSl = pct(tp?.stopLoss);
+              const pEn = pct(tp?.entry);
+              const pLtp = pct(selectedMeta?.price);
+              const pT1 = pct(tp?.target1);
+              const pT2 = pct(tp?.target2);
+              return (
+                <div className="space-y-2">
+                  <div className="relative h-3 rounded-full bg-muted/60 overflow-hidden border border-border/60">
+                    {pSl != null && pEn != null && (
+                      <div
+                        className="absolute inset-y-0 bg-rose-500/25"
+                        style={{ left: `${Math.min(pSl, pEn)}%`, width: `${Math.abs(pEn - pSl)}%` }}
+                      />
+                    )}
+                    {pEn != null && (pT2 ?? pT1) != null && (
+                      <div
+                        className="absolute inset-y-0 bg-emerald-500/25"
+                        style={{
+                          left: `${Math.min(pEn, (pT2 ?? pT1) as number)}%`,
+                          width: `${Math.abs(((pT2 ?? pT1) as number) - pEn)}%`,
+                        }}
+                      />
+                    )}
+                    {pSl != null && (
+                      <span className="absolute inset-y-0 w-0.5 bg-rose-500" style={{ left: `${pSl}%` }} title={`SL ₹${tp?.stopLoss?.toFixed(1)}`} />
+                    )}
+                    {pEn != null && (
+                      <span className="absolute inset-y-0 w-0.5 bg-sky-400" style={{ left: `${pEn}%` }} title={`Entry ₹${tp?.entry?.toFixed(1)}`} />
+                    )}
+                    {pT1 != null && (
+                      <span className="absolute inset-y-0 w-0.5 bg-emerald-400" style={{ left: `${pT1}%` }} title={`T1 ₹${tp?.target1?.toFixed(1)}`} />
+                    )}
+                    {pT2 != null && (
+                      <span className="absolute inset-y-0 w-0.5 bg-emerald-500" style={{ left: `${pT2}%` }} title={`T2 ₹${tp?.target2?.toFixed(1)}`} />
+                    )}
+                    {pLtp != null && (
+                      <span
+                        className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 h-2.5 w-2.5 rounded-full bg-foreground border border-background shadow"
+                        style={{ left: `${pLtp}%` }}
+                        title={`LTP ₹${selectedMeta?.price?.toFixed(1)}`}
+                      />
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 tabular-nums">
+                    <div className="rounded-[6px] border border-rose-500/35 bg-rose-500/10 px-2.5 py-1.5">
+                      <div className="text-[10.5px] font-medium text-muted-foreground uppercase">SL</div>
+                      <div className="text-[13px] font-bold text-rose-500">{tp?.stopLoss != null ? `₹${tp.stopLoss.toFixed(1)}` : "—"}</div>
+                    </div>
+                    <div className="rounded-[6px] border border-border bg-accent/60 px-2.5 py-1.5">
+                      <div className="text-[10.5px] font-medium text-muted-foreground uppercase">Entry</div>
+                      <div className="text-[13px] font-bold text-foreground">{tp?.entry != null ? `₹${tp.entry.toFixed(1)}` : "—"}</div>
+                    </div>
+                    <div className="rounded-[6px] border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1.5">
+                      <div className="text-[10.5px] font-medium text-muted-foreground uppercase">T1</div>
+                      <div className="text-[13px] font-bold text-emerald-500">{tp?.target1 != null ? `₹${tp.target1.toFixed(1)}` : "—"}</div>
+                    </div>
+                    <div className="rounded-[6px] border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1.5">
+                      <div className="text-[10.5px] font-medium text-muted-foreground uppercase">T2</div>
+                      <div className="text-[13px] font-bold text-emerald-400">{tp?.target2 != null ? `₹${tp.target2.toFixed(1)}` : "—"}</div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* Quant Telemetry Grid */}
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-1 tabular-nums">
+              <div className="rounded-[6px] border border-border bg-background/40 px-2.5 py-2">
+                <div className="text-[10.5px] font-medium text-muted-foreground uppercase">RSI (14)</div>
+                <div className="text-[13.5px] font-bold text-foreground mt-0.5">{selectedMeta?.rsi != null ? selectedMeta.rsi.toFixed(1) : "—"}</div>
+              </div>
+              <div className="rounded-[6px] border border-border bg-background/40 px-2.5 py-2">
+                <div className="text-[10.5px] font-medium text-muted-foreground uppercase">Mansfield RS</div>
+                <div className={`text-[13.5px] font-bold mt-0.5 ${selectedMeta?.swing?.mansfield_rs_pct != null ? (selectedMeta.swing.mansfield_rs_pct >= 0 ? "text-emerald-500" : "text-rose-500") : "text-foreground"}`}>
+                  {selectedMeta?.swing?.mansfield_rs_pct != null
+                    ? `${selectedMeta.swing.mansfield_rs_pct >= 0 ? "+" : ""}${selectedMeta.swing.mansfield_rs_pct.toFixed(1)}%`
+                    : "—"}
+                </div>
+              </div>
+              <div className="rounded-[6px] border border-border bg-background/40 px-2.5 py-2">
+                <div className="text-[10.5px] font-medium text-muted-foreground uppercase">ML 10D Odds</div>
+                <div className={`text-[13.5px] font-bold mt-0.5 ${selectedMeta?.swing?.prob_up_10d != null ? (selectedMeta.swing.prob_up_10d >= 55 ? "text-emerald-500" : selectedMeta.swing.prob_up_10d <= 45 ? "text-rose-500" : "text-foreground") : "text-muted-foreground"}`}>
+                  {selectedMeta?.swing?.prob_up_10d != null ? `${selectedMeta.swing.prob_up_10d}% UP` : "—"}
+                </div>
+              </div>
+              <div className="rounded-[6px] border border-border bg-background/40 px-2.5 py-2">
+                <div className="text-[10.5px] font-medium text-muted-foreground uppercase">Flow / HMM</div>
+                <div className="text-[13px] font-bold text-foreground mt-0.5 truncate">
+                  {selectedMeta?.flow?.label || selectedMeta?.swing?.hmm_state || "—"}
+                </div>
+              </div>
+              <div className="rounded-[6px] border border-border bg-background/40 px-2.5 py-2">
+                <div className="text-[10.5px] font-medium text-muted-foreground uppercase">Near Support</div>
+                <div className="text-[13.5px] font-bold text-emerald-500 mt-0.5">
+                  {selectedMeta?.supportResistance?.support != null ? `₹${selectedMeta.supportResistance.support.toFixed(1)}` : "—"}
+                </div>
+              </div>
+              <div className="rounded-[6px] border border-border bg-background/40 px-2.5 py-2">
+                <div className="text-[10.5px] font-medium text-muted-foreground uppercase">Near Resist</div>
+                <div className="text-[13.5px] font-bold text-rose-500 mt-0.5">
+                  {selectedMeta?.supportResistance?.resistance != null ? `₹${selectedMeta.supportResistance.resistance.toFixed(1)}` : "—"}
+                </div>
+              </div>
+            </div>
+
+            {selectedMeta?.orderBlock && (
+              <div className="rounded-[6px] border border-border bg-background/40 px-3 py-2 text-[12px] tabular-nums flex items-center justify-between gap-2">
+                <span className="text-muted-foreground font-medium uppercase text-[11px]">Order Block</span>
+                <span className={selectedMeta.orderBlock.bull ? "text-emerald-500 font-semibold" : "text-rose-500 font-semibold"}>
+                  {selectedMeta.orderBlock.bull ? "BULL" : "BEAR"} ₹{selectedMeta.orderBlock.bot}–{selectedMeta.orderBlock.top}
+                  {selectedMeta.orderBlock.quality != null ? ` · Q${selectedMeta.orderBlock.quality}` : ""}
+                </span>
+              </div>
+            )}
           </div>
 
-          {/* Execution Trade Plan Strip */}
-          <div className="px-3 py-1.5 border-t border-border/70 bg-muted/20 grid grid-cols-3 sm:grid-cols-6 gap-2 text-[10px] font-mono tabular-nums">
-            <div>
-              <div className="text-muted-foreground uppercase">Entry</div>
-              <div className="font-bold text-foreground">
-                {tp?.entry != null ? `₹${tp.entry.toFixed(1)}` : "—"}
-              </div>
-            </div>
-            <div>
-              <div className="text-muted-foreground uppercase">Stop Loss</div>
-              <div className="font-bold text-rose-500">
-                {tp?.stopLoss != null ? `₹${tp.stopLoss.toFixed(1)}` : "—"}
-              </div>
-            </div>
-            <div>
-              <div className="text-muted-foreground uppercase">Target 1</div>
-              <div className="font-bold text-emerald-500">
-                {tp?.target1 != null ? `₹${tp.target1.toFixed(1)}` : "—"}
-              </div>
-            </div>
-            <div className="hidden sm:block">
-              <div className="text-muted-foreground uppercase">Target 2</div>
-              <div className="font-bold text-emerald-400">
-                {tp?.target2 != null ? `₹${tp.target2.toFixed(1)}` : "—"}
-              </div>
-            </div>
-            <div className="hidden sm:block">
-              <div className="text-muted-foreground uppercase">R : R</div>
-              <div className="font-bold text-foreground">
-                {tp?.rrRatio != null ? `1 : ${tp.rrRatio.toFixed(1)}` : "—"}
-              </div>
-            </div>
-            <div className="hidden sm:block">
-              <div className="text-muted-foreground uppercase">ML 10D</div>
-              <div className={`font-bold ${selectedMeta?.swing?.prob_up_10d != null ? (selectedMeta.swing.prob_up_10d >= 55 ? "text-emerald-500" : selectedMeta.swing.prob_up_10d <= 45 ? "text-rose-500" : "text-foreground") : "text-muted-foreground"}`}>
-                {selectedMeta?.swing?.prob_up_10d != null
-                  ? `${selectedMeta.swing.prob_up_10d}% UP`
-                  : selectedMeta?.orderBlock
-                    ? `OB Q${selectedMeta.orderBlock.quality ?? ""}`
-                    : "—"}
-              </div>
-            </div>
+          <div className="px-4 py-2 border-t border-border bg-background/30 text-[11.5px] text-muted-foreground flex items-center justify-between gap-2">
+            <span>Live candles, drawings &amp; indicators in ChartDesk</span>
+            <a href={cviewUrl(activeSymbol)} className="text-accent-foreground font-medium hover:underline shrink-0">Open Charts ↗</a>
           </div>
         </div>
 
-        <div className="xl:col-span-5 min-w-0">
-          <AlphaBlotter
-            recs={recs}
-            bottoms={bottoms}
-            watchlist={watchlist}
-            loadingRecs={loadingRecs}
-            loadingBottoms={loadingBottoms}
-            loadingWatch={loadingWatch}
-            activeTicker={activeSymbol}
-            onSelectSymbol={(m) => setSelectedMeta(m)}
-            onWatchlistChanged={() => void loadWatchlist(true)}
-          />
+        {/* Exact height match to left card on desktop (lg+); clean scrollable card on mobile/tablet */}
+        <div className="lg:col-span-7 min-w-0 lg:relative h-[460px] lg:h-auto">
+          <div className="h-full lg:absolute lg:inset-0">
+            <AlphaBlotter
+              decisionBoard={decisionBoard}
+              loadingDecision={loadingDecision}
+              recs={recs}
+              bottoms={bottoms}
+              watchlist={watchlist}
+              loadingRecs={loadingRecs}
+              loadingBottoms={loadingBottoms}
+              loadingWatch={loadingWatch}
+              activeTicker={activeSymbol}
+              onSelectSymbol={(m) => setSelectedMeta(m)}
+              onOpenDecisionSheet={(item) => setDecisionSheetItem(item)}
+              onWatchlistChanged={() => void loadWatchlist(true)}
+            />
+          </div>
         </div>
       </div>
 
@@ -698,6 +843,11 @@ export function DeepTerminalView() {
       </div>
 
       <PositionSizeCalculator open={calcOpen} onClose={() => setCalcOpen(false)} ticker={activeSymbol} />
+      <DecisionSheetModal
+        item={decisionSheetItem}
+        budget={50000}
+        onClose={() => setDecisionSheetItem(null)}
+      />
     </div>
   );
 }

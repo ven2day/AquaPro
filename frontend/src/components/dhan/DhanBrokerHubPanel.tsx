@@ -2,6 +2,7 @@
 
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { cviewUrl } from "@/lib/cview";
 import { useSearchParams } from "next/navigation";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -1264,12 +1265,13 @@ function DhanHubContent({ defaultTab }: { defaultTab?: DhanTab }) {
                       )}
                       <TableCell className="text-right">
                         <div className="inline-flex items-center gap-1 whitespace-nowrap">
-                          <Link
-                            href={`/charts?ticker=${encodeURIComponent(row.symbol)}`}
+                          <a
+                            href={cviewUrl(row.symbol)}
                             className={buttonVariants({ variant: "outline", size: "sm", className: "h-7 px-2 text-xs gap-1" })}
+                            title={`Open ${row.symbol} in Charts`}
                           >
-                            <CandlestickChart className="h-3 w-3" /> Chart
-                          </Link>
+                            <CandlestickChart className="h-3 w-3" /> Charts
+                          </a>
                           <Button
                             type="button"
                             variant="secondary"

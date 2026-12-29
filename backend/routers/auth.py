@@ -3,7 +3,7 @@
 import os
 import secrets
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
@@ -105,3 +105,9 @@ async def status(request: Request):
         "authenticated": authenticated,
         "csrf_token": request.cookies.get(CSRF_COOKIE) if authenticated else None,
     }
+
+
+@router.get("/check")
+def auth_check():
+    """Return 204 when authenticated (AuthMiddleware rejects unauthenticated with 401)."""
+    return Response(status_code=204)

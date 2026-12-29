@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
+import { cviewUrl } from "@/lib/cview";
 import { openPaperTrade, runSimulationAIAdvisor } from "@/lib/api";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -658,11 +659,13 @@ export function SimulationAdvisorDeck({
                             )}
                             1D
                           </Button>
-                          <Link href={`/charts?ticker=${encodeURIComponent(tr.ticker)}`}>
-                            <Button type="button" size="sm" variant="outline" className="h-7 px-2 text-[11px]" title="Open Chart">
-                              <CandlestickChart className="h-3 w-3" />
-                            </Button>
-                          </Link>
+                          <a
+                            href={cviewUrl(tr.ticker)}
+                            className="inline-flex items-center justify-center h-7 px-2 rounded-md border border-input bg-background hover:bg-accent text-[11px] font-medium transition-colors"
+                            title="Open in Charts"
+                          >
+                            <CandlestickChart className="h-3 w-3" />
+                          </a>
                           <Link href={`/analysis?ticker=${encodeURIComponent(tr.ticker)}`}>
                             <Button type="button" size="sm" variant="outline" className="h-7 px-2 text-[11px]" title="Run 10-Agent AI Analysis">
                               <Brain className="h-3 w-3" />

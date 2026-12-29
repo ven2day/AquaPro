@@ -15,10 +15,11 @@ import { toast } from "sonner";
 import {
   Activity,
   Briefcase,
+  Check,
   ChevronDown,
   Compass,
+  ExternalLink,
   FlaskConical,
-  Home,
   Layers,
   List,
   LogOut,
@@ -46,13 +47,13 @@ const PRIMARY_LINKS: NavItem[] = [
     href: "/terminal",
     label: "Market",
     icon: TrendingUp,
-    hint: "Full multi-panel cockpit: chart, blotter, sectors & risk",
+    hint: "Unified cockpit: 4-Gate Desk, signals, bottoms, sectors & risk",
   },
   {
-    href: "/",
-    label: "Desk",
-    icon: Home,
-    hint: "Single 4-gate Decision Desk: Buy Now, Holdings Action, Conflicts & Avoid",
+    href: "/cview/",
+    label: "Charts",
+    icon: Activity,
+    hint: "Original ChartDesk powered by live DhanHQ v2 data",
   },
   {
     href: "/equity-portfolio-analysis",
@@ -81,16 +82,18 @@ const RESEARCH_GROUPS: { title: string; items: NavItem[] }[] = [
         matchPrefixes: ["/scanner"],
       },
       {
-        href: "/support-resistance",
+        href: "/recommendations?tab=sr",
         label: "S/R Buy Zones",
         icon: Target,
         hint: "2Y Support floors, turnaround & falling-knife checks",
+        matchPrefixes: ["/support-resistance"],
       },
       {
-        href: "/orderblocks",
+        href: "/recommendations?tab=orderblocks",
         label: "Order Blocks",
         icon: Layers,
         hint: "Institutional OB & volume-at-price flow terminal",
+        matchPrefixes: ["/orderblocks"],
       },
       {
         href: "/predictor",
@@ -117,23 +120,25 @@ const RESEARCH_GROUPS: { title: string; items: NavItem[] }[] = [
         hint: "Market news feeds & Dhan sentiment",
       },
       {
-        href: "/technicals",
+        href: "/predictor?tab=ml_tech",
         label: "Technicals & Guard",
         icon: ShieldCheck,
         hint: "20+ indicators & 8-layer protection guard",
+        matchPrefixes: ["/technicals"],
       },
       {
-        href: "/strategies/quant-lab",
+        href: "/sectors?tab=quant_lab",
         label: "Quant Lab",
         icon: Activity,
         hint: "Pairs, regime & custom quant strategies",
         matchPrefixes: ["/strategies"],
       },
       {
-        href: "/universes",
+        href: "/sectors?tab=watchlists",
         label: "CSV Lists",
         icon: List,
         hint: "Manage stock universes & uploaded CSV lists",
+        matchPrefixes: ["/universes"],
       },
     ],
   },
@@ -154,22 +159,23 @@ const MOBILE_GROUPS: { title: string; items: NavItem[] }[] = [
 
 function isNavActive(pathname: string, item: NavItem) {
   if (item.href === "/") return pathname === "/";
-  const prefixes = [item.href, ...(item.matchPrefixes || [])];
+  const baseHref = item.href.split("?")[0];
+  const prefixes = [baseHref, ...(item.matchPrefixes || [])];
   return prefixes.some((p) => pathname === p || pathname.startsWith(`${p}/`));
 }
 
 function BrandMark({ onClick }: { onClick?: () => void }) {
   return (
     <Link
-      href="/"
+      href="/terminal"
       onClick={onClick}
-      className="flex items-center gap-2 rounded-lg shrink-0 focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"
+      className="flex items-center gap-2 rounded-[6px] shrink-0 focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"
     >
-      <div className="flex h-6 w-6 items-center justify-center rounded bg-primary shadow-xs" aria-hidden="true">
+      <div className="flex h-[22px] w-[22px] items-center justify-center rounded-[5px] bg-primary" aria-hidden="true">
         <TrendingUp className="h-3.5 w-3.5 text-primary-foreground" />
       </div>
-      <span className="font-bold text-sm tracking-tight leading-none font-mono">
-        AQUA<span className="text-primary">PRO</span>
+      <span className="font-bold text-[14px] tracking-[-0.01em] leading-none text-foreground">
+        AquaPro
       </span>
     </Link>
   );
@@ -250,10 +256,10 @@ export function Sidebar() {
 
   return (
     <>
-      <header className="fixed top-0 inset-x-0 z-50 h-12 bg-sidebar/95 backdrop-blur-md border-b border-sidebar-border">
-        <div className="h-full max-w-[1720px] mx-auto px-2.5 sm:px-3.5 flex items-center justify-between gap-2 xl:gap-3">
-          {/* Left: Mobile Drawer Trigger, Brand & 4-Destination Clean Navigation */}
-          <div className="flex items-center gap-2 xl:gap-3 min-w-0">
+      <header className="fixed top-0 inset-x-0 z-50 h-[46px] bg-sidebar border-b border-border">
+        <div className="h-full max-w-[1720px] mx-auto px-2.5 sm:px-3 flex items-center justify-between gap-2">
+          {/* Left: Mobile Trigger, ChartDesk-style Brand & Segmented Topbar Menu */}
+          <div className="flex items-center gap-1.5 min-w-0">
             <div className="flex items-center gap-2 shrink-0">
               <Button
                 type="button"
@@ -264,53 +270,75 @@ export function Sidebar() {
                 aria-label="Open navigation menu"
                 aria-expanded={mobileOpen}
               >
-                <Menu className="h-5 w-5" aria-hidden="true" />
+                <Menu className="h-4.5 w-4.5" aria-hidden="true" />
               </Button>
               <BrandMark />
             </div>
 
+            <span className="hidden lg:block w-px h-5 bg-border mx-1.5 shrink-0" aria-hidden="true" />
+
             <nav
               aria-label="Primary navigation"
-              className="hidden lg:flex items-center gap-1 min-w-0 shrink-0"
+              className="hidden lg:flex items-center gap-0.5 min-w-0 shrink-0"
             >
               {PRIMARY_LINKS.map((item) => {
                 const active = isNavActive(pathname, item);
                 const ItemIcon = item.icon;
+                const isCview = item.href === "/cview/";
+                const cls = `inline-flex items-center gap-1.5 h-7 px-2.5 rounded-[6px] text-[12.5px] font-medium whitespace-nowrap transition-smooth ${
+                  active
+                    ? "bg-accent text-accent-foreground font-semibold"
+                    : isCview
+                      ? "text-accent-foreground hover:bg-secondary font-medium"
+                      : "text-foreground/85 hover:text-foreground hover:bg-secondary"
+                }`;
+                if (isCview) {
+                  return (
+                    <a key={item.href} href={item.href} title={item.hint} className={cls}>
+                      <span className="h-1.5 w-1.5 rounded-full bg-[var(--cd-up)] shrink-0" aria-hidden="true" />
+                      {item.label}
+                    </a>
+                  );
+                }
                 return (
                   <Link
                     key={item.href}
                     href={item.href}
                     aria-current={active ? "page" : undefined}
                     title={item.hint}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-mono uppercase tracking-wide whitespace-nowrap transition-smooth ${
-                      active
-                        ? "bg-accent text-accent-foreground border border-primary/40 font-semibold"
-                        : "text-muted-foreground hover:text-foreground hover:bg-secondary/70 border border-transparent"
-                    }`}
+                    className={cls}
                   >
-                    <ItemIcon className={`h-3.5 w-3.5 shrink-0 ${active ? "text-primary" : ""}`} aria-hidden="true" />
+                    <ItemIcon
+                      className={`h-3.5 w-3.5 shrink-0 ${active ? "text-accent-foreground" : "text-muted-foreground"}`}
+                      aria-hidden="true"
+                    />
                     {item.label}
                   </Link>
                 );
               })}
 
-              {/* Consolidated Research Dropdown */}
+              <span className="w-px h-5 bg-border mx-1.5 shrink-0" aria-hidden="true" />
+
+              {/* ChartDesk-style Research Dropdown Menu */}
               <div ref={dropdownRef} className="relative">
                 <button
                   type="button"
                   aria-haspopup="menu"
                   aria-expanded={researchOpen}
                   onClick={() => setResearchOpen((v) => !v)}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-mono uppercase tracking-wide whitespace-nowrap transition-smooth ${
+                  className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-[6px] text-[12.5px] font-medium whitespace-nowrap transition-smooth ${
                     activeResearchItem || researchOpen
-                      ? "bg-accent text-accent-foreground border border-primary/40 font-semibold"
-                      : "text-muted-foreground hover:text-foreground hover:bg-secondary/70 border border-transparent"
+                      ? "bg-accent text-accent-foreground font-semibold"
+                      : "text-foreground/85 hover:text-foreground hover:bg-secondary"
                   }`}
                 >
-                  <Radar className={`h-3.5 w-3.5 shrink-0 ${activeResearchItem ? "text-primary" : ""}`} aria-hidden="true" />
-                  <span>{activeResearchItem ? `Research · ${activeResearchItem.label}` : "Research"}</span>
+                  <Radar
+                    className={`h-3.5 w-3.5 shrink-0 ${activeResearchItem || researchOpen ? "text-accent-foreground" : "text-muted-foreground"}`}
+                    aria-hidden="true"
+                  />
+                  <span>{activeResearchItem ? activeResearchItem.label : "Research"}</span>
                   <ChevronDown
-                    className={`h-3 w-3 transition-transform ${researchOpen ? "rotate-180" : ""}`}
+                    className={`h-3 w-3 opacity-75 transition-transform ${researchOpen ? "rotate-180" : ""}`}
                     aria-hidden="true"
                   />
                 </button>
@@ -318,54 +346,76 @@ export function Sidebar() {
                 {researchOpen && (
                   <div
                     role="menu"
-                    className="absolute left-0 top-[calc(100%+6px)] z-50 w-[520px] rounded-lg border border-border bg-popover p-2.5 shadow-xl grid grid-cols-2 gap-3"
+                    className="absolute left-0 top-[calc(100%+6px)] z-50 w-[510px] rounded-[8px] border border-border bg-popover p-2 cd-shadow-1"
                   >
-                    {RESEARCH_GROUPS.map((group) => (
-                      <div key={group.title} className="space-y-1">
-                        <p className="px-2 pt-0.5 pb-1 font-mono text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                          {group.title}
-                        </p>
-                        {group.items.map((item) => {
-                          const active = isNavActive(pathname, item);
-                          const ItemIcon = item.icon;
-                          return (
-                            <Link
-                              key={item.href}
-                              href={item.href}
-                              role="menuitem"
-                              onClick={() => setResearchOpen(false)}
-                              className={`flex items-start gap-2 rounded-md px-2 py-1.5 transition-smooth ${
-                                active
-                                  ? "bg-accent text-accent-foreground border border-primary/30"
-                                  : "hover:bg-secondary/70 border border-transparent"
-                              }`}
-                            >
-                              <ItemIcon
-                                className={`h-3.5 w-3.5 mt-0.5 shrink-0 ${active ? "text-primary" : "text-muted-foreground"}`}
-                                aria-hidden="true"
-                              />
-                              <span className="min-w-0">
-                                <span className="block text-xs font-medium leading-tight text-foreground">
-                                  {item.label}
+                    <div className="grid grid-cols-2 gap-2">
+                      {RESEARCH_GROUPS.map((group) => (
+                        <div key={group.title} className="space-y-0.5">
+                          <p className="px-2.5 pt-1 pb-1 text-[10.5px] font-bold uppercase tracking-[0.06em] text-muted-foreground">
+                            {group.title}
+                          </p>
+                          {group.items.map((item) => {
+                            const active = isNavActive(pathname, item);
+                            const ItemIcon = item.icon;
+                            return (
+                              <Link
+                                key={item.href}
+                                href={item.href}
+                                role="menuitem"
+                                onClick={() => setResearchOpen(false)}
+                                className={`flex items-start gap-2 rounded-[6px] px-2.5 py-1.5 transition-smooth ${
+                                  active
+                                    ? "bg-accent text-accent-foreground"
+                                    : "hover:bg-secondary text-foreground"
+                                }`}
+                              >
+                                <ItemIcon
+                                  className={`h-3.5 w-3.5 mt-0.5 shrink-0 ${active ? "text-accent-foreground" : "text-muted-foreground"}`}
+                                  aria-hidden="true"
+                                />
+                                <span className="min-w-0 flex-1">
+                                  <span className="block text-[12.5px] font-medium leading-tight">
+                                    {item.label}
+                                  </span>
+                                  <span className="block text-[11px] text-muted-foreground leading-snug mt-0.5">
+                                    {item.hint}
+                                  </span>
                                 </span>
-                                <span className="block text-[10px] text-muted-foreground leading-snug mt-0.5">
-                                  {item.hint}
-                                </span>
-                              </span>
-                            </Link>
-                          );
-                        })}
-                      </div>
-                    ))}
+                                {active && (
+                                  <Check className="h-3.5 w-3.5 mt-0.5 shrink-0 text-accent-foreground" aria-hidden="true" />
+                                )}
+                              </Link>
+                            );
+                          })}
+                        </div>
+                      ))}
+                    </div>
+                    <div className="mt-2 pt-2 border-t border-border flex items-center justify-between px-2 text-[11.5px]">
+                      <a
+                        href="/cview/"
+                        className="inline-flex items-center gap-1.5 text-accent-foreground font-medium hover:underline"
+                      >
+                        <span className="h-1.5 w-1.5 rounded-full bg-[var(--cd-up)]" aria-hidden="true" />
+                        Open Charts Live
+                        <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                      </a>
+                      <Link
+                        href="/settings"
+                        onClick={() => setResearchOpen(false)}
+                        className="text-muted-foreground hover:text-foreground"
+                      >
+                        Settings &amp; Brokers
+                      </Link>
+                    </div>
                   </div>
                 )}
               </div>
             </nav>
           </div>
 
-          {/* Right: Global Universe & Refresh + Settings + AI Budget + Theme + Sign Out */}
-          <div className="flex items-center gap-1.5 shrink-0">
-            <div className="hidden lg:flex items-center gap-1.5 pr-1.5 border-r border-border/60">
+          {/* Right: ChartDesk-style Utility Group */}
+          <div className="flex items-center gap-1 shrink-0">
+            <div className="hidden lg:flex items-center gap-1">
               <UniversePicker
                 compact
                 variant="select"
@@ -374,45 +424,43 @@ export function Sidebar() {
                 showUploadButton
               />
               <GlobalRefreshControl />
-              <Link
-                href="/settings"
-                aria-current={settingsActive ? "page" : undefined}
-                title="Settings & broker setup"
-                aria-label="Settings"
-                className={`inline-flex items-center gap-1.5 h-7 px-2 rounded-md text-xs font-medium whitespace-nowrap transition-smooth ${
-                  settingsActive
-                    ? "bg-accent text-accent-foreground border border-primary/25 shadow-xs"
-                    : "text-muted-foreground hover:text-foreground hover:bg-secondary/70"
-                }`}
-              >
-                <Settings
-                  className={`h-3.5 w-3.5 shrink-0 ${settingsActive ? "text-primary" : ""}`}
-                  aria-hidden="true"
-                />
-                <span className="hidden 2xl:inline">Settings</span>
-              </Link>
             </div>
             <div className="lg:hidden">
               <GlobalRefreshControl compact />
             </div>
+            <span className="hidden xl:block w-px h-5 bg-border mx-1 shrink-0" aria-hidden="true" />
             <Link
               href="/settings#ai-ops"
-              className="hidden xl:inline-flex items-center gap-1.5 rounded-full bg-secondary hover:bg-secondary/80 px-2.5 py-1 text-[10px] font-medium whitespace-nowrap text-secondary-foreground transition-smooth"
+              className="hidden xl:inline-flex items-center gap-1.5 rounded-full bg-secondary hover:bg-accent px-2.5 h-[22px] text-[11px] font-semibold whitespace-nowrap text-muted-foreground hover:text-foreground transition-smooth"
               title="View AI Ops per-call cost & $30 spending limit"
             >
               <span
-                className={`h-1.5 w-1.5 rounded-full ${
+                className={`h-[7px] w-[7px] rounded-full ${
                   aiBudget?.status === "exhausted"
-                    ? "bg-red-500"
+                    ? "bg-[var(--cd-down)]"
                     : aiBudget?.status === "warning"
-                      ? "bg-amber-500"
-                      : "bg-emerald-500"
+                      ? "bg-[var(--cd-warn)]"
+                      : "bg-[var(--cd-up)]"
                 }`}
                 aria-hidden="true"
               />
               {aiBudget
-                ? `AI: $${aiBudget.remaining_usd.toFixed(2)}/$${aiBudget.limit_usd.toFixed(0)}`
+                ? `AI $${aiBudget.remaining_usd.toFixed(2)}/$${aiBudget.limit_usd.toFixed(0)}`
                 : "AI Budget"}
+            </Link>
+            <span className="hidden lg:block w-px h-5 bg-border mx-1 shrink-0" aria-hidden="true" />
+            <Link
+              href="/settings"
+              aria-current={settingsActive ? "page" : undefined}
+              title="Settings & broker setup"
+              aria-label="Settings"
+              className={`hidden lg:inline-flex items-center justify-center h-7 w-7 rounded-[6px] transition-smooth ${
+                settingsActive
+                  ? "bg-accent text-accent-foreground"
+                  : "text-muted-foreground hover:text-foreground hover:bg-secondary"
+              }`}
+            >
+              <Settings className="h-4 w-4" aria-hidden="true" />
             </Link>
             <ThemeToggle compact />
             <Button
@@ -446,17 +494,26 @@ export function Sidebar() {
                 <div className="space-y-0.5">
                   {group.items.map((item) => {
                     const active = isNavActive(pathname, item);
+                    const cls = `flex items-center gap-3 px-3 py-2 rounded-[6px] text-[13px] transition-smooth ${
+                      active
+                        ? "bg-accent text-accent-foreground font-semibold"
+                        : "text-foreground/85 hover:text-foreground hover:bg-secondary"
+                    }`;
+                    if (item.href === "/cview/") {
+                      return (
+                        <a key={item.href} href={item.href} onClick={() => setMobileOpen(false)} className={cls}>
+                          <item.icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                          <span>{item.label}</span>
+                        </a>
+                      );
+                    }
                     return (
                       <Link
                         key={item.href}
                         href={item.href}
                         onClick={() => setMobileOpen(false)}
                         aria-current={active ? "page" : undefined}
-                        className={`flex items-center gap-3 px-3 py-2 rounded-lg text-sm transition-smooth ${
-                          active
-                            ? "bg-accent text-accent-foreground font-medium border border-primary/25 shadow-xs"
-                            : "text-muted-foreground hover:text-foreground hover:bg-secondary/70"
-                        }`}
+                        className={cls}
                       >
                         <item.icon className={`h-4 w-4 shrink-0 ${active ? "text-primary" : ""}`} aria-hidden="true" />
                         <span>{item.label}</span>

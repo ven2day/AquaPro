@@ -89,6 +89,7 @@ function defaultGetCacheTtlMs(path: string): number {
     path.includes("force_refresh=true") ||
     path.includes("live=true") ||
     path.startsWith("/api/dhan/cas/status") ||
+    path.startsWith("/api/cview/") ||
     path.startsWith("/api/dhan/auto-sell") ||
     path.startsWith("/api/dhan/holdings") ||
     path.startsWith("/api/dhan/orders") ||
@@ -1271,4 +1272,52 @@ export const getSectorRadarDrilldown = (sectorSlug: string, forceRefresh = false
     `/api/strategies/sector-radar/${encodeURIComponent(sectorSlug)}${forceRefresh ? "?force_refresh=true" : ""}`,
     { timeoutMs: 90000 },
   );
+
+// ChartDesk (/cview) APIs — Live DhanHQ v2 WS + Drawings, Alerts, Journal, Layouts
+export const getCViewStatus = () => fetchAPI(`/api/cview/status`);
+export const getCViewSnapshot = (symbols: string[]) =>
+  fetchAPI(`/api/cview/snapshot?symbols=${encodeURIComponent(symbols.join(","))}`);
+export const getCViewDrawings = (symbol: string) =>
+  fetchAPI(`/api/cview/drawings/${encodeURIComponent(symbol)}`);
+export const saveCViewDrawing = (
+  symbol: string,
+  payload: { id?: string; tool: string; data: Record<string, unknown>; color: string; label?: string },
+) => fetchAPI(`/api/cview/drawings/${encodeURIComponent(symbol)}`, { method: "POST", body: JSON.stringify(payload) });
+export const deleteCViewDrawing = (symbol: string, id: string) =>
+  fetchAPI(`/api/cview/drawings/${encodeURIComponent(symbol)}/${encodeURIComponent(id)}`, { method: "DELETE" });
+export const clearCViewDrawings = (symbol: string) =>
+  fetchAPI(`/api/cview/drawings/${encodeURIComponent(symbol)}`, { method: "DELETE" });
+export const getCViewAlerts = (symbol?: string) =>
+  fetchAPI(`/api/cview/alerts${symbol ? `?symbol=${encodeURIComponent(symbol)}` : ""}`);
+export const createCViewAlert = (payload: {
+  symbol: string;
+  condition: "ABOVE" | "BELOW";
+  target_price: number;
+  note?: string;
+  notify_telegram?: boolean;
+}) => fetchAPI(`/api/cview/alerts`, { method: "POST", body: JSON.stringify(payload) });
+export const updateCViewAlert = (id: number, payload: { active?: boolean; target_price?: number; note?: string }) =>
+  fetchAPI(`/api/cview/alerts/${id}`, { method: "PATCH", body: JSON.stringify(payload) });
+export const deleteCViewAlert = (id: number) =>
+  fetchAPI(`/api/cview/alerts/${id}`, { method: "DELETE" });
+export const getCViewJournal = (symbol?: string) =>
+  fetchAPI(`/api/cview/journal${symbol ? `?symbol=${encodeURIComponent(symbol)}` : ""}`);
+export const createCViewJournal = (payload: {
+  symbol: string;
+  side: "BUY" | "SELL" | "LONG" | "SHORT";
+  entry_price?: number | null;
+  exit_price?: number | null;
+  qty?: number | null;
+  tag?: string;
+  notes?: string;
+  trade_date?: string;
+}) => fetchAPI(`/api/cview/journal`, { method: "POST", body: JSON.stringify(payload) });
+export const deleteCViewJournal = (id: number) =>
+  fetchAPI(`/api/cview/journal/${id}`, { method: "DELETE" });
+export const getCViewLayouts = () => fetchAPI(`/api/cview/layouts`);
+export const saveCViewLayout = (name: string, layout: Record<string, unknown>) =>
+  fetchAPI(`/api/cview/layouts`, { method: "POST", body: JSON.stringify({ name, layout }) });
+export const deleteCViewLayout = (id: number) =>
+  fetchAPI(`/api/cview/layouts/${id}`, { method: "DELETE" });
+export const getCViewWebSocketUrl = (): string => `${getWebSocketBase()}/api/cview/ws`;
 

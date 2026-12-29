@@ -77,55 +77,55 @@ export function KpiRibbon({
         <button
           type="button"
           onClick={() => setShowExplain((v) => !v)}
-          className={`bg-card/95 hover:bg-muted/40 transition-colors text-left px-3 py-2 border-l-2 ${verdict ? vColor : "border-l-muted-foreground/40"}`}
+          className={`bg-card hover:bg-secondary/60 transition-colors text-left px-3 py-2.5 border-l-2 ${verdict ? vColor : "border-l-muted-foreground/40"}`}
           title="Click to toggle verdict drivers"
         >
           <div className="flex items-center justify-between">
-            <span className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
               Desk Verdict
             </span>
             {showExplain ? (
-              <ChevronUp className="h-3 w-3 text-muted-foreground" />
+              <ChevronUp className="h-3.5 w-3.5 text-muted-foreground" />
             ) : (
-              <ChevronDown className="h-3 w-3 text-muted-foreground" />
+              <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
             )}
           </div>
           {verdict ? (
             <>
-              <div className="flex items-baseline gap-1.5 mt-0.5 font-mono tabular-nums">
-                <span className={`text-sm font-bold tracking-tight ${verdict.verdict === "GREEN" ? "text-emerald-500" : verdict.verdict === "RED" ? "text-rose-500" : "text-amber-500"}`}>
+              <div className="flex items-baseline gap-1.5 mt-0.5 tabular-nums">
+                <span className={`text-[15px] font-bold tracking-tight ${verdict.verdict === "GREEN" ? "text-emerald-500" : verdict.verdict === "RED" ? "text-rose-500" : "text-amber-500"}`}>
                   {verdict.label}
                 </span>
-                <span className="text-[10px] text-muted-foreground">
+                <span className="text-[11px] text-muted-foreground">
                   {Math.round(verdict.recommended_position_size_pct * 100)}% size
                 </span>
               </div>
-              <div className="text-[10px] text-muted-foreground truncate mt-0.5 font-mono">
+              <div className="text-[11px] text-muted-foreground truncate mt-0.5">
                 Max {verdict.max_trades_today} · {verdict.min_conviction_required}+ conv
               </div>
             </>
           ) : (
-            <div className="h-9 mt-1 rounded bg-muted/40 animate-pulse" />
+            <div className="h-9 mt-1 rounded bg-secondary/50 animate-pulse" />
           )}
         </button>
 
         {/* 2. Market Regime */}
-        <div className="bg-card/95 px-3 py-2">
+        <div className="bg-card px-3 py-2.5">
           <div className="flex items-center justify-between">
-            <span className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
               Market Regime
             </span>
             {regime?.annualized_vol_pct != null && (
-              <span className="text-[10px] font-mono text-muted-foreground tabular-nums">
+              <span className="text-[11px] text-muted-foreground tabular-nums">
                 IV {regime.annualized_vol_pct.toFixed(1)}%
               </span>
             )}
           </div>
           {regime ? (
             <>
-              <div className="flex items-baseline gap-1.5 mt-0.5 font-mono tabular-nums">
+              <div className="flex items-baseline gap-1.5 mt-0.5 tabular-nums">
                 <span
-                  className={`text-sm font-bold ${
+                  className={`text-[15px] font-bold ${
                     regime.regime === "BULL"
                       ? "text-emerald-500"
                       : regime.regime === "BEAR"
@@ -138,74 +138,74 @@ export function KpiRibbon({
                   {regime.regime.replace("_", " ")}
                 </span>
                 {marketStatus?.nifty?.change_percent != null && (
-                  <span className={`text-[10px] ${marketStatus.nifty.change_percent >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
+                  <span className={`text-[11.5px] font-medium ${marketStatus.nifty.change_percent >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
                     N50 {marketStatus.nifty.change_percent >= 0 ? "+" : ""}{marketStatus.nifty.change_percent.toFixed(2)}%
                   </span>
                 )}
               </div>
-              <div className="text-[10px] text-muted-foreground truncate mt-0.5 font-mono tabular-nums">
+              <div className="text-[11px] text-muted-foreground truncate mt-0.5 tabular-nums">
                 {regime.sma_50 && regime.sma_200
                   ? `50D ${Math.round(regime.sma_50)} / 200D ${Math.round(regime.sma_200)}`
                   : regime.date || "NIFTY baseline"}
               </div>
             </>
           ) : (
-            <div className="h-9 mt-1 rounded bg-muted/40 animate-pulse" />
+            <div className="h-9 mt-1 rounded bg-secondary/50 animate-pulse" />
           )}
         </div>
 
         {/* 3. Institutional Flow */}
-        <div className="bg-card/95 px-3 py-2">
+        <div className="bg-card px-3 py-2.5">
           <div className="flex items-center justify-between">
-            <span className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
               Inst. Flow (Cr)
             </span>
             {fiiDii?.data_date && (
-              <span className="text-[10px] font-mono text-muted-foreground">{fiiDii.data_date.slice(5)}</span>
+              <span className="text-[11px] text-muted-foreground">{fiiDii.data_date.slice(5)}</span>
             )}
           </div>
           {fiiDii ? (
             fiiNet != null ? (
               <>
-                <div className="flex items-baseline gap-1.5 mt-0.5 font-mono tabular-nums">
-                  <span className={`text-sm font-bold ${instTotal != null && instTotal >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
+                <div className="flex items-baseline gap-1.5 mt-0.5 tabular-nums">
+                  <span className={`text-[15px] font-bold ${instTotal != null && instTotal >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
                     {instTotal != null ? `${fmtCr(instTotal)}` : fiiDii.bias}
                   </span>
-                  <span className="text-[10px] text-muted-foreground">net</span>
+                  <span className="text-[11px] text-muted-foreground">net</span>
                 </div>
-                <div className="text-[10px] font-mono tabular-nums mt-0.5 flex flex-wrap gap-x-2 gap-y-0">
-                  <span className={fiiNet >= 0 ? "text-emerald-500/90" : "text-rose-500/90"}>
+                <div className="text-[11px] tabular-nums mt-0.5 flex flex-wrap gap-x-2 gap-y-0">
+                  <span className={fiiNet >= 0 ? "text-emerald-500" : "text-rose-500"}>
                     FII {fmtCr(fiiNet)}
                   </span>
-                  <span className={diiNet != null && diiNet >= 0 ? "text-emerald-500/90" : "text-rose-500/90"}>
+                  <span className={diiNet != null && diiNet >= 0 ? "text-emerald-500" : "text-rose-500"}>
                     DII {fmtCr(diiNet)}
                   </span>
                 </div>
               </>
             ) : (
               <>
-                <div className="text-sm font-bold text-muted-foreground mt-0.5 font-mono">{fiiDii.bias || "—"}</div>
-                <div className="text-[10px] text-muted-foreground mt-0.5 font-mono">No flow data</div>
+                <div className="text-[15px] font-bold text-muted-foreground mt-0.5">{fiiDii.bias || "—"}</div>
+                <div className="text-[11px] text-muted-foreground mt-0.5">No flow data</div>
               </>
             )
           ) : (
-            <div className="h-9 mt-1 rounded bg-muted/40 animate-pulse" />
+            <div className="h-9 mt-1 rounded bg-secondary/50 animate-pulse" />
           )}
         </div>
 
         {/* 4. Universe Signal Breadth */}
-        <Link href="/recommendations" className="bg-card/95 hover:bg-muted/40 transition-colors px-3 py-2 block">
+        <Link href="/recommendations" className="bg-card hover:bg-secondary/60 transition-colors px-3 py-2.5 block">
           <div className="flex items-center justify-between">
-            <span className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
               Signal Breadth
             </span>
-            <span className="text-[10px] font-mono text-muted-foreground tabular-nums">
+            <span className="text-[11px] text-muted-foreground tabular-nums">
               {recs?.data_freshness?.analyzed_ok ?? 0}/{recs?.data_freshness?.total_symbols ?? 0}
             </span>
           </div>
           {recs ? (
             <>
-              <div className="flex items-baseline justify-between mt-0.5 font-mono tabular-nums text-sm font-bold">
+              <div className="flex items-baseline justify-between mt-0.5 tabular-nums text-[15px] font-bold">
                 <span className="text-emerald-500">{bullCount} B</span>
                 <span className="text-rose-500">{bearCount} S</span>
               </div>
@@ -214,18 +214,18 @@ export function KpiRibbon({
               </div>
             </>
           ) : (
-            <div className="h-9 mt-1 rounded bg-muted/40 animate-pulse" />
+            <div className="h-9 mt-1 rounded bg-secondary/50 animate-pulse" />
           )}
         </Link>
 
         {/* 5. Real Portfolio Exposure */}
-        <Link href="/equity-portfolio-analysis" className="bg-card/95 hover:bg-muted/40 transition-colors px-3 py-2 block">
+        <Link href="/equity-portfolio-analysis" className="bg-card hover:bg-secondary/60 transition-colors px-3 py-2.5 block">
           <div className="flex items-center justify-between">
-            <span className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
               Portfolio ({pSum?.total_positions ?? 0})
             </span>
             {pSum && pSum.total_pnl_pct != null && Number.isFinite(pSum.total_pnl_pct) && (
-              <span className={`text-[10px] font-mono font-semibold tabular-nums ${pSum.total_pnl_pct >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
+              <span className={`text-[11px] font-semibold tabular-nums ${pSum.total_pnl_pct >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
                 {pSum.total_pnl_pct >= 0 ? "+" : ""}{pSum.total_pnl_pct.toFixed(1)}%
               </span>
             )}
@@ -233,52 +233,52 @@ export function KpiRibbon({
           {positions ? (
             pSum ? (
               <>
-                <div className="flex flex-wrap items-baseline gap-x-1.5 mt-0.5 font-mono tabular-nums">
-                  <span className="text-sm font-bold text-foreground">{fmtLakh(pSum.total_current)}</span>
-                  <span className={`text-[10px] ${pSum.total_pnl >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
+                <div className="flex flex-wrap items-baseline gap-x-1.5 mt-0.5 tabular-nums">
+                  <span className="text-[15px] font-bold text-foreground">{fmtLakh(pSum.total_current)}</span>
+                  <span className={`text-[11.5px] font-medium ${pSum.total_pnl >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
                     {fmtLakh(pSum.total_pnl)}
                   </span>
                 </div>
-                <div className="text-[10px] text-muted-foreground truncate mt-0.5 font-mono">
+                <div className="text-[11px] text-muted-foreground truncate mt-0.5">
                   {topSec ? `Top: ${topSec.name} ${topSec.percent}%` : `${concentration?.risk_level || "LOW"} risk`}
                 </div>
               </>
             ) : (
-              <div className="text-xs font-mono text-muted-foreground mt-1.5">No positions</div>
+              <div className="text-[12.5px] text-muted-foreground mt-1.5">No positions</div>
             )
           ) : (
-            <div className="h-9 mt-1 rounded bg-muted/40 animate-pulse" />
+            <div className="h-9 mt-1 rounded bg-secondary/50 animate-pulse" />
           )}
         </Link>
 
         {/* 6. Paper Execution Lab */}
-        <Link href="/simulation" className="bg-card/95 hover:bg-muted/40 transition-colors px-3 py-2 block">
+        <Link href="/simulation" className="bg-card hover:bg-secondary/60 transition-colors px-3 py-2.5 block">
           <div className="flex items-center justify-between">
-            <span className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
               Paper Desk
             </span>
-            <span className="text-[10px] font-mono text-muted-foreground tabular-nums">
+            <span className="text-[11px] text-muted-foreground tabular-nums">
               {paperStats?.active ?? 0} open
             </span>
           </div>
           {paperStats ? (
             <>
-              <div className="flex items-baseline gap-1.5 mt-0.5 font-mono tabular-nums">
-                <span className="text-sm font-bold text-foreground">
+              <div className="flex items-baseline gap-1.5 mt-0.5 tabular-nums">
+                <span className="text-[15px] font-bold text-foreground">
                   {paperStats.total_trades} trades
                 </span>
-                <span className="text-[10px] text-muted-foreground">
+                <span className="text-[11px] text-muted-foreground">
                   {paperLive?.closed_count ?? 0} closed
                 </span>
               </div>
-              <div className="text-[10px] font-mono truncate mt-0.5 text-muted-foreground tabular-nums">
+              <div className="text-[11px] truncate mt-0.5 text-muted-foreground tabular-nums">
                 {paperLive?.closed_count
                   ? `Realized ${fmtLakh(paperLive.realized_pnl_inr)} · ${paperLive.closed_win_rate}% win`
                   : "Mark-to-market desk →"}
               </div>
             </>
           ) : (
-            <div className="h-9 mt-1 rounded bg-muted/40 animate-pulse" />
+            <div className="h-9 mt-1 rounded bg-secondary/50 animate-pulse" />
           )}
         </Link>
       </div>

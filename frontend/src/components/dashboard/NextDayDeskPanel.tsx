@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
+import { cviewUrl } from "@/lib/cview";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -456,9 +457,9 @@ export function NextDayDeskPanel() {
                     >
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <Link href={`/charts?symbol=${encodeURIComponent(a.ticker)}`} className="font-semibold hover:text-primary hover:underline">
+                          <a href={cviewUrl(a.ticker)} className="font-semibold hover:text-primary hover:underline">
                             {a.ticker}
-                          </Link>
+                          </a>
                           <CanonicalSignalBadge direction={a.direction || "BUY"} size="xs" />
                           <span className="text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
                             {a.success_probability}% odds
@@ -474,13 +475,13 @@ export function NextDayDeskPanel() {
                         </div>
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
-                        <Link
-                          href={`/charts?symbol=${encodeURIComponent(a.ticker)}`}
-                          title={`Open ${a.ticker} chart`}
+                        <a
+                          href={cviewUrl(a.ticker)}
+                          title={`Open ${a.ticker} in Charts`}
                           className="inline-flex items-center justify-center h-7 w-7 rounded-md border border-border text-muted-foreground hover:text-foreground hover:bg-secondary/70 transition-colors"
                         >
                           <CandlestickChart className="h-3.5 w-3.5" aria-hidden="true" />
-                        </Link>
+                        </a>
                         <Button
                           type="button"
                           size="sm"

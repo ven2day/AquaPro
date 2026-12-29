@@ -12,10 +12,35 @@ import type {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { ArrowDown, ArrowUp, Plus, Search, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Plus, Search, ShieldCheck, X } from "lucide-react";
 import { toast } from "sonner";
+import {
+  DecisionVerdictBadge,
+  type DecisionBoardPayload,
+  type DecisionItem,
+} from "@/components/decision/DecisionVerdictBadge";
 
-type BlotterMode = "long" | "short" | "bottoms" | "watchlist";
+type BlotterMode = "desk" | "long" | "short" | "bottoms" | "watchlist";
+type DeskSubMode = "buy_now" | "holdings" | "wait_dip" | "blocked";
+
+function decisionToMeta(d: DecisionItem): SelectedSymbolMeta {
+  return {
+    ticker: d.ticker,
+    price: d.price,
+    changePct: d.change_pct,
+    sector: d.sector || null,
+    direction: d.holding ? `${d.holding.holding_action} · ${d.action_label}` : d.action_label,
+    score: d.conviction_pct,
+    tradePlan: {
+      entry: d.trade_plan?.entry ?? d.price,
+      stopLoss: d.trade_plan?.stop_loss ?? null,
+      target1: d.trade_plan?.target_1 ?? null,
+      target2: d.trade_plan?.target_2 ?? null,
+      rrRatio: d.trade_plan?.rr_ratio ?? null,
+    },
+    swing: d.ml_10d_up_pct != null ? { prob_up_10d: d.ml_10d_up_pct } : null,
+  };
+}
 
 function pickToMeta(p: TerminalPick): SelectedSymbolMeta {
   return {
@@ -106,6 +131,8 @@ function watchToMeta(w: WatchlistItem): SelectedSymbolMeta {
 }
 
 export function AlphaBlotter({
+  decisionBoard,
+  loadingDecision,
   recs,
   bottoms,
   watchlist,
@@ -114,8 +141,11 @@ export function AlphaBlotter({
   loadingWatch,
   activeTicker,
   onSelectSymbol,
+  onOpenDecisionSheet,
   onWatchlistChanged,
 }: {
+  decisionBoard: DecisionBoardPayload | null;
+  loadingDecision: boolean;
   recs: TerminalRecommendations | null;
   bottoms: TerminalBottomItem[];
   watchlist: WatchlistItem[];
@@ -124,9 +154,11 @@ export function AlphaBlotter({
   loadingWatch: boolean;
   activeTicker: string;
   onSelectSymbol: (meta: SelectedSymbolMeta) => void;
+  onOpenDecisionSheet: (item: DecisionItem) => void;
   onWatchlistChanged: () => void;
 }) {
-  const [mode, setMode] = useState<BlotterMode>("long");
+  const [mode, setMode] = useState<BlotterMode>("desk");
+  const [deskSub, setDeskSub] = useState<DeskSubMode>("buy_now");
   const [query, setQuery] = useState("");
   const [sortKey, setSortKey] = useState<"score" | "chg" | "ml" | "rr">("score");
   const [sortDesc, setSortDesc] = useState(true);
@@ -134,6 +166,26 @@ export function AlphaBlotter({
   const [adding, setAdding] = useState(false);
 
   const watchSet = useMemo(() => new Set(watchlist.map((w) => w.ticker.toUpperCase())), [watchlist]);
+
+  const deskRows = useMemo(() => {
+    if (!decisionBoard) return [] as DecisionItem[];
+    const q = query.trim().toUpperCase();
+    const base =
+      deskSub === "buy_now"
+        ? decisionBoard.buy_now || []
+        : deskSub === "holdings"
+          ? decisionBoard.holdings_actions || []
+          : deskSub === "wait_dip"
+            ? decisionBoard.wait_pullback || []
+            : [...(decisionBoard.avoids || []), ...(decisionBoard.conflicts || [])];
+    const filtered = q
+      ? base.filter((d) => d.ticker.toUpperCase().includes(q) || (d.sector || "").toUpperCase().includes(q))
+      : base;
+    if (sortKey === "chg") return [...filtered].sort((a, b) => cmpNum(a.change_pct, b.change_pct, sortDesc));
+    if (sortKey === "ml") return [...filtered].sort((a, b) => cmpNum(a.ml_10d_up_pct, b.ml_10d_up_pct, sortDesc));
+    if (sortKey === "rr") return [...filtered].sort((a, b) => cmpNum(a.trade_plan?.rr_ratio, b.trade_plan?.rr_ratio, sortDesc));
+    return filtered;
+  }, [decisionBoard, deskSub, query, sortKey, sortDesc]);
 
   const cmpNum = (av: number | null | undefined, bv: number | null | undefined, desc: boolean) => {
     const aOk = av != null && Number.isFinite(av);
@@ -231,15 +283,16 @@ export function AlphaBlotter({
     ) : null;
 
   return (
-    <div className="rounded-lg border border-border/80 bg-card/95 flex flex-col h-[568px] overflow-hidden">
+    <div className="rounded-[8px] border border-border bg-card flex flex-col h-full overflow-hidden">
       {/* Mode Switcher Bar */}
-      <div className="flex items-center justify-between gap-1 px-2 py-1.5 border-b border-border/70 bg-muted/25 overflow-x-auto">
-        <div className="flex items-center gap-0.5 font-mono text-[11px] shrink-0">
+      <div className="flex items-center justify-between gap-1 px-3 py-2 border-b border-border bg-background/35 overflow-x-auto">
+        <div className="flex items-center gap-1 text-[12px] shrink-0">
           {(
             [
+              ["desk", `DESK ${decisionBoard?.counts?.buy_now ?? 0}`, "text-accent-foreground"],
               ["long", `LONG ${longRows.length}`, "text-emerald-500"],
               ["short", `SHORT ${shortRows.length}`, "text-rose-500"],
-              ["bottoms", `BOTTOM ${bottomRows.length}`, "text-sky-400"],
+              ["bottoms", `BOTTOM ${bottomRows.length}`, "text-accent-foreground"],
               ["watchlist", `WATCH ${watchRows.length}`, "text-foreground"],
             ] as const
           ).map(([k, lbl, activeColor]) => (
@@ -253,10 +306,10 @@ export function AlphaBlotter({
                   setSortDesc(true);
                 }
               }}
-              className={`px-2 py-1 rounded transition-colors ${
+              className={`px-2.5 py-1 rounded-[5px] transition-colors tabular-nums ${
                 mode === k
-                  ? `bg-background border border-border font-bold shadow-xs ${activeColor}`
-                  : "text-muted-foreground hover:text-foreground border border-transparent"
+                  ? `bg-accent font-semibold ${activeColor}`
+                  : "text-muted-foreground hover:text-foreground hover:bg-secondary"
               }`}
             >
               {lbl}
@@ -265,36 +318,72 @@ export function AlphaBlotter({
         </div>
       </div>
 
+      {/* Desk 4-Gate Sub-Pills */}
+      {mode === "desk" && (
+        <div className="px-3 py-1.5 border-b border-border bg-background/20 flex items-center gap-1.5 overflow-x-auto text-[11.5px] tabular-nums">
+          {(
+            [
+              ["buy_now", `Buy Now ${decisionBoard?.counts?.buy_now ?? 0}`, "text-emerald-500"],
+              ["holdings", `Held ${decisionBoard?.counts?.holdings_total ?? 0}`, "text-accent-foreground"],
+              ["wait_dip", `Wait Dip ${decisionBoard?.counts?.wait_pullback ?? 0}`, "text-amber-500"],
+              ["blocked", `Blocked ${(decisionBoard?.counts?.avoid_or_sell ?? 0) + (decisionBoard?.counts?.conflict ?? 0)}`, "text-rose-500"],
+            ] as const
+          ).map(([k, lbl, activeColor]) => (
+            <button
+              key={k}
+              type="button"
+              onClick={() => setDeskSub(k)}
+              className={`px-2 py-0.5 rounded-[4px] whitespace-nowrap transition-colors ${
+                deskSub === k
+                  ? `bg-secondary font-semibold ${activeColor}`
+                  : "text-muted-foreground hover:text-foreground hover:bg-secondary/50"
+              }`}
+            >
+              {lbl}
+            </button>
+          ))}
+        </div>
+      )}
+
       {/* Filter / Add Strip */}
-      <div className="px-2 py-1.5 border-b border-border/60 flex items-center gap-1.5">
+      <div className="px-3 py-2 border-b border-border flex items-center gap-2">
         <div className="relative flex-1">
-          <Search className="h-3 w-3 text-muted-foreground absolute left-2 top-2" />
+          <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 top-2.5" />
           <Input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={mode === "watchlist" ? "Filter watchlist..." : "Filter ticker or sector..."}
-            className="h-7 pl-6 text-[11px] font-mono bg-background/60"
+            className="h-8 pl-8 text-[12.5px] bg-background"
           />
         </div>
         {mode === "watchlist" && (
-          <form onSubmit={handleAddWatch} className="flex items-center gap-1">
+          <form onSubmit={handleAddWatch} className="flex items-center gap-1.5">
             <Input
               value={addTicker}
               onChange={(e) => setAddTicker(e.target.value.toUpperCase())}
               placeholder="+ Symbol"
-              className="h-7 w-24 text-[11px] font-mono bg-background/60"
+              className="h-8 w-28 text-[12.5px] bg-background"
               disabled={adding}
             />
-            <Button type="submit" size="sm" variant="outline" className="h-7 w-7 p-0" disabled={adding}>
-              <Plus className="h-3 w-3" />
+            <Button type="submit" size="sm" variant="outline" className="h-8 w-8 p-0" disabled={adding}>
+              <Plus className="h-3.5 w-3.5" />
             </Button>
           </form>
         )}
       </div>
 
       {/* Column Headers */}
-      <div className="grid grid-cols-12 px-2.5 py-1 border-b border-border/60 bg-muted/15 text-[10px] font-mono uppercase tracking-wider text-muted-foreground select-none">
-        {mode === "bottoms" ? (
+      <div className="grid grid-cols-12 px-3 py-1.5 border-b border-border bg-background/40 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground select-none">
+        {mode === "desk" ? (
+          <>
+            <div className="col-span-4">Symbol / Sector</div>
+            <button type="button" className="col-span-3 text-right hover:text-foreground" onClick={() => toggleSort("chg")}>
+              LTP / Chg{sortArrow("chg")}
+            </button>
+            <div className="col-span-2 text-center">Gates</div>
+            <div className="col-span-3 text-right">Verdict</div>
+          </>
+        ) : mode === "bottoms" ? (
           <>
             <div className="col-span-4">Symbol</div>
             <div className="col-span-2 text-right">LTP</div>
@@ -329,29 +418,106 @@ export function AlphaBlotter({
         )}
       </div>
 
-      {/* Dense Scrollable Matrix */}
-      <div className="flex-1 overflow-y-auto custom-scrollbar divide-y divide-border/40">
-        {(mode === "long" || mode === "short") && loadingRecs && !recs ? (
-          <div className="p-2 space-y-1.5">
-            {Array.from({ length: 12 }).map((_, i) => (
-              <div key={i} className="h-9 rounded bg-muted/30 animate-pulse" />
+      {/* Scrollable Matrix (matches left card height on lg+) */}
+      <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar divide-y divide-border/60">
+        {mode === "desk" && loadingDecision && !decisionBoard ? (
+          <div className="p-2.5 space-y-2">
+            {Array.from({ length: 10 }).map((_, i) => (
+              <div key={i} className="h-11 rounded bg-secondary/50 animate-pulse" />
+            ))}
+          </div>
+        ) : mode === "desk" ? (
+          deskRows.length === 0 ? (
+            <div className="py-12 text-center text-[13px] text-muted-foreground">
+              No stocks match this Desk filter.
+            </div>
+          ) : (
+            deskRows.map((d) => {
+              const active = activeTicker === d.ticker.toUpperCase();
+              const chg = d.change_pct ?? 0;
+              return (
+                <div
+                  key={`${deskSub}-${d.ticker}`}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => onSelectSymbol(decisionToMeta(d))}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") onSelectSymbol(decisionToMeta(d));
+                  }}
+                  className={`grid grid-cols-12 items-center px-3 py-2 cursor-pointer transition-colors tabular-nums ${
+                    active ? "bg-accent border-l-2 border-l-primary" : "hover:bg-secondary/60 border-l-2 border-l-transparent"
+                  }`}
+                >
+                  <div className="col-span-4 min-w-0 pr-2">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[13px] font-semibold text-foreground truncate">{d.ticker}</span>
+                      {d.holding && (
+                        <span className="text-[9.5px] px-1 py-0.5 rounded bg-accent text-accent-foreground font-semibold shrink-0 leading-none">
+                          {d.holding.holding_action}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11.5px] text-muted-foreground truncate mt-0.5">
+                      {d.sector || "NSE"}
+                      {d.trade_plan?.rr_ratio != null ? ` · 1:${d.trade_plan.rr_ratio.toFixed(1)}` : ""}
+                    </div>
+                  </div>
+                  <div className="col-span-3 text-right">
+                    <div className="text-[13px] font-semibold">
+                      {Number.isFinite(d.price) ? `₹${d.price.toLocaleString("en-IN", { maximumFractionDigits: 1 })}` : "—"}
+                    </div>
+                    <div className={`text-[11.5px] ${chg >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
+                      {d.change_pct != null ? `${chg >= 0 ? "+" : ""}${chg.toFixed(2)}%` : "—"}
+                    </div>
+                  </div>
+                  <div className="col-span-2 text-center">
+                    <span className={`text-[12px] font-semibold ${d.gates_passed >= 4 ? "text-emerald-500" : d.gates_passed >= 3 ? "text-amber-500" : "text-rose-500"}`}>
+                      {d.gates_passed}/{d.gates_total}
+                    </span>
+                    <div className="text-[10.5px] text-muted-foreground">
+                      {d.bull_families}B/{d.bear_families}S
+                    </div>
+                  </div>
+                  <div className="col-span-3 flex items-center justify-end gap-1.5">
+                    <DecisionVerdictBadge action={d.action} label={d.action_label} className="text-[10px]" />
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSelectSymbol(decisionToMeta(d));
+                        onOpenDecisionSheet(d);
+                      }}
+                      title={`Open 4-Gate Decision Sheet for ${d.ticker}`}
+                      className="inline-flex items-center justify-center h-6 w-6 rounded-[4px] border border-border text-muted-foreground hover:text-foreground hover:bg-secondary shrink-0"
+                    >
+                      <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })
+          )
+        ) : (mode === "long" || mode === "short") && loadingRecs && !recs ? (
+          <div className="p-2.5 space-y-2">
+            {Array.from({ length: 10 }).map((_, i) => (
+              <div key={i} className="h-11 rounded bg-secondary/50 animate-pulse" />
             ))}
           </div>
         ) : mode === "bottoms" && loadingBottoms && bottoms.length === 0 ? (
-          <div className="p-2 space-y-1.5">
+          <div className="p-2.5 space-y-2">
             {Array.from({ length: 10 }).map((_, i) => (
-              <div key={i} className="h-9 rounded bg-muted/30 animate-pulse" />
+              <div key={i} className="h-11 rounded bg-secondary/50 animate-pulse" />
             ))}
           </div>
         ) : mode === "watchlist" && loadingWatch && watchlist.length === 0 ? (
-          <div className="p-2 space-y-1.5">
+          <div className="p-2.5 space-y-2">
             {Array.from({ length: 8 }).map((_, i) => (
-              <div key={i} className="h-9 rounded bg-muted/30 animate-pulse" />
+              <div key={i} className="h-11 rounded bg-secondary/50 animate-pulse" />
             ))}
           </div>
         ) : mode === "bottoms" ? (
           bottomRows.length === 0 ? (
-            <div className="py-12 text-center text-xs text-muted-foreground font-mono">
+            <div className="py-12 text-center text-[13px] text-muted-foreground">
               No verified bottom-floor setups match filter.
             </div>
           ) : (
@@ -362,52 +528,52 @@ export function AlphaBlotter({
                   key={b.ticker}
                   type="button"
                   onClick={() => onSelectSymbol(bottomToMeta(b))}
-                  className={`w-full grid grid-cols-12 items-center px-2.5 py-1.5 text-left transition-colors font-mono tabular-nums ${
-                    active ? "bg-primary/12 border-l-2 border-l-primary" : "hover:bg-muted/40 border-l-2 border-l-transparent"
+                  className={`w-full grid grid-cols-12 items-center px-3 py-2 text-left transition-colors tabular-nums ${
+                    active ? "bg-accent border-l-2 border-l-primary" : "hover:bg-secondary/60 border-l-2 border-l-transparent"
                   }`}
                 >
-                  <div className="col-span-4 min-w-0">
-                    <div className="flex items-center gap-1">
-                      <span className="text-xs font-bold text-foreground truncate">{b.ticker}</span>
+                  <div className="col-span-4 min-w-0 pr-2">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[13px] font-semibold text-foreground truncate">{b.ticker}</span>
                       {b.is_confirmed_bottom && (
-                        <span className="text-[8px] px-1 rounded-sm bg-emerald-500/15 border border-emerald-500/40 text-emerald-500 font-bold shrink-0">
+                        <span className="text-[9.5px] px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-500 font-semibold shrink-0 leading-none">
                           TURN
                         </span>
                       )}
                       {b.breakdown_risk?.grade === "WATCH" && (
-                        <span className="text-[8px] px-1 rounded-sm bg-amber-500/15 border border-amber-500/40 text-amber-500 font-bold shrink-0" title={`Knife risk ${b.breakdown_risk.score ?? 0}/100`}>
+                        <span className="text-[9.5px] px-1 py-0.5 rounded bg-amber-500/15 text-amber-500 font-semibold shrink-0 leading-none" title={`Knife risk ${b.breakdown_risk.score ?? 0}/100`}>
                           K{Math.round(b.breakdown_risk.score ?? 0)}
                         </span>
                       )}
                     </div>
-                    <div className="text-[10px] text-muted-foreground truncate">
+                    <div className="text-[11.5px] text-muted-foreground truncate mt-0.5">
                       {Number.isFinite(b.range_pos_1y_pct) ? `${b.range_pos_1y_pct.toFixed(0)}% of 1Y` : "—"}
                       {b.turnaround?.confirm_count != null ? ` · ${b.turnaround.confirm_count}/5` : ""}
                     </div>
                   </div>
                   <div className="col-span-2 text-right">
-                    <div className="text-xs font-semibold">
+                    <div className="text-[13px] font-semibold">
                       {Number.isFinite(b.price) ? `₹${b.price.toFixed(0)}` : "—"}
                     </div>
-                    <div className={`text-[10px] ${(b.chg_pct ?? 0) >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
+                    <div className={`text-[11.5px] ${(b.chg_pct ?? 0) >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
                       {Number.isFinite(b.chg_pct) ? `${b.chg_pct >= 0 ? "+" : ""}${b.chg_pct.toFixed(1)}%` : "—"}
                     </div>
                   </div>
                   <div className="col-span-2 text-right">
-                    <div className="text-[11px] text-emerald-500">
+                    <div className="text-[12.5px] font-medium text-emerald-500">
                       {b.bottom_support != null && Number.isFinite(b.bottom_support) ? `₹${b.bottom_support.toFixed(0)}` : "—"}
                     </div>
-                    <div className="text-[10px] text-muted-foreground">
+                    <div className="text-[11.5px] text-muted-foreground">
                       {b.dist_bottom_pct != null && Number.isFinite(b.dist_bottom_pct)
                         ? `${b.dist_bottom_pct >= 0 ? "+" : ""}${b.dist_bottom_pct.toFixed(1)}%`
                         : "—"}
                     </div>
                   </div>
-                  <div className="col-span-2 text-right text-[11px] text-foreground">
+                  <div className="col-span-2 text-right text-[12.5px] text-foreground">
                     {b.trade_plan?.rr_ratio != null ? `1:${b.trade_plan.rr_ratio.toFixed(1)}` : "—"}
                   </div>
                   <div className="col-span-2 text-right">
-                    <Badge variant="outline" className="text-[10px] px-1.5 py-0 border-emerald-500/40 text-emerald-500">
+                    <Badge variant="outline" className="text-[11px] px-1.5 py-0 border-emerald-500/40 text-emerald-500">
                       {Math.round(b.bottom_score)}
                     </Badge>
                   </div>
@@ -417,7 +583,7 @@ export function AlphaBlotter({
           )
         ) : mode === "watchlist" ? (
           watchRows.length === 0 ? (
-            <div className="py-12 text-center text-xs text-muted-foreground font-mono">
+            <div className="py-12 text-center text-[13px] text-muted-foreground">
               Watchlist empty. Add a symbol above.
             </div>
           ) : (
@@ -442,40 +608,40 @@ export function AlphaBlotter({
                   onKeyDown={(e) => {
                     if (e.key === "Enter") onSelectSymbol(watchToMeta(w));
                   }}
-                  className={`grid grid-cols-12 items-center px-2.5 py-1.5 cursor-pointer transition-colors font-mono tabular-nums ${
-                    active ? "bg-primary/12 border-l-2 border-l-primary" : "hover:bg-muted/40 border-l-2 border-l-transparent"
+                  className={`grid grid-cols-12 items-center px-3 py-2 cursor-pointer transition-colors tabular-nums ${
+                    active ? "bg-accent border-l-2 border-l-primary" : "hover:bg-secondary/60 border-l-2 border-l-transparent"
                   }`}
                 >
-                  <div className="col-span-3 min-w-0 flex items-center gap-1">
-                    <span className="text-xs font-bold text-foreground truncate">{w.ticker}</span>
+                  <div className="col-span-3 min-w-0 flex items-center gap-1.5">
+                    <span className="text-[13px] font-semibold text-foreground truncate">{w.ticker}</span>
                   </div>
                   <div className="col-span-3 text-right">
-                    <div className="text-xs font-semibold">
+                    <div className="text-[13px] font-semibold">
                       {w.price != null ? `₹${w.price.toFixed(1)}` : "—"}
                     </div>
-                    <div className={`text-[10px] ${chg >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
+                    <div className={`text-[11.5px] ${chg >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
                       {w.change_percent != null ? `${chg >= 0 ? "+" : ""}${chg.toFixed(2)}%` : "—"}
                     </div>
                   </div>
-                  <div className="col-span-3 text-right text-[10px]">
-                    <div className="text-emerald-500/90">
+                  <div className="col-span-3 text-right text-[11.5px]">
+                    <div className="text-emerald-500">
                       S {w.support?.level != null ? w.support.level.toFixed(0) : "—"}
                     </div>
-                    <div className="text-rose-400/90">
+                    <div className="text-rose-400">
                       R {w.resistance?.level != null ? w.resistance.level.toFixed(0) : "—"}
                     </div>
                   </div>
-                  <div className="col-span-3 flex items-center justify-end gap-1">
-                    <Badge variant="outline" className={`text-[9px] px-1 py-0 ${timingCls}`}>
+                  <div className="col-span-3 flex items-center justify-end gap-1.5">
+                    <Badge variant="outline" className={`text-[10px] px-1.5 py-0 ${timingCls}`}>
                       {verdict === "BUY_NOW" ? "BUY" : verdict === "WAIT_PULLBACK" ? "WAIT" : verdict === "AVOID_BEARISH" ? "AVOID" : "—"}
                     </Badge>
                     <button
                       type="button"
                       onClick={(e) => void handleRemoveWatch(w.ticker, e)}
-                      className="text-muted-foreground/60 hover:text-rose-500 p-0.5"
+                      className="text-muted-foreground/70 hover:text-rose-500 p-0.5"
                       title={`Remove ${w.ticker}`}
                     >
-                      <X className="h-3 w-3" />
+                      <X className="h-3.5 w-3.5" />
                     </button>
                   </div>
                 </div>
@@ -495,57 +661,57 @@ export function AlphaBlotter({
                 key={p.ticker}
                 type="button"
                 onClick={() => onSelectSymbol(pickToMeta(p))}
-                className={`w-full grid grid-cols-12 items-center px-2.5 py-1.5 text-left transition-colors font-mono tabular-nums ${
-                  active ? "bg-primary/12 border-l-2 border-l-primary" : "hover:bg-muted/40 border-l-2 border-l-transparent"
+                className={`w-full grid grid-cols-12 items-center px-3 py-2 text-left transition-colors tabular-nums ${
+                  active ? "bg-accent border-l-2 border-l-primary" : "hover:bg-secondary/60 border-l-2 border-l-transparent"
                 }`}
               >
-                <div className="col-span-4 min-w-0">
-                  <div className="flex items-center gap-1">
-                    <span className="text-xs font-bold text-foreground truncate">{p.ticker}</span>
+                <div className="col-span-4 min-w-0 pr-2">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[13px] font-semibold text-foreground truncate">{p.ticker}</span>
                     {watchSet.has(p.ticker.toUpperCase()) && (
                       <span className="h-1.5 w-1.5 rounded-full bg-amber-400 shrink-0" title="In watchlist" />
                     )}
                     {isLong && p.entry_timing === "BOTTOM_CONFIRMED" && (
-                      <span className="text-[8px] px-1 rounded-sm bg-emerald-500/15 border border-emerald-500/40 text-emerald-500 font-bold shrink-0">
+                      <span className="text-[9.5px] px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-500 font-semibold shrink-0 leading-none">
                         BTM
                       </span>
                     )}
                     {isLong && p.entry_timing === "PULLBACK_BUY" && (
-                      <span className="text-[8px] px-1 rounded-sm bg-sky-500/15 border border-sky-500/40 text-sky-400 font-bold shrink-0">
+                      <span className="text-[9.5px] px-1 py-0.5 rounded bg-sky-500/15 text-accent-foreground font-semibold shrink-0 leading-none">
                         PB
                       </span>
                     )}
                   </div>
-                  <div className="text-[10px] text-muted-foreground truncate">
+                  <div className="text-[11.5px] text-muted-foreground truncate mt-0.5">
                     {p.sector || p.setup_type || "NSE"}
                     {p.breakdown_risk?.score != null && p.breakdown_risk.score >= 30 ? ` · K${Math.round(p.breakdown_risk.score)}` : ""}
                   </div>
                 </div>
                 <div className="col-span-3 text-right">
-                  <div className="text-xs font-semibold">
+                  <div className="text-[13px] font-semibold">
                     {Number.isFinite(p.price) ? `₹${p.price.toLocaleString("en-IN", { maximumFractionDigits: 1 })}` : "—"}
                   </div>
-                  <div className={`text-[10px] ${chg >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
+                  <div className={`text-[11.5px] ${chg >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
                     {Number.isFinite(chg) ? `${chg >= 0 ? "+" : ""}${chg.toFixed(2)}%` : "—"}
                   </div>
                 </div>
                 <div className="col-span-2 text-right">
                   <span
-                    className={`text-xs font-bold ${
+                    className={`text-[13px] font-semibold ${
                       isLong ? "text-emerald-500" : "text-rose-500"
                     }`}
                   >
                     {Number.isFinite(p.score) ? `${p.score >= 0 ? "+" : ""}${p.score.toFixed(1)}` : "—"}
                   </span>
-                  <div className="text-[9px] text-muted-foreground">
-                    R {p.rsi != null ? Math.round(p.rsi) : "—"}
+                  <div className="text-[11px] text-muted-foreground">
+                    RSI {p.rsi != null ? Math.round(p.rsi) : "—"}
                   </div>
                 </div>
                 <div className="col-span-3 text-right">
-                  <div className={`text-[10px] font-semibold ${ml10 != null ? (ml10 >= 55 ? "text-emerald-500" : ml10 <= 45 ? "text-rose-500" : "text-muted-foreground") : "text-muted-foreground"}`}>
+                  <div className={`text-[12px] font-semibold ${ml10 != null ? (ml10 >= 55 ? "text-emerald-500" : ml10 <= 45 ? "text-rose-500" : "text-muted-foreground") : "text-muted-foreground"}`}>
                     {ml10 != null ? `${ml10}% UP` : "—"}
                   </div>
-                  <div className="text-[10px] text-muted-foreground">
+                  <div className="text-[11px] text-muted-foreground">
                     {flowTot ? `${flowAgree}/${flowTot} ${p.flow_confluence?.side === "BULL" ? "B" : p.flow_confluence?.side === "BEAR" ? "S" : "N"}` : "—"}
                   </div>
                 </div>

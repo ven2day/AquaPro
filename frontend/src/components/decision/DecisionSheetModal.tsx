@@ -85,7 +85,7 @@ export function DecisionSheetModal({
 
   return (
     <Dialog open={item !== null} onOpenChange={(open) => { if (!open) onClose(); }}>
-      <DialogContent className="max-w-4xl max-h-[92vh] overflow-y-auto">
+      <DialogContent className="w-[95vw] max-w-4xl max-h-[92vh] overflow-y-auto">
         {item && (
           <>
             <DialogHeader>
@@ -190,43 +190,43 @@ export function DecisionSheetModal({
               </div>
 
               {/* Single Execution Plan */}
-              <div className="rounded-md border border-primary/30 bg-primary/5 p-3">
-                <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 font-mono tabular-nums">
-                  <div>
-                    <p className="text-[10px] text-muted-foreground uppercase">Entry</p>
-                    <p className="font-bold">{fmtInr(item.trade_plan.entry, 2)}</p>
+              <div className="rounded-[6px] border border-border bg-background/50 p-3">
+                <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-7 gap-x-3 gap-y-2.5 tabular-nums">
+                  <div className="min-w-0">
+                    <p className="text-[10.5px] text-muted-foreground uppercase">Entry</p>
+                    <p className="text-[13px] font-bold whitespace-nowrap">{fmtInr(item.trade_plan.entry, 2)}</p>
                   </div>
-                  <div>
-                    <p className="text-[10px] text-muted-foreground uppercase">Hard SL</p>
-                    <p className="font-bold text-rose-600 dark:text-rose-400">
+                  <div className="min-w-0">
+                    <p className="text-[10.5px] text-muted-foreground uppercase">Hard SL</p>
+                    <p className="text-[13px] font-bold text-rose-500 whitespace-nowrap">
                       {fmtInr(item.trade_plan.stop_loss, 2)}
                     </p>
                   </div>
-                  <div>
-                    <p className="text-[10px] text-muted-foreground uppercase">Target 1</p>
-                    <p className="font-bold text-emerald-600 dark:text-emerald-400">
+                  <div className="min-w-0">
+                    <p className="text-[10.5px] text-muted-foreground uppercase">Target 1</p>
+                    <p className="text-[13px] font-bold text-emerald-500 whitespace-nowrap">
                       {fmtInr(item.trade_plan.target_1, 2)}
                     </p>
                   </div>
-                  <div>
-                    <p className="text-[10px] text-muted-foreground uppercase">Target 2</p>
-                    <p className="font-bold text-emerald-600 dark:text-emerald-400">
+                  <div className="min-w-0">
+                    <p className="text-[10.5px] text-muted-foreground uppercase">Target 2</p>
+                    <p className="text-[13px] font-bold text-emerald-500 whitespace-nowrap">
                       {fmtInr(item.trade_plan.target_2, 2)}
                     </p>
                   </div>
-                  <div>
-                    <p className="text-[10px] text-muted-foreground uppercase">R : R</p>
-                    <p className="font-bold">
+                  <div className="min-w-0">
+                    <p className="text-[10.5px] text-muted-foreground uppercase">R : R</p>
+                    <p className="text-[13px] font-bold whitespace-nowrap">
                       {item.trade_plan.rr_ratio != null ? `1:${item.trade_plan.rr_ratio.toFixed(2)}` : "—"}
                     </p>
                   </div>
-                  <div>
-                    <p className="text-[10px] text-muted-foreground uppercase">Qty ({fmtInr(budget)})</p>
-                    <p className="font-bold">{item.trade_plan.qty_for_budget || "—"}</p>
+                  <div className="min-w-0">
+                    <p className="text-[10.5px] text-muted-foreground uppercase truncate">Qty ({fmtInr(budget)})</p>
+                    <p className="text-[13px] font-bold whitespace-nowrap">{item.trade_plan.qty_for_budget || "—"}</p>
                   </div>
-                  <div>
-                    <p className="text-[10px] text-muted-foreground uppercase">Max Risk</p>
-                    <p className="font-bold text-rose-600 dark:text-rose-400">
+                  <div className="min-w-0">
+                    <p className="text-[10.5px] text-muted-foreground uppercase">Max Risk</p>
+                    <p className="text-[13px] font-bold text-rose-500 whitespace-nowrap">
                       {fmtInr(item.trade_plan.max_risk_inr)}
                     </p>
                   </div>

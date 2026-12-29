@@ -2,9 +2,8 @@
 
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import { ExternalLink } from "lucide-react";
-import Link from "next/link";
+import { cviewUrl } from "@/lib/cview";
 import { InteractiveStockChart, type TradePlanLines } from "./InteractiveStockChart";
 
 interface StockChartDialogProps {
@@ -45,11 +44,13 @@ export function StockChartDialog({
               {subtitle && <span className="text-xs text-muted-foreground">{subtitle}</span>}
             </div>
             {clean && (
-              <Link href={`/charts?ticker=${encodeURIComponent(clean)}`}>
-                <Button type="button" variant="outline" size="sm" className="h-7 text-xs gap-1">
-                  <ExternalLink className="h-3 w-3" /> Full Chart Page
-                </Button>
-              </Link>
+              <a
+                href={cviewUrl(clean, defaultInterval)}
+                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md border border-border bg-background hover:bg-accent text-xs font-medium text-foreground transition-colors"
+                title="Open in full ChartDesk (live DhanHQ v2, drawings, 100+ indicators)"
+              >
+                <ExternalLink className="h-3 w-3" /> Open in Charts
+              </a>
             )}
           </div>
         </DialogHeader>

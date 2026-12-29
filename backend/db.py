@@ -671,7 +671,56 @@ def ensure_db():
                 created_at TEXT DEFAULT (datetime('now'))
             );
 
+            -- ChartDesk (/cview) drawings, price alerts, journal & saved multi-chart layouts
+            CREATE TABLE IF NOT EXISTS chart_drawings (
+                id TEXT PRIMARY KEY,
+                symbol TEXT NOT NULL,
+                tool TEXT NOT NULL,
+                data_json TEXT NOT NULL,
+                color TEXT NOT NULL DEFAULT '#38bdf8',
+                label TEXT DEFAULT '',
+                created_at TEXT DEFAULT (datetime('now')),
+                updated_at TEXT DEFAULT (datetime('now'))
+            );
+
+            CREATE TABLE IF NOT EXISTS chart_alerts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                symbol TEXT NOT NULL,
+                condition TEXT NOT NULL,
+                target_price REAL NOT NULL,
+                note TEXT DEFAULT '',
+                active INTEGER NOT NULL DEFAULT 1,
+                notify_telegram INTEGER NOT NULL DEFAULT 1,
+                triggered_price REAL,
+                triggered_at TEXT,
+                created_at TEXT DEFAULT (datetime('now'))
+            );
+
+            CREATE TABLE IF NOT EXISTS chart_journal (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                symbol TEXT NOT NULL,
+                side TEXT NOT NULL,
+                entry_price REAL,
+                exit_price REAL,
+                qty REAL,
+                tag TEXT DEFAULT '',
+                notes TEXT DEFAULT '',
+                trade_date TEXT,
+                created_at TEXT DEFAULT (datetime('now'))
+            );
+
+            CREATE TABLE IF NOT EXISTS chart_layouts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE,
+                layout_json TEXT NOT NULL,
+                updated_at TEXT DEFAULT (datetime('now'))
+            );
+
             -- Relational & hot-query indexes
+            CREATE INDEX IF NOT EXISTS idx_chart_drawings_symbol
+                ON chart_drawings(symbol);
+            CREATE INDEX IF NOT EXISTS idx_chart_alerts_symbol_active
+                ON chart_alerts(symbol, active);
             CREATE INDEX IF NOT EXISTS idx_analysis_history_ticker_created
                 ON analysis_history(ticker, created_at DESC);
             CREATE INDEX IF NOT EXISTS idx_backtest_trades_backtest_id
