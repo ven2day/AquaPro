@@ -821,12 +821,16 @@ class FootprintRecorder:
         self,
         symbol: str,
         timeframe: str = "5m",
-        limit: int = 120,
+        limit: int = 400,
         row_size: Optional[float] = None,
+        period: Optional[str] = None,
     ) -> dict[str, Any]:
         sym = _clean_sym(symbol)
         tf = _normalize_tf(timeframe)
-        lim = max(10, min(500, int(limit)))
+        lim = max(10, min(2000, int(limit)))
+        allowed_periods = {"1d", "2d", "5d", "1mo", "3mo"}
+        req_period = (period or "").strip().lower()
+        eff_period = req_period if req_period in allowed_periods else ("5d" if tf == "1m" else "1mo")
 
         # 1. Load persisted footprint bars from SQLite
         fp_map: dict[int, dict[str, Any]] = {}
@@ -880,8 +884,8 @@ class FootprintRecorder:
         ohlcv_bars: list[dict[str, Any]] = []
         try:
             yf_sym = normalize_ticker(sym)
-            period = "5d" if tf in ("1m", "5m") else "1mo"
-            df = get_history(yf_sym, period=period, interval=tf)
+            fetch_period = "5d" if (tf == "1m" and eff_period in ("1mo", "3mo")) else eff_period
+            df = get_history(yf_sym, period=fetch_period, interval=tf)
             if df is not None and not df.empty:
                 df_tail = df.dropna(subset=["Open", "High", "Low", "Close"]).tail(lim)
                 for idx, row in df_tail.iterrows():

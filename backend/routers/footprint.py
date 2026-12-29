@@ -40,7 +40,8 @@ def footprint_unsubscribe(req: FootprintSubRequest):
 def footprint_bars(
     symbol: str = Query(..., min_length=1, max_length=32),
     timeframe: str = Query("5m", description="1m | 5m | 15m"),
-    limit: int = Query(120, ge=10, le=500),
+    limit: int = Query(400, ge=10, le=2000),
+    period: Optional[str] = Query(None, description="2d | 5d | 1mo"),
     row_size: Optional[float] = Query(None, gt=0, description="Optional price bucket override"),
 ):
     """Return OHLCV candles + recorded Bid x Ask Footprint bars for openalgo-charts."""
@@ -49,6 +50,7 @@ def footprint_bars(
         timeframe=timeframe,
         limit=limit,
         row_size=row_size,
+        period=period,
     )
 
 

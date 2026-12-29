@@ -1422,10 +1422,11 @@ export const getFootprintStatus = () => fetchAPI<FootprintStatusDTO>(`/api/footp
 export const getFootprintBars = (
   symbol: string,
   timeframe: "1m" | "5m" | "15m" = "5m",
-  limit = 120,
+  limit = 400,
   rowSize?: number,
+  period: "2d" | "5d" | "1mo" = "5d",
 ) => {
-  const qs = new URLSearchParams({ symbol, timeframe, limit: String(limit) });
+  const qs = new URLSearchParams({ symbol, timeframe, limit: String(limit), period });
   if (rowSize && rowSize > 0) qs.set("row_size", String(rowSize));
   return fetchAPI<FootprintBarsResponse>(`/api/footprint/bars?${qs.toString()}`);
 };

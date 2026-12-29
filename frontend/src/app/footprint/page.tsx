@@ -39,6 +39,17 @@ import { errorMessage } from "@/lib/utils";
 
 const QUICK_SYMBOLS = ["RELIANCE", "HDFCBANK", "TCS", "INFY", "ICICIBANK", "SBIN"] as const;
 const TIMEFRAMES = ["1m", "5m", "15m"] as const;
+const RANGES: { value: "2d" | "5d" | "1mo"; label: string }[] = [
+  { value: "2d", label: "2D" },
+  { value: "5d", label: "5D" },
+  { value: "1mo", label: "1M" },
+];
+
+function limitFor(tf: "1m" | "5m" | "15m", range: "2d" | "5d" | "1mo"): number {
+  if (tf === "1m") return range === "2d" ? 750 : 1500;
+  if (tf === "5m") return range === "2d" ? 150 : range === "5d" ? 375 : 1600;
+  return range === "2d" ? 60 : range === "5d" ? 130 : 550;
+}
 
 const DISPLAY_MODES: { value: FootprintDisplayMode; label: string }[] = [
   { value: "bidask", label: "Bid × Ask" },
@@ -91,6 +102,7 @@ export default function FootprintPage() {
   const [symbol, setSymbol] = useState("RELIANCE");
   const [searchInput, setSearchInput] = useState("RELIANCE");
   const [timeframe, setTimeframe] = useState<"1m" | "5m" | "15m">("5m");
+  const [range, setRange] = useState<"2d" | "5d" | "1mo">("5d");
   const [displayMode, setDisplayMode] = useState<FootprintDisplayMode>("bidask");
   const [cellStyle, setCellStyle] = useState<FootprintCellStyle>("profile");
   const [fpTheme, setFpTheme] = useState<FootprintThemeName>("ocean");
@@ -132,7 +144,7 @@ export default function FootprintPage() {
         setChartError(null);
       }
       try {
-        const res = await getFootprintBars(symbol, timeframe, 120);
+        const res = await getFootprintBars(symbol, timeframe, limitFor(timeframe, range), undefined, range);
         if (seq !== reqSeqRef.current) return; // ignore stale response from previous symbol
         setData(res);
       } catch (e) {
@@ -144,7 +156,7 @@ export default function FootprintPage() {
         if (seq === reqSeqRef.current && !silent) setLoading(false);
       }
     },
-    [symbol, timeframe],
+    [symbol, timeframe, range],
   );
 
   useEffect(() => {
@@ -229,7 +241,7 @@ export default function FootprintPage() {
     }
 
     // Rebuild chart cleanly whenever symbol, timeframe, or mode changes so Y-axis/timeScale never stick to a prior stock
-    const nextChartKey = `${data.symbol}:${data.timeframe}:${wantMode}`;
+    const nextChartKey = `${data.symbol}:${data.timeframe}:${range}:${wantMode}`;
     try {
       setChartError(null);
       if (!chartRef.current || chartKeyRef.current !== nextChartKey) {
@@ -353,6 +365,7 @@ export default function FootprintPage() {
     }
   }, [
     data,
+    range,
     hasRenderableFootprint,
     isDark,
     displayMode,
@@ -484,21 +497,39 @@ export default function FootprintPage() {
               ))}
             </div>
 
-            <div className="inline-flex rounded-md border border-border bg-muted/40 p-0.5 ml-auto">
-              {TIMEFRAMES.map((tf) => (
-                <button
-                  key={tf}
-                  type="button"
-                  onClick={() => setTimeframe(tf)}
-                  className={`px-2.5 py-1 rounded text-[11px] font-mono transition-colors ${
-                    timeframe === tf
-                      ? "bg-background text-foreground font-semibold shadow-xs"
-                      : "text-muted-foreground hover:text-foreground"
-                  }`}
-                >
-                  {tf}
-                </button>
-              ))}
+            <div className="flex items-center gap-1.5 ml-auto">
+              <div className="inline-flex rounded-md border border-border bg-muted/40 p-0.5">
+                {RANGES.map((rg) => (
+                  <button
+                    key={rg.value}
+                    type="button"
+                    onClick={() => setRange(rg.value)}
+                    className={`px-2 py-1 rounded text-[11px] font-mono transition-colors ${
+                      range === rg.value
+                        ? "bg-background text-foreground font-semibold shadow-xs"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    {rg.label}
+                  </button>
+                ))}
+              </div>
+              <div className="inline-flex rounded-md border border-border bg-muted/40 p-0.5">
+                {TIMEFRAMES.map((tf) => (
+                  <button
+                    key={tf}
+                    type="button"
+                    onClick={() => setTimeframe(tf)}
+                    className={`px-2.5 py-1 rounded text-[11px] font-mono transition-colors ${
+                      timeframe === tf
+                        ? "bg-background text-foreground font-semibold shadow-xs"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    {tf}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
 
