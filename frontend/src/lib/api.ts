@@ -1765,6 +1765,83 @@ export const getQuantPlaybookTrades = (
   });
 };
 
+export interface PortfolioBuilderRow {
+  symbol: string;
+  sector: string;
+  verdict: "KEEP" | "WATCH" | "REMOVE";
+  reason: string;
+  price: number;
+  in_price_filter: boolean;
+  composite_score: number;
+  strategy_votes: number;
+  adv_cr: number;
+  ret_5d_pct: number;
+  ret_3m_pct: number;
+  ret_1y_pct: number;
+  sharpe_1y: number;
+  ann_vol_pct: number;
+  max_dd_1y_pct: number;
+  dist_52w_pct: number;
+  above_200dma: boolean;
+  above_50dma: boolean;
+  stop_loss: number;
+  target_1: number;
+  // Allocation-only fields
+  target_weight_pct?: number;
+  target_budget_inr?: number;
+  qty?: number;
+  allocated_inr?: number;
+  actual_weight_pct?: number;
+  risk_at_sl_inr?: number;
+  reward_at_t1_inr?: number;
+}
+export interface QuantPlaybookBuilderResponse {
+  ok: boolean;
+  error?: string;
+  universe: string;
+  as_of: string;
+  initial_capital_inr: number;
+  max_positions: number;
+  weighting: "equal" | "score_weighted";
+  price_filter: { min_price: number | null; max_price: number | null };
+  summary: {
+    total_symbols: number;
+    keep_count: number;
+    watch_count: number;
+    remove_count: number;
+    allocated_positions: number;
+    total_allocated_inr: number;
+    remaining_cash_inr: number;
+    deployed_pct: number;
+    total_risk_at_sl_inr: number;
+    total_risk_pct: number;
+  };
+  allocation: PortfolioBuilderRow[];
+  keep: PortfolioBuilderRow[];
+  watch: PortfolioBuilderRow[];
+  remove: PortfolioBuilderRow[];
+}
+export const getQuantPlaybookBuilder = (
+  params: QuantPlaybookFilterParams & {
+    initial_capital?: number;
+    max_positions?: number;
+    weighting?: "equal" | "score_weighted";
+  },
+) => {
+  const qs = new URLSearchParams({
+    initial_capital: String(params.initial_capital ?? 200000),
+    max_positions: String(params.max_positions ?? 10),
+    weighting: params.weighting ?? "equal",
+  });
+  if (params.universe) qs.set("universe", params.universe);
+  if (params.custom_symbols && params.custom_symbols.trim()) qs.set("custom_symbols", params.custom_symbols.trim());
+  if (params.min_price !== null && params.min_price !== undefined && params.min_price > 0) qs.set("min_price", String(params.min_price));
+  if (params.max_price !== null && params.max_price !== undefined && params.max_price > 0) qs.set("max_price", String(params.max_price));
+  return fetchAPI<QuantPlaybookBuilderResponse>(`/api/quant-playbook/portfolio-builder?${qs.toString()}`, {
+    timeoutMs: 60000,
+  });
+};
+
 // Quant Desk 24/7 (/api/quant-desk) — inspired by Carm1ne6/quant-desk-24-7
 export interface QuantDeskResult {
   key: string;

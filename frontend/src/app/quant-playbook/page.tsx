@@ -3,10 +3,13 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
+  getQuantPlaybookBuilder,
   getQuantPlaybookOverview,
   getQuantPlaybookTrades,
   getScannerUniverses,
   openPaperTrade,
+  type PortfolioBuilderRow,
+  type QuantPlaybookBuilderResponse,
   type QuantPlaybookFilterParams,
   type QuantPlaybookResponse,
   type QuantPlaybookSignal,
@@ -128,6 +131,16 @@ export default function QuantPlaybookPage() {
   const [ledgerQuery, setLedgerQuery] = useState("");
   const [ledgerFilter, setLedgerFilter] = useState<"ALL" | "WIN" | "LOSS" | "OPEN">("ALL");
   const [ledgerPage, setLedgerPage] = useState(1);
+
+  // Page view mode: 14-strategy arena vs Capital Plan (X) & Keep/Remove CSV Cleanup
+  const [pageTab, setPageTab] = useState<"arena" | "builder">("arena");
+  const [initCapText, setInitCapText] = useState("200000");
+  const [maxPos, setMaxPos] = useState<number>(10);
+  const [weighting, setWeighting] = useState<"equal" | "score_weighted">("score_weighted");
+  const [builderData, setBuilderData] = useState<QuantPlaybookBuilderResponse | null>(null);
+  const [builderLoading, setBuilderLoading] = useState(false);
+  const [cleanupBucket, setCleanupBucket] = useState<"KEEP" | "WATCH" | "REMOVE">("KEEP");
+  const [cleanupQuery, setCleanupQuery] = useState("");
 
   // Universe / CSV & Price slicer state
   const [universeSlug, setUniverseSlug] = useState<string>("all_csv_sectors");
@@ -270,6 +283,118 @@ export default function QuantPlaybookPage() {
     a.download = `${ledger.strategy_key}_trades_${ledger.slot_inr}.csv`;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const loadBuilder = useCallback(
+    async (opts?: { cap?: number; pos?: number; weight?: "equal" | "score_weighted"; filters?: QuantPlaybookFilterParams }) => {
+      const capVal = opts?.cap ?? (Number(initCapText) || 200000);
+      if (!Number.isFinite(capVal) || capVal < 10000) {
+        toast.error("Enter an initial capital of at least ₹10,000");
+        return;
+      }
+      setBuilderLoading(true);
+      try {
+        const res = await getQuantPlaybookBuilder({
+          ...(opts?.filters || appliedFilters),
+          initial_capital: capVal,
+          max_positions: opts?.pos ?? maxPos,
+          weighting: opts?.weight ?? weighting,
+        });
+        setBuilderData(res);
+        if (res.ok === false && res.error) toast.error(res.error);
+      } catch (e) {
+        toast.error(errorMessage(e, "Failed to build capital allocation plan"));
+      } finally {
+        setBuilderLoading(false);
+      }
+    },
+    [appliedFilters, initCapText, maxPos, weighting],
+  );
+
+  useEffect(() => {
+    if (pageTab === "builder") {
+      loadBuilder();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pageTab, appliedFilters]);
+
+  const cleanupRows = useMemo(() => {
+    if (!builderData) return [];
+    const base =
+      cleanupBucket === "KEEP"
+        ? builderData.keep
+        : cleanupBucket === "WATCH"
+        ? builderData.watch
+        : builderData.remove;
+    const q = cleanupQuery.trim().toUpperCase();
+    return q ? base.filter((r) => r.symbol.toUpperCase().includes(q) || r.sector.toUpperCase().includes(q)) : base;
+  }, [builderData, cleanupBucket, cleanupQuery]);
+
+  const downloadKeepCsv = () => {
+    if (!builderData || builderData.keep.length === 0) {
+      toast.error("No KEEP symbols to export");
+      return;
+    }
+    const header = "Symbol,Sector,Price,Score,VotesOutOf6,Ret1Y_Pct,Sharpe1Y,MaxDD1Y_Pct,ADV_Cr,Reason";
+    const lines = builderData.keep.map((r) =>
+      [r.symbol, `"${r.sector}"`, r.price, r.composite_score, r.strategy_votes, r.ret_1y_pct, r.sharpe_1y, r.max_dd_1y_pct, r.adv_cr, `"${r.reason}"`].join(","),
+    );
+    const blob = new Blob([[header, ...lines].join("\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `keep_symbols_${builderData.universe}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    toast.success(`Downloaded ${builderData.keep.length} KEEP symbols CSV`);
+  };
+
+  const applyKeepOnlyToPlaybook = () => {
+    if (!builderData || builderData.keep.length === 0) return;
+    const syms = builderData.keep.map((r) => r.symbol).join(", ");
+    setCustomCsvText(syms);
+    setUniverseSlug("custom_csv");
+    setCustomCsvMode(true);
+    const next: QuantPlaybookFilterParams = {
+      universe: "all_csv_sectors",
+      custom_symbols: syms,
+      min_price: appliedFilters.min_price,
+      max_price: appliedFilters.max_price,
+    };
+    setAppliedFilters(next);
+    setPageTab("arena");
+    load(false, next);
+    toast.success(`Re-running Playbook on ${builderData.keep.length} KEEP symbols only`);
+  };
+
+  const handleBuilderPaperBuy = async (row: PortfolioBuilderRow) => {
+    const rk = `builder:${row.symbol}`;
+    setBuyingKey(rk);
+    try {
+      const res = (await openPaperTrade({
+        ticker: row.symbol,
+        source: "quant_playbook_plan",
+        strategy: "Capital Plan (Playbook Consensus)",
+        signal: row.composite_score >= 75 ? "STRONG BUY" : "BUY",
+        timeframe: "1d",
+        quantity: row.qty || 1,
+        capital_inr: row.allocated_inr || Math.round(row.price * (row.qty || 1)),
+        stop_loss: row.stop_loss,
+        target_1: row.target_1,
+        notes: `${row.strategy_votes}/6 strategies · Score ${row.composite_score}/100 · ${row.reason}`,
+      })) as { ok?: boolean; error?: string; entry_price?: number; quantity?: number };
+      if (res.ok === false) {
+        toast.error(res.error || `Failed to paper buy ${row.symbol}`);
+      } else {
+        toast.success(`Paper Filled: ${row.symbol}`, {
+          description: `${res.quantity ?? row.qty} sh @ ₹${res.entry_price ?? row.price} · SL ₹${row.stop_loss}`,
+        });
+      }
+    } catch (e) {
+      toast.error(errorMessage(e, "Paper buy failed"));
+    } finally {
+      setBuyingKey(null);
+    }
   };
 
   const filteredStrategies = useMemo(() => {
@@ -550,20 +675,342 @@ export default function QuantPlaybookPage() {
         </CardContent>
       </Card>
 
-      {loading && (
+      {/* Mode Switcher: 14-Strategy Arena vs Capital Plan (₹ X) & Keep/Remove CSV */}
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          size="sm"
+          variant={pageTab === "arena" ? "default" : "outline"}
+          className={pageTab === "arena" ? "bg-emerald-600 hover:bg-emerald-500 text-white" : ""}
+          onClick={() => setPageTab("arena")}
+        >
+          <Sparkles className="h-3.5 w-3.5 mr-1.5" />
+          14-Strategy Arena &amp; Trade Ledger
+        </Button>
+        <Button
+          size="sm"
+          variant={pageTab === "builder" ? "default" : "outline"}
+          className={pageTab === "builder" ? "bg-sky-600 hover:bg-sky-500 text-white" : "border-sky-500/40 text-sky-300 hover:bg-sky-500/10"}
+          onClick={() => setPageTab("builder")}
+        >
+          <TrendingUp className="h-3.5 w-3.5 mr-1.5" />
+          Capital Plan (₹ X) &amp; Keep / Remove CSV
+        </Button>
+      </div>
+
+      {pageTab === "builder" && (
+        <div className="space-y-5">
+          {/* Initial Capital X Controls */}
+          <Card className="border-sky-500/30 bg-sky-950/15">
+            <CardContent className="p-4 flex flex-wrap items-end gap-3">
+              <div className="space-y-1 w-40">
+                <label className="text-[10px] font-semibold uppercase tracking-wider text-sky-300">
+                  Initial Capital (₹)
+                </label>
+                <input
+                  type="number"
+                  min={10000}
+                  step={10000}
+                  value={initCapText}
+                  onChange={(e) => setInitCapText(e.target.value)}
+                  onKeyDown={(e) => e.key === "Enter" && loadBuilder()}
+                  className="h-8 w-full rounded-md border border-sky-500/40 bg-background px-2.5 text-xs font-mono focus:border-sky-400 outline-none"
+                />
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {[100000, 200000, 500000, 1000000, 2500000].map((amt) => (
+                  <Button
+                    key={amt}
+                    size="sm"
+                    variant="outline"
+                    className="h-8 px-2.5 text-[11px] font-mono"
+                    onClick={() => {
+                      setInitCapText(String(amt));
+                      loadBuilder({ cap: amt });
+                    }}
+                  >
+                    ₹{amt >= 100000 ? `${amt / 100000}L` : amt}
+                  </Button>
+                ))}
+              </div>
+              <div className="space-y-1 w-28">
+                <label className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  Max Stocks
+                </label>
+                <select
+                  value={maxPos}
+                  onChange={(e) => {
+                    const n = Number(e.target.value);
+                    setMaxPos(n);
+                    loadBuilder({ pos: n });
+                  }}
+                  className="h-8 w-full rounded-md border border-border/70 bg-background px-2 text-xs font-mono outline-none"
+                >
+                  {[5, 8, 10, 12, 15, 20].map((n) => (
+                    <option key={n} value={n}>{n} stocks</option>
+                  ))}
+                </select>
+              </div>
+              <div className="space-y-1 w-40">
+                <label className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  Weighting
+                </label>
+                <select
+                  value={weighting}
+                  onChange={(e) => {
+                    const w = e.target.value as "equal" | "score_weighted";
+                    setWeighting(w);
+                    loadBuilder({ weight: w });
+                  }}
+                  className="h-8 w-full rounded-md border border-border/70 bg-background px-2 text-xs outline-none"
+                >
+                  <option value="score_weighted">Score / Low-Vol Weighted</option>
+                  <option value="equal">Equal Weight</option>
+                </select>
+              </div>
+              <Button
+                size="sm"
+                className="h-8 px-3 bg-sky-600 hover:bg-sky-500 text-white text-xs"
+                onClick={() => loadBuilder()}
+                disabled={builderLoading}
+              >
+                {builderLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" /> : null}
+                Build Plan
+              </Button>
+            </CardContent>
+          </Card>
+
+          {builderLoading && (
+            <div className="flex items-center justify-center py-12 gap-2 text-sm text-muted-foreground">
+              <Loader2 className="h-5 w-5 animate-spin text-sky-400" />
+              Scoring every symbol into KEEP / WATCH / REMOVE &amp; sizing your ₹{Number(initCapText || 0).toLocaleString("en-IN")} capital…
+            </div>
+          )}
+
+          {!builderLoading && builderData?.ok && (
+            <>
+              {/* Builder KPIs */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3 font-mono">
+                <div className="rounded-lg border border-sky-500/30 bg-sky-950/20 p-3">
+                  <div className="text-[10px] text-sky-300 font-sans uppercase">Initial Capital</div>
+                  <div className="text-lg font-bold">₹{Math.round(builderData.initial_capital_inr).toLocaleString("en-IN")}</div>
+                </div>
+                <div className="rounded-lg border border-emerald-500/30 bg-emerald-950/20 p-3">
+                  <div className="text-[10px] text-emerald-300 font-sans uppercase">Allocated</div>
+                  <div className="text-lg font-bold text-emerald-300">₹{Math.round(builderData.summary.total_allocated_inr).toLocaleString("en-IN")}</div>
+                  <div className="text-[10px] text-muted-foreground">{builderData.summary.deployed_pct}% deployed</div>
+                </div>
+                <div className="rounded-lg border border-border/60 bg-card/60 p-3">
+                  <div className="text-[10px] text-muted-foreground font-sans uppercase">Cash Left</div>
+                  <div className="text-lg font-bold">₹{Math.round(builderData.summary.remaining_cash_inr).toLocaleString("en-IN")}</div>
+                </div>
+                <div className="rounded-lg border border-rose-500/30 bg-rose-950/15 p-3">
+                  <div className="text-[10px] text-rose-300 font-sans uppercase">Risk at SL</div>
+                  <div className="text-lg font-bold text-rose-300">₹{Math.round(builderData.summary.total_risk_at_sl_inr).toLocaleString("en-IN")}</div>
+                  <div className="text-[10px] text-muted-foreground">{builderData.summary.total_risk_pct}% of capital</div>
+                </div>
+                <div className="rounded-lg border border-emerald-500/30 bg-card/60 p-3">
+                  <div className="text-[10px] text-emerald-400 font-sans uppercase">KEEP</div>
+                  <div className="text-lg font-bold text-emerald-400">{builderData.summary.keep_count}</div>
+                </div>
+                <div className="rounded-lg border border-amber-500/30 bg-card/60 p-3">
+                  <div className="text-[10px] text-amber-300 font-sans uppercase">WATCH</div>
+                  <div className="text-lg font-bold text-amber-300">{builderData.summary.watch_count}</div>
+                </div>
+                <div className="rounded-lg border border-rose-500/30 bg-card/60 p-3">
+                  <div className="text-[10px] text-rose-400 font-sans uppercase">REMOVE</div>
+                  <div className="text-lg font-bold text-rose-400">{builderData.summary.remove_count}</div>
+                </div>
+              </div>
+
+              {/* Future CNC Allocation Table */}
+              <Card className="border-sky-500/30 overflow-hidden">
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-sm flex items-center justify-between gap-2">
+                    <span>Best Future CNC Buy Plan — ₹{Math.round(builderData.initial_capital_inr).toLocaleString("en-IN")} across {builderData.summary.allocated_positions} stocks (as of {builderData.as_of})</span>
+                  </CardTitle>
+                </CardHeader>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead className="bg-muted/40 text-muted-foreground uppercase text-[10px]">
+                      <tr>
+                        <th className="px-3 py-2 text-left">Symbol</th>
+                        <th className="px-3 py-2 text-right">Votes</th>
+                        <th className="px-3 py-2 text-right">Score</th>
+                        <th className="px-3 py-2 text-right">Price</th>
+                        <th className="px-3 py-2 text-right">Qty</th>
+                        <th className="px-3 py-2 text-right">Allocated ₹</th>
+                        <th className="px-3 py-2 text-right">Wt %</th>
+                        <th className="px-3 py-2 text-right">SL / T1</th>
+                        <th className="px-3 py-2 text-right">Risk @ SL</th>
+                        <th className="px-3 py-2 text-right">1Y %</th>
+                        <th className="px-3 py-2 text-left">Reason</th>
+                        <th className="px-3 py-2 text-right">Paper</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border/40 font-mono">
+                      {builderData.allocation.map((r) => (
+                        <tr key={r.symbol} className="hover:bg-muted/20">
+                          <td className="px-3 py-2 font-sans">
+                            <Link href={`/footprint?symbol=${r.symbol}`} className="font-bold hover:text-sky-400">{r.symbol}</Link>
+                            <div className="text-[10px] text-muted-foreground">{r.sector || "NSE"}</div>
+                          </td>
+                          <td className="px-3 py-2 text-right">{r.strategy_votes}/6</td>
+                          <td className="px-3 py-2 text-right font-bold text-emerald-300">{r.composite_score}</td>
+                          <td className="px-3 py-2 text-right">₹{r.price.toFixed(2)}</td>
+                          <td className="px-3 py-2 text-right font-bold">{r.qty}</td>
+                          <td className="px-3 py-2 text-right font-bold">₹{Math.round(r.allocated_inr || 0).toLocaleString("en-IN")}</td>
+                          <td className="px-3 py-2 text-right">{r.actual_weight_pct}%</td>
+                          <td className="px-3 py-2 text-right text-[11px]">
+                            <span className="text-rose-400">₹{r.stop_loss}</span>
+                            <span className="text-muted-foreground"> / </span>
+                            <span className="text-emerald-400">₹{r.target_1}</span>
+                          </td>
+                          <td className="px-3 py-2 text-right text-rose-300">−₹{Math.round(r.risk_at_sl_inr || 0).toLocaleString("en-IN")}</td>
+                          <td className={`px-3 py-2 text-right ${r.ret_1y_pct >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                            {r.ret_1y_pct >= 0 ? "+" : ""}{r.ret_1y_pct.toFixed(1)}%
+                          </td>
+                          <td className="px-3 py-2 font-sans text-[11px] text-muted-foreground max-w-xs">{r.reason}</td>
+                          <td className="px-3 py-2 text-right font-sans">
+                            <Button
+                              size="sm"
+                              className="h-7 px-2.5 text-[11px] bg-emerald-600 hover:bg-emerald-500 text-white"
+                              disabled={buyingKey === `builder:${r.symbol}`}
+                              onClick={() => handleBuilderPaperBuy(r)}
+                            >
+                              {buyingKey === `builder:${r.symbol}` ? <Loader2 className="h-3 w-3 animate-spin" /> : "Paper Buy"}
+                            </Button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </Card>
+
+              {/* Keep / Watch / Remove CSV Cleanup Table */}
+              <Card className="border-border/60 overflow-hidden">
+                <CardHeader className="pb-2 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <CardTitle className="text-sm">
+                      CSV Cleanup List — Good Symbols to KEEP vs WATCH vs REMOVE
+                    </CardTitle>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Button size="sm" variant="outline" className="h-7 text-[11px]" onClick={downloadKeepCsv}>
+                        <Download className="h-3 w-3 mr-1" /> Download KEEP CSV ({builderData.summary.keep_count})
+                      </Button>
+                      <Button size="sm" className="h-7 text-[11px] bg-emerald-600 hover:bg-emerald-500 text-white" onClick={applyKeepOnlyToPlaybook}>
+                        Run Playbook on KEEP Only
+                      </Button>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      {(
+                        [
+                          ["KEEP", `KEEP (${builderData.summary.keep_count})`, "bg-emerald-600 text-white"],
+                          ["WATCH", `WATCH (${builderData.summary.watch_count})`, "bg-amber-600 text-white"],
+                          ["REMOVE", `REMOVE (${builderData.summary.remove_count})`, "bg-rose-600 text-white"],
+                        ] as const
+                      ).map(([k, lbl, activeCls]) => (
+                        <Button
+                          key={k}
+                          size="sm"
+                          variant={cleanupBucket === k ? "default" : "outline"}
+                          className={`h-7 text-[11px] ${cleanupBucket === k ? activeCls : ""}`}
+                          onClick={() => setCleanupBucket(k)}
+                        >
+                          {lbl}
+                        </Button>
+                      ))}
+                    </div>
+                    <input
+                      value={cleanupQuery}
+                      onChange={(e) => setCleanupQuery(e.target.value)}
+                      placeholder="Search symbol / sector..."
+                      className="h-7 w-44 rounded border border-border/60 bg-background px-2 text-xs outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                </CardHeader>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead className="bg-muted/40 text-muted-foreground uppercase text-[10px]">
+                      <tr>
+                        <th className="px-3 py-2 text-left">Symbol</th>
+                        <th className="px-3 py-2 text-left">Verdict</th>
+                        <th className="px-3 py-2 text-right">Price</th>
+                        <th className="px-3 py-2 text-right">Votes</th>
+                        <th className="px-3 py-2 text-right">Score</th>
+                        <th className="px-3 py-2 text-right">1Y %</th>
+                        <th className="px-3 py-2 text-right">Sharpe</th>
+                        <th className="px-3 py-2 text-right">5D %</th>
+                        <th className="px-3 py-2 text-right">Max DD</th>
+                        <th className="px-3 py-2 text-right">ADV ₹Cr</th>
+                        <th className="px-3 py-2 text-left">Why {cleanupBucket}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border/40 font-mono">
+                      {cleanupRows.slice(0, 150).map((r) => (
+                        <tr key={r.symbol} className="hover:bg-muted/20">
+                          <td className="px-3 py-2 font-sans">
+                            <Link href={`/footprint?symbol=${r.symbol}`} className="font-bold hover:text-emerald-400">{r.symbol}</Link>
+                            <div className="text-[10px] text-muted-foreground">{r.sector || "NSE"}</div>
+                          </td>
+                          <td className="px-3 py-2 font-sans">
+                            <Badge
+                              className={`text-[10px] ${
+                                r.verdict === "KEEP"
+                                  ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
+                                  : r.verdict === "WATCH"
+                                  ? "bg-amber-500/20 text-amber-300 border-amber-500/40"
+                                  : "bg-rose-500/20 text-rose-300 border-rose-500/40"
+                              }`}
+                            >
+                              {r.verdict}
+                            </Badge>
+                          </td>
+                          <td className="px-3 py-2 text-right">₹{r.price.toFixed(2)}</td>
+                          <td className="px-3 py-2 text-right">{r.strategy_votes}/6</td>
+                          <td className="px-3 py-2 text-right font-bold">{r.composite_score}</td>
+                          <td className={`px-3 py-2 text-right ${r.ret_1y_pct >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                            {r.ret_1y_pct >= 0 ? "+" : ""}{r.ret_1y_pct.toFixed(1)}%
+                          </td>
+                          <td className="px-3 py-2 text-right">{r.sharpe_1y.toFixed(2)}</td>
+                          <td className={`px-3 py-2 text-right ${r.ret_5d_pct >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                            {r.ret_5d_pct >= 0 ? "+" : ""}{r.ret_5d_pct.toFixed(1)}%
+                          </td>
+                          <td className="px-3 py-2 text-right text-rose-400">{r.max_dd_1y_pct.toFixed(1)}%</td>
+                          <td className="px-3 py-2 text-right">{r.adv_cr.toFixed(1)}</td>
+                          <td className="px-3 py-2 font-sans text-[11px] text-muted-foreground max-w-xs">{r.reason}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                {cleanupRows.length > 150 && (
+                  <div className="p-2 text-center text-[11px] text-muted-foreground border-t border-border/50">
+                    Showing first 150 of {cleanupRows.length} rows (use Download KEEP CSV for full list).
+                  </div>
+                )}
+              </Card>
+            </>
+          )}
+        </div>
+      )}
+
+      {pageTab === "arena" && loading && (
         <div className="flex flex-col items-center justify-center py-20 gap-3 text-muted-foreground">
           <Loader2 className="h-7 w-7 animate-spin text-emerald-400" />
           <p className="text-sm">Running 14 institutional strategies across cached 5Y NSE history…</p>
         </div>
       )}
 
-      {!loading && error && (
+      {pageTab === "arena" && !loading && error && (
         <Card className="border-rose-500/40 bg-rose-500/5">
           <CardContent className="p-4 text-sm text-rose-300">{error}</CardContent>
         </Card>
       )}
 
-      {!loading && data?.ok && (
+      {pageTab === "arena" && !loading && data?.ok && (
         <>
           {/* NSE Institutional Radar */}
           <section className="space-y-3">

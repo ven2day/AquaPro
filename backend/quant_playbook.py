@@ -1396,3 +1396,321 @@ def get_quant_playbook_trades(
     }
     fast_set(cache_key, payload, ttl_seconds=_PLAYBOOK_TTL_SEC)
     return payload
+
+
+def get_quant_playbook_portfolio_builder(
+    *,
+    initial_capital: float = 200000.0,
+    max_positions: int = 10,
+    weighting: str = "equal",
+    universe: str = ALL_CSV_SECTORS_SLUG,
+    custom_symbols: str | None = None,
+    min_price: float | None = None,
+    max_price: float | None = None,
+) -> dict[str, Any]:
+    """Score every symbol in a universe/CSV into KEEP/WATCH/REMOVE and allocate Initial Capital X."""
+    import hashlib
+
+    cap = max(10000.0, float(initial_capital))
+    n_pos = max(1, min(30, int(max_positions)))
+    w_mode = "score_weighted" if str(weighting).lower().startswith("score") else "equal"
+    custom_list = _parse_custom_symbols(custom_symbols)
+    eff_min = float(min_price) if (min_price is not None and min_price > 0) else None
+    eff_max = float(max_price) if (max_price is not None and max_price > 0) else None
+    sym_hash = hashlib.md5(",".join(sorted(custom_list)).encode()).hexdigest()[:10] if custom_list else "std"
+    cache_key = f"quant_playbook_builder:v1:{universe}:{sym_hash}:{eff_min}:{eff_max}:{int(round(cap))}:{n_pos}:{w_mode}"
+    cached = fast_get(cache_key)
+    if cached:
+        return cached
+
+    if custom_list:
+        mat = _build_custom_matrix(custom_list, min_bars=120)
+    else:
+        mat = _build_aligned_matrix(universe, min_bars=120)
+
+    dates: list[str] = mat["dates"]
+    syms: list[str] = mat["symbols"]
+    sectors: dict[str, str] = mat["sectors"]
+    C: np.ndarray = mat["C"]
+    H: np.ndarray = mat["H"]
+    V: np.ndarray = mat["V"]
+    adv_cr: np.ndarray = mat["adv_cr"]
+    nifty_close: np.ndarray = mat["nifty_close"]
+
+    S, T = C.shape
+    if S == 0 or T < 60:
+        return {
+            "ok": False,
+            "error": "No cached OHLCV symbols found for the selected universe/CSV list.",
+            "allocation": [],
+            "keep": [],
+            "watch": [],
+            "remove": [],
+            "summary": {},
+        }
+
+    daily_ret = np.zeros((S, T), dtype=np.float64)
+    daily_ret[:, 1:] = np.where(
+        np.isfinite(C[:, 1:]) & np.isfinite(C[:, :-1]) & (C[:, :-1] > 0),
+        (C[:, 1:] / C[:, :-1]) - 1.0,
+        0.0,
+    )
+    daily_ret = np.clip(daily_ret, -0.35, 0.35)
+    nifty_ret = np.zeros(T, dtype=np.float64)
+    nifty_ret[1:] = np.where(
+        np.isfinite(nifty_close[1:]) & np.isfinite(nifty_close[:-1]) & (nifty_close[:-1] > 0),
+        (nifty_close[1:] / nifty_close[:-1]) - 1.0,
+        0.0,
+    )
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        px_last = C[:, -1]
+        sma50 = np.nanmean(C[:, -min(50, T) :], axis=1)
+        sma200 = np.nanmean(C[:, -min(200, T) :], axis=1)
+        lb1y = min(252, T - 1)
+        lb3m = min(63, T - 1)
+        lb5d = min(5, T - 1)
+        r_5d = (px_last / np.maximum(C[:, -1 - lb5d], 1e-9) - 1.0) * 100.0
+        r_3m = (px_last / np.maximum(C[:, -1 - lb3m], 1e-9) - 1.0) * 100.0
+        r_1y = (px_last / np.maximum(C[:, -1 - lb1y], 1e-9) - 1.0) * 100.0
+        hi_52w = np.nanmax(H[:, -min(252, T) :], axis=1)
+        dist_52w = (px_last / np.maximum(hi_52w, 1e-9) - 1.0) * 100.0
+
+        ret_win = daily_ret[:, -min(252, T - 1) :]
+        ann_vol = np.maximum(np.nanstd(ret_win, axis=1) * math.sqrt(252.0) * 100.0, 5.0)
+        ann_mean = np.nanmean(ret_win, axis=1) * 252.0 * 100.0
+        sharpe_1y = ann_mean / np.maximum(ann_vol, 5.0)
+
+        # Max drawdown over trailing 1Y
+        eq_1y = np.cumprod(1.0 + ret_win, axis=1)
+        pk_1y = np.maximum.accumulate(eq_1y, axis=1)
+        dd_1y = np.min((eq_1y / np.maximum(pk_1y, 1e-9) - 1.0) * 100.0, axis=1)
+
+        # Strategy votes (6 core CNC factor ranks — count how many put stock in top 30%)
+        m_12_1 = (C[:, -min(22, T - 1)] / np.maximum(C[:, -min(252, T - 1)], 1e-9) - 1.0) if T > 30 else r_1y / 100.0
+        tsmom_sc = (0.25 * ((px_last / np.maximum(C[:, -min(22, T - 1)], 1e-9)) - 1.0)
+                    + 0.35 * (r_3m / 100.0)
+                    + 0.40 * (r_1y / 100.0)) / np.maximum(ann_vol / 100.0, 0.05)
+        n_1y = nifty_ret[-min(252, T - 1) :]
+        n_var = float(np.var(n_1y)) or 1e-8
+        n_dm = n_1y - float(np.mean(n_1y))
+        cov = np.mean((ret_win - np.mean(ret_win, axis=1, keepdims=True)) * n_dm[None, :], axis=1)
+        beta = np.clip(cov / n_var, -0.5, 3.0)
+        n_ret_1y = float(np.sum(n_1y))
+        res_mom_sc = ((r_1y / 100.0) - beta * n_ret_1y) / np.maximum(ann_vol / 100.0, 0.08)
+        turtle_sc = (px_last / np.maximum(np.nanmax(H[:, -min(21, T) : -1], axis=1), 1e-9) - 1.0) if T > 22 else np.zeros(S)
+        lowvol_sc = -ann_vol
+        high52_sc = dist_52w
+
+    def _pct_rank(arr: np.ndarray) -> np.ndarray:
+        out = np.full(S, 0.5, dtype=np.float64)
+        valid = np.flatnonzero(np.isfinite(arr))
+        if len(valid) >= 3:
+            order = np.argsort(arr[valid])
+            ranks = np.empty(len(valid), dtype=np.float64)
+            ranks[order] = np.linspace(0.0, 1.0, len(valid))
+            out[valid] = ranks
+        return out
+
+    rk_res = _pct_rank(res_mom_sc)
+    rk_ts = _pct_rank(tsmom_sc)
+    rk_m12 = _pct_rank(m_12_1)
+    rk_52w = _pct_rank(high52_sc)
+    rk_lv = _pct_rank(lowvol_sc)
+    rk_tu = _pct_rank(turtle_sc)
+
+    votes_mat = np.vstack([rk_res >= 0.70, rk_ts >= 0.70, rk_m12 >= 0.70, rk_52w >= 0.70, rk_lv >= 0.70, rk_tu >= 0.70])
+    vote_counts = np.sum(votes_mat, axis=0)
+
+    # Composite quality score [0..100]
+    comp_score = (0.28 * rk_res + 0.20 * rk_ts + 0.16 * rk_m12 + 0.14 * rk_52w + 0.12 * rk_lv + 0.10 * rk_tu) * 100.0
+
+    # Real freshness check (V > 0 within last 5 bars)
+    fresh_col = np.zeros(S, dtype=bool)
+    for si in range(S):
+        nz = np.flatnonzero(np.nan_to_num(V[si], nan=0.0) > 0)
+        if len(nz) > 0 and (T - 1 - int(nz[-1])) <= 5:
+            fresh_col[si] = True
+
+    keep_rows: list[dict[str, Any]] = []
+    watch_rows: list[dict[str, Any]] = []
+    remove_rows: list[dict[str, Any]] = []
+
+    for i in range(S):
+        px = _safe_float(px_last[i])
+        if px <= 0:
+            continue
+        adv = _safe_float(adv_cr[i])
+        r5 = _safe_float(r_5d[i])
+        r3m = _safe_float(r_3m[i])
+        r1y = _safe_float(r_1y[i])
+        vol = _safe_float(ann_vol[i])
+        dd = _safe_float(dd_1y[i])
+        sr = _safe_float(sharpe_1y[i])
+        d52 = _safe_float(dist_52w[i])
+        sc = round(_safe_float(comp_score[i]), 1)
+        votes = int(vote_counts[i])
+        abv200 = bool(np.isfinite(sma200[i]) and px >= sma200[i])
+        abv50 = bool(np.isfinite(sma50[i]) and px >= sma50[i])
+        is_fresh = bool(fresh_col[i])
+        in_price = (eff_min is None or px >= eff_min) and (eff_max is None or px <= eff_max)
+
+        # ATR proxy for SL / Target
+        tr = float(np.nanmean(np.abs(np.diff(C[i, -min(16, T) :])))) if T >= 10 else px * 0.025
+        atr = max(px * 0.015, tr * 1.35)
+        sl = round(max(1.0, px - 2.0 * atr), 2)
+        t1 = round(px + 3.0 * atr, 2)
+
+        # Clear REMOVE / WATCH / KEEP rules
+        remove_reasons: list[str] = []
+        if not is_fresh:
+            remove_reasons.append("Stale cache (>5d old)")
+        if adv < 2.0:
+            remove_reasons.append(f"Illiquid (₹{adv:.1f}Cr/day)")
+        if r5 <= -10.0:
+            remove_reasons.append(f"Recent crash (5D {r5:+.1f}%)")
+        if dd < -45.0:
+            remove_reasons.append(f"Deep 1Y DD ({dd:.1f}%)")
+        if r1y < -5.0 and not abv200:
+            remove_reasons.append(f"Downtrend (1Y {r1y:+.1f}%, <200DMA)")
+        if sr < -0.30:
+            remove_reasons.append(f"Negative Sharpe ({sr:.2f})")
+
+        if remove_reasons:
+            verdict = "REMOVE"
+            reason = " · ".join(remove_reasons[:2])
+        elif (
+            adv >= 5.0
+            and (abv200 or sr >= 0.80)
+            and r1y > 0.0
+            and r5 > -8.0
+            and dd >= -40.0
+            and (sc >= 55.0 or votes >= 3 or (S <= 15 and sr >= 0.40))
+        ):
+            verdict = "KEEP"
+            tags = [f"{votes}/6 strategies"]
+            if abv200:
+                tags.append(">200DMA")
+            if sr >= 1.0:
+                tags.append(f"SR {sr:.2f}")
+            if d52 >= -12.0:
+                tags.append("near 52W high")
+            reason = "Strong CNC pick: " + " · ".join(tags)
+        else:
+            verdict = "WATCH"
+            w_notes = []
+            if not abv200:
+                w_notes.append("Below 200DMA")
+            if r5 <= -5.0:
+                w_notes.append(f"5D pullback {r5:+.1f}%")
+            if votes < 2:
+                w_notes.append(f"Only {votes}/6 votes")
+            if r1y <= 0:
+                w_notes.append(f"Flat/neg 1Y ({r1y:+.1f}%)")
+            reason = " · ".join(w_notes[:2]) or f"Mid-rank ({sc:.0f}/100)"
+
+        row = {
+            "symbol": syms[i],
+            "sector": sectors.get(syms[i], ""),
+            "verdict": verdict,
+            "reason": reason,
+            "price": round(px, 2),
+            "in_price_filter": in_price,
+            "composite_score": sc,
+            "strategy_votes": votes,
+            "adv_cr": round(adv, 1),
+            "ret_5d_pct": round(r5, 2),
+            "ret_3m_pct": round(r3m, 1),
+            "ret_1y_pct": round(r1y, 1),
+            "sharpe_1y": round(sr, 2),
+            "ann_vol_pct": round(vol, 1),
+            "max_dd_1y_pct": round(dd, 1),
+            "dist_52w_pct": round(d52, 1),
+            "above_200dma": abv200,
+            "above_50dma": abv50,
+            "stop_loss": sl,
+            "target_1": t1,
+        }
+        if verdict == "KEEP":
+            keep_rows.append(row)
+        elif verdict == "WATCH":
+            watch_rows.append(row)
+        else:
+            remove_rows.append(row)
+
+    keep_rows.sort(key=lambda r: (-r["composite_score"], -r["strategy_votes"]))
+    watch_rows.sort(key=lambda r: (-r["composite_score"], -r["strategy_votes"]))
+    remove_rows.sort(key=lambda r: (r["sharpe_1y"], r["composite_score"]))
+
+    # Allocate user-defined Initial Capital X into top price-eligible KEEP picks (fallback WATCH)
+    eligible_keep = [r for r in keep_rows if r["in_price_filter"]]
+    eligible_watch = [r for r in watch_rows if r["in_price_filter"]]
+    pool = eligible_keep if len(eligible_keep) >= min(n_pos, 3) else (eligible_keep + eligible_watch)
+    # Also ensure price <= cap so at least 1 share can be bought
+    pool = [r for r in pool if r["price"] <= cap * 0.5 or len(pool) <= 2]
+    chosen = pool[:n_pos]
+
+    if chosen:
+        if w_mode == "score_weighted":
+            raw_w = np.array([max(1.0, r["composite_score"]) / max(10.0, r["ann_vol_pct"]) for r in chosen], dtype=np.float64)
+            raw_w = raw_w / np.sum(raw_w)
+            raw_w = np.minimum(raw_w, 0.25)
+            raw_w = raw_w / np.sum(raw_w)
+        else:
+            raw_w = np.full(len(chosen), 1.0 / len(chosen), dtype=np.float64)
+    else:
+        raw_w = np.array([], dtype=np.float64)
+
+    allocation: list[dict[str, Any]] = []
+    total_allocated = 0.0
+    total_risk_sl = 0.0
+    for idx, r in enumerate(chosen):
+        budget = cap * float(raw_w[idx])
+        qty = int(budget // max(r["price"], 1.0))
+        if qty < 1:
+            continue
+        alloc_inr = round(qty * r["price"], 2)
+        risk_inr = round(qty * max(0.0, r["price"] - r["stop_loss"]), 2)
+        upside_inr = round(qty * max(0.0, r["target_1"] - r["price"]), 2)
+        total_allocated += alloc_inr
+        total_risk_sl += risk_inr
+        allocation.append({
+            **r,
+            "target_weight_pct": round(float(raw_w[idx] * 100.0), 1),
+            "target_budget_inr": round(budget, 2),
+            "qty": qty,
+            "allocated_inr": alloc_inr,
+            "actual_weight_pct": round((alloc_inr / cap) * 100.0, 1),
+            "risk_at_sl_inr": risk_inr,
+            "reward_at_t1_inr": upside_inr,
+        })
+
+    remaining_cash = round(cap - total_allocated, 2)
+    payload = {
+        "ok": True,
+        "universe": "custom_csv" if custom_list else universe,
+        "as_of": dates[-1] if dates else "",
+        "initial_capital_inr": round(cap, 2),
+        "max_positions": n_pos,
+        "weighting": w_mode,
+        "price_filter": {"min_price": eff_min, "max_price": eff_max},
+        "summary": {
+            "total_symbols": len(keep_rows) + len(watch_rows) + len(remove_rows),
+            "keep_count": len(keep_rows),
+            "watch_count": len(watch_rows),
+            "remove_count": len(remove_rows),
+            "allocated_positions": len(allocation),
+            "total_allocated_inr": round(total_allocated, 2),
+            "remaining_cash_inr": remaining_cash,
+            "deployed_pct": round((total_allocated / cap) * 100.0, 1),
+            "total_risk_at_sl_inr": round(total_risk_sl, 2),
+            "total_risk_pct": round((total_risk_sl / cap) * 100.0, 2),
+        },
+        "allocation": allocation,
+        "keep": keep_rows,
+        "watch": watch_rows,
+        "remove": remove_rows,
+    }
+    fast_set(cache_key, payload, ttl_seconds=_PLAYBOOK_TTL_SEC)
+    return payload

@@ -126,3 +126,25 @@ def test_quant_playbook_price_slicer_and_csv_parser():
     for tr in res["trades"]:
         # Signal price was filtered into [100, 400]; next-day open stays close to that range
         assert 50.0 <= tr["buy_price"] <= 550.0
+
+
+def test_quant_playbook_portfolio_builder_exact_capital_math():
+    mat = _make_fake_matrix()
+    with (
+        patch.object(quant_playbook, "fast_get", return_value=None),
+        patch.object(quant_playbook, "fast_set", return_value=None),
+        patch.object(quant_playbook, "_build_aligned_matrix", return_value=mat),
+    ):
+        res = quant_playbook.get_quant_playbook_portfolio_builder(
+            initial_capital=250000.0,
+            max_positions=6,
+            weighting="score_weighted",
+        )
+    assert res["ok"] is True
+    s = res["summary"]
+    assert s["total_symbols"] == s["keep_count"] + s["watch_count"] + s["remove_count"]
+    assert abs((s["total_allocated_inr"] + s["remaining_cash_inr"]) - 250000.0) <= 0.05
+    assert s["total_allocated_inr"] <= 250000.01
+    for row in res["allocation"]:
+        assert row["qty"] >= 1
+        assert abs((row["qty"] * row["price"]) - row["allocated_inr"]) <= 0.05
