@@ -237,7 +237,7 @@ export default function QuantPlaybookPage() {
   }, []);
 
   useEffect(() => {
-    if (!selectedStrat || !selectedStrat.attribution || attrTab !== "ledger") return;
+    if (loading || pageTab !== "arena" || !selectedStrat || !selectedStrat.attribution || attrTab !== "ledger") return;
     let active = true;
     setLedgerLoading(true);
     getQuantPlaybookTrades(selectedStrat.key, slotInr, appliedFilters)
@@ -256,7 +256,7 @@ export default function QuantPlaybookPage() {
     return () => {
       active = false;
     };
-  }, [selectedStrat, slotInr, attrTab, appliedFilters]);
+  }, [loading, pageTab, selectedStrat, slotInr, attrTab, appliedFilters]);
 
   const filteredLedger = useMemo(() => {
     const rows = ledger?.trades || [];

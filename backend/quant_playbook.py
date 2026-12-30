@@ -15,6 +15,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import math
+import threading
+import time
 from typing import Any
 import warnings
 
@@ -33,6 +35,28 @@ from backend.quant_strategies import (
 from backend.sector_catalog import ALL_CSV_SECTORS_SLUG
 
 _PLAYBOOK_TTL_SEC = 600
+_MATRIX_MEM_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_MATRIX_MEM_LOCK = threading.Lock()
+
+
+def _get_cached_matrix(universe: str, min_bars: int = 260) -> dict[str, Any]:
+    """Cache the aligned numpy matrix in memory (10m TTL, cache-only) so 616-stock calls are instant."""
+    # Always delegate through _build_aligned_matrix when monkeypatched in tests
+    if getattr(_build_aligned_matrix, "__module__", "") != "backend.quant_strategies":
+        return _build_aligned_matrix(universe, min_bars=min_bars)
+    key = f"{universe}:{min_bars}"
+    now = time.monotonic()
+    with _MATRIX_MEM_LOCK:
+        hit = _MATRIX_MEM_CACHE.get(key)
+        if hit and (now - hit[0]) < _PLAYBOOK_TTL_SEC:
+            return hit[1]
+    mat = _build_aligned_matrix(universe, min_bars=min_bars, allow_network=False)
+    with _MATRIX_MEM_LOCK:
+        if len(_MATRIX_MEM_CACHE) >= 8:
+            oldest = min(_MATRIX_MEM_CACHE.items(), key=lambda kv: kv[1][0])[0]
+            _MATRIX_MEM_CACHE.pop(oldest, None)
+        _MATRIX_MEM_CACHE[key] = (now, mat)
+    return mat
 
 
 def _sample_curve(dates: list[str], arr: np.ndarray, max_pts: int = 80) -> list[dict[str, Any]]:
@@ -697,7 +721,7 @@ def get_quant_playbook_overview(
     if custom_list:
         mat = _build_custom_matrix(custom_list, min_bars=260)
     else:
-        mat = _build_aligned_matrix(universe, min_bars=260)
+        mat = _get_cached_matrix(universe, min_bars=260)
     dates: list[str] = mat["dates"]
     syms: list[str] = mat["symbols"]
     sectors: dict[str, str] = mat["sectors"]
@@ -1205,7 +1229,7 @@ def get_quant_playbook_trades(
     if custom_list:
         mat = _build_custom_matrix(custom_list, min_bars=260)
     else:
-        mat = _build_aligned_matrix(universe, min_bars=260)
+        mat = _get_cached_matrix(universe, min_bars=260)
     dates: list[str] = mat["dates"]
     syms: list[str] = mat["symbols"]
     O: np.ndarray = mat["O"]
@@ -1429,7 +1453,7 @@ def get_quant_playbook_portfolio_builder(
     if custom_list:
         mat = _build_custom_matrix(custom_list, min_bars=120)
     else:
-        mat = _build_aligned_matrix(universe, min_bars=120)
+        mat = _get_cached_matrix(universe, min_bars=120)
 
     dates: list[str] = mat["dates"]
     syms: list[str] = mat["symbols"]

@@ -1703,7 +1703,7 @@ export const getQuantPlaybookOverview = (
   if (params.force_refresh) qs.set("force_refresh", "true");
   const suffix = qs.toString();
   return fetchAPI<QuantPlaybookResponse>(`/api/quant-playbook/overview${suffix ? `?${suffix}` : ""}`, {
-    timeoutMs: 90000,
+    timeoutMs: 120000,
   });
 };
 
@@ -1762,7 +1762,7 @@ export const getQuantPlaybookTrades = (
   if (params.min_price !== null && params.min_price !== undefined && params.min_price > 0) qs.set("min_price", String(params.min_price));
   if (params.max_price !== null && params.max_price !== undefined && params.max_price > 0) qs.set("max_price", String(params.max_price));
   return fetchAPI<QuantPlaybookTradesResponse>(`/api/quant-playbook/trades?${qs.toString()}`, {
-    timeoutMs: 60000,
+    timeoutMs: 120000,
   });
 };
 
@@ -1840,7 +1840,7 @@ export const getQuantPlaybookBuilder = (
   if (params.min_price !== null && params.min_price !== undefined && params.min_price > 0) qs.set("min_price", String(params.min_price));
   if (params.max_price !== null && params.max_price !== undefined && params.max_price > 0) qs.set("max_price", String(params.max_price));
   return fetchAPI<QuantPlaybookBuilderResponse>(`/api/quant-playbook/portfolio-builder?${qs.toString()}`, {
-    timeoutMs: 60000,
+    timeoutMs: 120000,
   });
 };
 

@@ -143,13 +143,13 @@ def _load_5y_rows_batch(tickers: list[str], *, allow_network: bool = True) -> di
     return rows_by_sym
 
 
-def _build_aligned_matrix(universe_key: str, *, min_bars: int = 260) -> dict[str, Any]:
+def _build_aligned_matrix(universe_key: str, *, min_bars: int = 260, allow_network: bool = True) -> dict[str, Any]:
     """Align cached 5Y NSE equity OHLCV bars onto master ^NSEI trading calendar."""
     from backend.scanner import UNIVERSES
     from backend.universe_store import resolve_universe_tickers
 
     tickers = resolve_universe_tickers(universe_key, base_universes=UNIVERSES, default_key=ALL_CSV_SECTORS_SLUG)
-    raw_map = _load_5y_rows_batch(tickers)
+    raw_map = _load_5y_rows_batch(tickers, allow_network=allow_network)
 
     # Parse clean arrays per stock
     stocks: dict[str, tuple[list[str], np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
