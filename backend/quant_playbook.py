@@ -1421,7 +1421,7 @@ def get_quant_playbook_portfolio_builder(
     eff_min = float(min_price) if (min_price is not None and min_price > 0) else None
     eff_max = float(max_price) if (max_price is not None and max_price > 0) else None
     sym_hash = hashlib.md5(",".join(sorted(custom_list)).encode()).hexdigest()[:10] if custom_list else "std"
-    cache_key = f"quant_playbook_builder:v2:{universe}:{sym_hash}:{eff_min}:{eff_max}:{int(round(cap))}:{n_pos}:{w_mode}"
+    cache_key = f"quant_playbook_builder:v3:{universe}:{sym_hash}:{eff_min}:{eff_max}:{int(round(cap))}:{n_pos}:{w_mode}"
     cached = fast_get(cache_key)
     if cached:
         return cached
@@ -1558,6 +1558,8 @@ def get_quant_playbook_portfolio_builder(
         abv50 = bool(np.isfinite(sma50[i]) and px >= sma50[i])
         is_fresh = bool(fresh_col[i])
         in_price = (eff_min is None or px >= eff_min) and (eff_max is None or px <= eff_max)
+        if not in_price:
+            continue
 
         # ATR proxy for SL / Target
         tr = float(np.nanmean(np.abs(np.diff(C[i, -min(16, T) :])))) if T >= 10 else px * 0.025

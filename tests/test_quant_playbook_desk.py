@@ -148,3 +148,20 @@ def test_quant_playbook_portfolio_builder_exact_capital_math():
     for row in res["allocation"]:
         assert row["qty"] >= 1
         assert abs((row["qty"] * row["price"]) - row["allocated_inr"]) <= 0.05
+
+    # Price filter strictly excludes out-of-range symbols from KEEP/WATCH/REMOVE too
+    with (
+        patch.object(quant_playbook, "fast_get", return_value=None),
+        patch.object(quant_playbook, "fast_set", return_value=None),
+        patch.object(quant_playbook, "_build_aligned_matrix", return_value=mat),
+    ):
+        filtered = quant_playbook.get_quant_playbook_portfolio_builder(
+            initial_capital=250000.0,
+            max_positions=6,
+            min_price=150.0,
+            max_price=300.0,
+        )
+    assert filtered["ok"] is True
+    for bucket in (filtered["keep"], filtered["watch"], filtered["remove"], filtered["allocation"]):
+        for row in bucket:
+            assert 150.0 <= row["price"] <= 300.0
