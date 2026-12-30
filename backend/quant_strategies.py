@@ -50,59 +50,77 @@ def _build_sector_map() -> dict[str, str]:
 
 
 def _load_5y_rows_batch(tickers: list[str]) -> dict[str, list]:
-    """Load 5Y (fallback 1Y) daily OHLCV rows from Redis L2 -> SQLite -> market_cache."""
+    """Load 5Y daily OHLCV rows and overlay fresher 2Y/1Y bars by date (Redis L2 -> SQLite -> market_cache)."""
     ensure_db()
     req_syms = list(dict.fromkeys([normalize_ticker(t) for t in tickers if t] + ["^NSEI"]))
-    rows_by_sym: dict[str, list] = {}
-    remaining = list(req_syms)
+    base_by_sym: dict[str, dict[str, list]] = {}
 
+    def _merge_rows(sym: str, parsed: list, *, overwrite: bool) -> None:
+        if not parsed:
+            return
+        bucket = base_by_sym.setdefault(sym, {})
+        for row in parsed:
+            if not row or len(row) < 5 or row[4] is None:
+                continue
+            dt = str(row[0])[:10]
+            if overwrite or dt not in bucket:
+                bucket[dt] = row
+
+    # Step 1: Load longest history first (5y -> 2y -> 1y), overlaying fresher bars
+    loaded_periods: dict[str, set[str]] = {}
     try:
         r = get_redis_client()
         if r is not None:
             scope = fast_db_scope()
-            for period in ("5y", "1y"):
-                if not remaining:
-                    break
-                for i in range(0, len(remaining), 400):
-                    chunk = remaining[i : i + 400]
+            for period, overwrite in (("5y", False), ("2y", True), ("1y", True)):
+                for i in range(0, len(req_syms), 400):
+                    chunk = req_syms[i : i + 400]
                     rkeys = [f"aquapro:ohlcv:{scope}:{s}|{period}|1d" for s in chunk]
                     raws = r.mget(rkeys)
                     for sym, raw in zip(chunk, raws):
-                        if raw and sym not in rows_by_sym:
-                            try:
-                                parsed = orjson.loads(raw)
-                                if parsed and len(parsed) >= 60:
-                                    rows_by_sym[sym] = parsed
-                            except Exception:
-                                continue
-                remaining = [s for s in remaining if s not in rows_by_sym]
+                        if not raw:
+                            continue
+                        try:
+                            parsed = orjson.loads(raw)
+                            if parsed and len(parsed) >= 20:
+                                _merge_rows(sym, parsed, overwrite=overwrite)
+                                loaded_periods.setdefault(sym, set()).add(period)
+                        except Exception:
+                            continue
     except Exception:
         pass
 
-    if remaining:
-        with get_db() as conn:
-            for period in ("5y", "1y"):
-                if not remaining:
-                    break
-                for i in range(0, len(remaining), 400):
-                    chunk = remaining[i : i + 400]
-                    ph = ",".join("?" for _ in chunk)
-                    db_rows = conn.execute(
-                        f"""SELECT symbol, ohlcv_json FROM market_ohlcv_cache
-                            WHERE period = ? AND interval = '1d' AND symbol IN ({ph})""",
-                        [period, *chunk],
-                    ).fetchall()
-                    for row in db_rows:
-                        sym = str(row["symbol"])
-                        if sym not in rows_by_sym and row["ohlcv_json"]:
-                            try:
-                                parsed = orjson.loads(row["ohlcv_json"])
-                                if parsed and len(parsed) >= 60:
-                                    rows_by_sym[sym] = parsed
-                            except Exception:
-                                continue
-                remaining = [s for s in remaining if s not in rows_by_sym]
+    with get_db() as conn:
+        for period, overwrite in (("5y", False), ("2y", True), ("1y", True)):
+            missing = [s for s in req_syms if period not in loaded_periods.get(s, ())]
+            if not missing:
+                continue
+            for i in range(0, len(missing), 400):
+                chunk = missing[i : i + 400]
+                ph = ",".join("?" for _ in chunk)
+                db_rows = conn.execute(
+                    f"""SELECT symbol, ohlcv_json FROM market_ohlcv_cache
+                        WHERE period = ? AND interval = '1d' AND symbol IN ({ph})""",
+                    [period, *chunk],
+                ).fetchall()
+                for row in db_rows:
+                    sym = str(row["symbol"])
+                    if not row["ohlcv_json"]:
+                        continue
+                    try:
+                        parsed = orjson.loads(row["ohlcv_json"])
+                        if parsed and len(parsed) >= 20:
+                            _merge_rows(sym, parsed, overwrite=overwrite)
+                            loaded_periods.setdefault(sym, set()).add(period)
+                    except Exception:
+                        continue
 
+    rows_by_sym: dict[str, list] = {
+        sym: [bucket[d] for d in sorted(bucket.keys())]
+        for sym, bucket in base_by_sym.items()
+        if len(bucket) >= 60
+    }
+    remaining = [s for s in req_syms if s not in rows_by_sym]
     if remaining:
         try:
             from backend.market_cache import get_history

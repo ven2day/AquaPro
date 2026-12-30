@@ -22,7 +22,7 @@ from fastapi.responses import JSONResponse, ORJSONResponse
 from contextlib import asynccontextmanager
 from backend.db import ensure_db, get_db
 from backend.auth import AuthMiddleware, allowed_origins
-from backend.routers import admin as admin_router, market_data, analysis, watchlist, strategies, performance, recommender, settings as settings_router, news as news_router, simulation as simulation_router, insights as insights_router, fii_dii as fii_dii_router, calendar as calendar_router, concentration as concentration_router, daily_verdict as daily_verdict_router, decision as decision_router, cview as cview_router, etfs as etfs_router, footprint as footprint_router, signal_performance as signal_performance_router, regime as regime_router, shadow_trades as shadow_trades_router, memory as memory_router, auth as auth_router, equity_portfolio as equity_portfolio_router, positions as positions_router, telegram as telegram_router, aquapro as aquapro_router, dhan as dhan_router, kite as kite_router, auto_scanner as auto_scanner_router, orderblocks as orderblocks_router, universes as universes_router, predictor as predictor_router
+from backend.routers import admin as admin_router, market_data, analysis, watchlist, strategies, performance, recommender, settings as settings_router, news as news_router, simulation as simulation_router, insights as insights_router, fii_dii as fii_dii_router, calendar as calendar_router, concentration as concentration_router, daily_verdict as daily_verdict_router, decision as decision_router, cview as cview_router, etfs as etfs_router, footprint as footprint_router, quant_playbook as quant_playbook_router, quant_desk as quant_desk_router, signal_performance as signal_performance_router, regime as regime_router, shadow_trades as shadow_trades_router, memory as memory_router, auth as auth_router, equity_portfolio as equity_portfolio_router, positions as positions_router, telegram as telegram_router, aquapro as aquapro_router, dhan as dhan_router, kite as kite_router, auto_scanner as auto_scanner_router, orderblocks as orderblocks_router, universes as universes_router, predictor as predictor_router
 from backend.auto_scanner import start_auto_scanner_loop, stop_auto_scanner_loop
 from backend.auto_sell import start_auto_sell_loop, stop_auto_sell_loop
 from backend.market_cache import start_live_cache_refresher, stop_live_cache_refresher
@@ -331,6 +331,8 @@ app.include_router(decision_router.router)
 app.include_router(cview_router.router)
 app.include_router(etfs_router.router)
 app.include_router(footprint_router.router)
+app.include_router(quant_playbook_router.router)
+app.include_router(quant_desk_router.router)
 app.include_router(signal_performance_router.router)
 app.include_router(signal_performance_router.legacy_redirect_router)
 app.include_router(regime_router.router)

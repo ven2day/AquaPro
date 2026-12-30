@@ -147,6 +147,18 @@ const RESEARCH_GROUPS: { title: string; items: NavItem[] }[] = [
         matchPrefixes: ["/strategies"],
       },
       {
+        href: "/quant-playbook",
+        label: "Quant Playbook",
+        icon: FlaskConical,
+        hint: "14 hedge-fund strategies, NSE radar & tagged CNC signals",
+      },
+      {
+        href: "/quant-desk",
+        label: "Quant Desk 24/7",
+        icon: ShieldCheck,
+        hint: "7-Test Gate funnel, Look-Ahead Critic & morning memo",
+      },
+      {
         href: "/sectors?tab=watchlists",
         label: "CSV Lists",
         icon: List,

@@ -1539,3 +1539,303 @@ export const compareEtfs = (a: string, b: string) =>
     timeoutMs: 30000,
   });
 
+// Quant Playbook (/api/quant-playbook) — inspired by Carm1ne6/quant-strategies
+export interface QuantPlaybookSignal {
+  symbol: string;
+  sector: string;
+  strategy_key: string;
+  strategy_name: string;
+  firm: string;
+  signal: "STRONG BUY" | "BUY" | "HOLD" | "SELL" | "STRONG SELL";
+  confidence: "HIGH" | "MEDIUM" | "LOW";
+  score: number;
+  price: number;
+  stop_loss: number;
+  target_1: number;
+  ret_5d_pct: number;
+  adv_cr: number;
+  suggested_qty: number;
+  reason: string;
+}
+export interface QuantPlaybookAttribution {
+  unique_symbols: number;
+  total_legs: number;
+  top_symbols: {
+    symbol: string;
+    periods: number;
+    total_contrib_pct: number;
+    avg_ret_pct: number;
+    win_rate_pct: number;
+  }[];
+  top_trades: {
+    symbol: string;
+    entry_date: string;
+    exit_date: string;
+    entry_price: number;
+    exit_price: number;
+    hold_ret_pct: number;
+    contrib_pct: number;
+  }[];
+  worst_trades: {
+    symbol: string;
+    entry_date: string;
+    exit_date: string;
+    entry_price: number;
+    exit_price: number;
+    hold_ret_pct: number;
+    contrib_pct: number;
+  }[];
+  rebalance_log: {
+    entry_date: string;
+    exit_date: string;
+    period_ret_pct: number;
+    count: number;
+    symbols: string[];
+  }[];
+}
+export interface QuantPlaybookStrategy {
+  key: string;
+  name: string;
+  firm: string;
+  citation: string;
+  status: "LIVE_CNC" | "SIZING_TOOL" | "RESEARCH" | "SKIPPED";
+  rebalance: string;
+  description: string;
+  portfolio_size: number;
+  net_cagr_pct: number;
+  sharpe: number;
+  sortino: number;
+  max_dd_pct: number;
+  win_days_pct: number;
+  avg_turnover_pct: number;
+  cost_drag_ann_pct: number;
+  strong_buy_count: number;
+  buy_count: number;
+  curve: { d: string; v: number }[];
+  top_signals: QuantPlaybookSignal[];
+  attribution?: QuantPlaybookAttribution;
+  weights?: { symbol: string; weight_pct: number; price: number; ann_vol_pct: number }[];
+  kelly_meta?: {
+    win_rate_pct: number;
+    payoff_ratio: number;
+    full_kelly_pct: number;
+    quarter_kelly_cap_pct: number;
+    table?: {
+      strategy_key: string;
+      strategy_name: string;
+      win_rate_pct: number;
+      payoff_ratio: number;
+      full_kelly_pct: number;
+      quarter_kelly_pct: number;
+      slot_inr_on_2l: number;
+    }[];
+  };
+  pairs_preview?: {
+    pair: string;
+    sector: string;
+    z_score: number;
+    corr: number;
+    half_life: number;
+    signal: string;
+  }[];
+  vol_meta?: {
+    rv20_pct: number;
+    rv60_pct: number;
+    regime: string;
+    recommended_exposure_pct: number;
+  } | null;
+}
+export interface QuantPlaybookRadarItem {
+  id: string;
+  name: string;
+  replaces: string;
+  status: "LIVE" | "PARTIAL" | "UNAVAILABLE" | "SKIPPED";
+  signal: "BULLISH" | "BEARISH" | "NEUTRAL";
+  headline: string;
+  detail: string;
+}
+export interface QuantPlaybookResponse {
+  ok: boolean;
+  error?: string;
+  universe: string;
+  generated_at: string;
+  date_range?: { start: string; end: string };
+  benchmark?: { name: string; cagr_pct: number; sharpe: number; max_dd_pct: number; curve: { d: string; v: number }[] };
+  summary?: {
+    total_strategies: number;
+    live_cnc: number;
+    research_or_tool: number;
+    skipped: number;
+    strong_buy_signals: number;
+    buy_signals: number;
+    universe_symbols: number;
+    stale_excluded?: number;
+    history_bars: number;
+    nifty_cagr_pct: number;
+    nifty_sharpe: number;
+    nifty_max_dd_pct: number;
+  };
+  strategies: QuantPlaybookStrategy[];
+  signals: QuantPlaybookSignal[];
+  radar: QuantPlaybookRadarItem[];
+}
+export interface QuantPlaybookFilterParams {
+  universe?: string;
+  custom_symbols?: string;
+  min_price?: number | null;
+  max_price?: number | null;
+  force_refresh?: boolean;
+}
+export const getQuantPlaybookOverview = (
+  universeOrParams?: string | QuantPlaybookFilterParams,
+  forceRefresh = false,
+) => {
+  const params: QuantPlaybookFilterParams =
+    typeof universeOrParams === "string"
+      ? { universe: universeOrParams, force_refresh: forceRefresh }
+      : universeOrParams || {};
+  const qs = new URLSearchParams();
+  if (params.universe) qs.set("universe", params.universe);
+  if (params.custom_symbols && params.custom_symbols.trim()) qs.set("custom_symbols", params.custom_symbols.trim());
+  if (params.min_price !== null && params.min_price !== undefined && params.min_price > 0) qs.set("min_price", String(params.min_price));
+  if (params.max_price !== null && params.max_price !== undefined && params.max_price > 0) qs.set("max_price", String(params.max_price));
+  if (params.force_refresh) qs.set("force_refresh", "true");
+  const suffix = qs.toString();
+  return fetchAPI<QuantPlaybookResponse>(`/api/quant-playbook/overview${suffix ? `?${suffix}` : ""}`, {
+    timeoutMs: 90000,
+  });
+};
+
+export interface QuantPlaybookTradeRow {
+  id: number;
+  symbol: string;
+  signal_date: string;
+  buy_date: string;
+  buy_price: number;
+  sell_date: string;
+  sell_price: number;
+  qty: number;
+  invested_inr: number;
+  exit_value_inr: number;
+  cost_inr: number;
+  net_pnl_inr: number;
+  net_pnl_pct: number;
+  status: "CLOSED" | "OPEN";
+}
+export interface QuantPlaybookTradesResponse {
+  ok: boolean;
+  error?: string;
+  strategy_key: string;
+  slot_inr: number;
+  execution_model: string;
+  date_range?: { start: string; end: string };
+  summary: {
+    total_trades: number;
+    closed_trades: number;
+    open_trades: number;
+    wins: number;
+    losses: number;
+    win_rate_pct: number;
+    portfolio_size: number;
+    peak_capital_inr: number;
+    total_profit_inr: number;
+    total_loss_inr: number;
+    total_cost_inr: number;
+    net_pnl_inr: number;
+    simple_roi_pct: number;
+  };
+  trades: QuantPlaybookTradeRow[];
+}
+export const getQuantPlaybookTrades = (
+  strategy: string,
+  slotInr = 50000,
+  universeOrParams?: string | QuantPlaybookFilterParams,
+) => {
+  const params: QuantPlaybookFilterParams =
+    typeof universeOrParams === "string"
+      ? { universe: universeOrParams }
+      : universeOrParams || {};
+  const qs = new URLSearchParams({ strategy, slot_inr: String(slotInr) });
+  if (params.universe) qs.set("universe", params.universe);
+  if (params.custom_symbols && params.custom_symbols.trim()) qs.set("custom_symbols", params.custom_symbols.trim());
+  if (params.min_price !== null && params.min_price !== undefined && params.min_price > 0) qs.set("min_price", String(params.min_price));
+  if (params.max_price !== null && params.max_price !== undefined && params.max_price > 0) qs.set("max_price", String(params.max_price));
+  return fetchAPI<QuantPlaybookTradesResponse>(`/api/quant-playbook/trades?${qs.toString()}`, {
+    timeoutMs: 60000,
+  });
+};
+
+// Quant Desk 24/7 (/api/quant-desk) — inspired by Carm1ne6/quant-desk-24-7
+export interface QuantDeskResult {
+  key: string;
+  name: string;
+  group: string;
+  is_control: boolean;
+  trades: number;
+  sharpe_is: number;
+  sharpe_oos: number;
+  sharpe_15x: number;
+  sharpe_2x: number;
+  max_dd_pct: number;
+  walk_forward_pct: number;
+  dsr: number;
+  checks: Record<string, boolean>;
+  gate_status: "SURVIVES" | "DIES";
+  critic_verdict: "AGREE" | "DISAGREE";
+  critic_note: string;
+  final_status: "SURVIVES" | "DIES" | "CAUGHT";
+  fail_reason: string;
+  oos_spark: number[];
+}
+export interface QuantDeskSignal {
+  symbol: string;
+  sector: string;
+  strategy_key: string;
+  strategy_name: string;
+  source_status: string;
+  signal: "STRONG BUY" | "BUY" | "HOLD" | "SELL" | "STRONG SELL";
+  confidence: "HIGH" | "MEDIUM" | "LOW";
+  price: number;
+  stop_loss: number;
+  target_1: number;
+  adv_cr: number;
+  suggested_qty: number;
+  reason: string;
+}
+export interface QuantDeskResponse {
+  ok: boolean;
+  error?: string;
+  universe: string;
+  generated_at: string;
+  date_range?: { is_start: string; is_end: string; oos_start: string; oos_end: string };
+  summary?: {
+    tested: number;
+    survivors: number;
+    killed: number;
+    skipped: number;
+    controls_caught: number;
+    controls_total: number;
+    universe_symbols: number;
+    regime: string;
+    strong_buy_signals: number;
+    buy_signals: number;
+    is_fallback_picks: boolean;
+  };
+  funnel: { id: string; label: string; count: number; total: number; pct: number }[];
+  results: QuantDeskResult[];
+  controls: QuantDeskResult[];
+  skipped: { key: string; name: string; reason: string }[];
+  signals: QuantDeskSignal[];
+  memo: string[];
+}
+export const getQuantDeskOverview = (universe?: string, forceRefresh = false) => {
+  const qs = new URLSearchParams();
+  if (universe) qs.set("universe", universe);
+  if (forceRefresh) qs.set("force_refresh", "true");
+  const suffix = qs.toString();
+  return fetchAPI<QuantDeskResponse>(`/api/quant-desk/overview${suffix ? `?${suffix}` : ""}`, {
+    timeoutMs: 90000,
+  });
+};
+
+
