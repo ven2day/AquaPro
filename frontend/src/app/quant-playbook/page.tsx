@@ -206,6 +206,26 @@ export default function QuantPlaybookPage() {
     };
   }, [filteredBuilderTrades]);
 
+  const exportBuilderTradesCsv = () => {
+    if (!builderTrades || filteredBuilderTrades.length === 0) {
+      toast.error("Load individual trades first");
+      return;
+    }
+    const header = "ID,Symbol,Strategy,SignalDate,BuyDate,BuyPrice,SellDate,SellPrice,Qty,InvestedINR,ExitValueINR,CostINR,NetPnLINR,NetPnLPct,Status";
+    const lines = filteredBuilderTrades.map((r) =>
+      [r.id, r.symbol, builderTrades.strategy_key, r.signal_date, r.buy_date, r.buy_price, r.sell_date, r.sell_price, r.qty, r.invested_inr, r.exit_value_inr, r.cost_inr, r.net_pnl_inr, r.net_pnl_pct, r.status].join(","),
+    );
+    const blob = new Blob([[header, ...lines].join("\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    const symPart = builderTradesSym ? `_${builderTradesSym}` : "_all";
+    a.href = url;
+    a.download = `individual_trades_${builderTrades.strategy_key}${symPart}_${Math.round(builderTrades.slot_inr)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    toast.success(`Exported ${filteredBuilderTrades.length} trades to CSV`);
+  };
+
   useEffect(() => {
     getScannerUniverses()
       .then((res) => {
@@ -1116,6 +1136,11 @@ export default function QuantPlaybookPage() {
                           Show All Symbols
                         </Button>
                       )}
+                      {builderTrades && filteredBuilderTrades.length > 0 && (
+                        <Button size="sm" variant="outline" className="h-7 text-[11px]" onClick={exportBuilderTradesCsv}>
+                          <Download className="h-3 w-3 mr-1" /> Export CSV ({filteredBuilderTrades.length})
+                        </Button>
+                      )}
                       <Button
                         size="sm"
                         className="h-7 text-[11px] bg-emerald-600 hover:bg-emerald-500 text-white"
@@ -1215,6 +1240,11 @@ export default function QuantPlaybookPage() {
                           ))}
                         </tbody>
                       </table>
+                    </div>
+                  )}
+                  {builderTrades && filteredBuilderTrades.length > 100 && (
+                    <div className="text-center text-[11px] text-muted-foreground">
+                      Showing first 100 of {filteredBuilderTrades.length} trades — click <strong>Export CSV ({filteredBuilderTrades.length})</strong> to download every trade.
                     </div>
                   )}
                 </CardContent>
