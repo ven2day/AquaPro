@@ -1425,6 +1425,84 @@ def get_quant_playbook_trades(
     return payload
 
 
+_ALL_TRADE_STRATEGIES: tuple[tuple[str, str], ...] = (
+    ("residual_mom", "Residual Momentum (Alpha)"),
+    ("mom_12_1", "Cross-Sectional Momentum (12-1)"),
+    ("aqr_tsmom", "AQR Time-Series Momentum"),
+    ("aqr_century_trend", "AQR Century Trend"),
+    ("aqr_bab", "Betting Against Beta (Low-Vol)"),
+    ("high_52w", "52-Week High Drift"),
+    ("turtle_donchian", "Turtle Donchian Trend Breakout"),
+    ("worldquant_alpha", "WorldQuant PV-Trend Alpha"),
+    ("reversal_5d", "Uptrend 5D Pullback Reversal"),
+)
+
+
+def get_quant_playbook_all_trades(
+    *,
+    slot_inr: float = 20000.0,
+    universe: str = ALL_CSV_SECTORS_SLUG,
+    custom_symbols: str | None = None,
+    min_price: float | None = None,
+    max_price: float | None = None,
+    include_trades: bool = False,
+) -> dict[str, Any]:
+    """Compare all 9 CNC strategies at the same static ₹ slot and optionally return combined trade rows."""
+    leaderboard: list[dict[str, Any]] = []
+    combined_trades: list[dict[str, Any]] = []
+    for skey, sname in _ALL_TRADE_STRATEGIES:
+        res = get_quant_playbook_trades(
+            strategy_key=skey,
+            slot_inr=slot_inr,
+            universe=universe,
+            custom_symbols=custom_symbols,
+            min_price=min_price,
+            max_price=max_price,
+        )
+        if not res.get("ok"):
+            continue
+        sm = res.get("summary") or {}
+        profit = _safe_float(sm.get("total_profit_inr"))
+        loss = _safe_float(sm.get("total_loss_inr"))
+        pf = round(profit / max(loss, 1.0), 2) if loss > 0 else round(profit, 2)
+        leaderboard.append({
+            "strategy_key": skey,
+            "strategy_name": sname,
+            "total_trades": int(sm.get("total_trades") or 0),
+            "wins": int(sm.get("wins") or 0),
+            "losses": int(sm.get("losses") or 0),
+            "win_rate_pct": _safe_float(sm.get("win_rate_pct")),
+            "profit_factor": pf,
+            "total_profit_inr": profit,
+            "total_loss_inr": loss,
+            "total_cost_inr": _safe_float(sm.get("total_cost_inr")),
+            "net_pnl_inr": _safe_float(sm.get("net_pnl_inr")),
+            "peak_capital_inr": _safe_float(sm.get("peak_capital_inr")),
+            "simple_roi_pct": _safe_float(sm.get("simple_roi_pct")),
+        })
+        if include_trades:
+            for tr in res.get("trades") or []:
+                combined_trades.append({
+                    "strategy_key": skey,
+                    "strategy_name": sname,
+                    **tr,
+                })
+
+    leaderboard.sort(key=lambda x: (-x["net_pnl_inr"], -x["profit_factor"]))
+    for rank, row in enumerate(leaderboard, 1):
+        row["rank"] = rank
+
+    return {
+        "ok": True,
+        "slot_inr": round(float(slot_inr), 2),
+        "total_strategies": len(leaderboard),
+        "total_combined_trades": sum(r["total_trades"] for r in leaderboard),
+        "winner": leaderboard[0] if leaderboard else None,
+        "leaderboard": leaderboard,
+        "trades": combined_trades if include_trades else [],
+    }
+
+
 def get_quant_playbook_portfolio_builder(
     *,
     initial_capital: float = 200000.0,

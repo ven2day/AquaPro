@@ -3,12 +3,14 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
+  getQuantPlaybookAllTrades,
   getQuantPlaybookBuilder,
   getQuantPlaybookOverview,
   getQuantPlaybookTrades,
   getScannerUniverses,
   openPaperTrade,
   type PortfolioBuilderRow,
+  type QuantPlaybookAllTradesResponse,
   type QuantPlaybookBuilderResponse,
   type QuantPlaybookFilterParams,
   type QuantPlaybookResponse,
@@ -145,6 +147,9 @@ export default function QuantPlaybookPage() {
   const [builderTradesSym, setBuilderTradesSym] = useState<string>("");
   const [builderTrades, setBuilderTrades] = useState<QuantPlaybookTradesResponse | null>(null);
   const [builderTradesLoading, setBuilderTradesLoading] = useState(false);
+  const [allStratData, setAllStratData] = useState<QuantPlaybookAllTradesResponse | null>(null);
+  const [allStratLoading, setAllStratLoading] = useState(false);
+  const [allCsvExporting, setAllCsvExporting] = useState(false);
 
   // Universe / CSV & Price slicer state
   const [universeSlug, setUniverseSlug] = useState<string>("all_csv_sectors");
@@ -224,6 +229,65 @@ export default function QuantPlaybookPage() {
     a.click();
     URL.revokeObjectURL(url);
     toast.success(`Exported ${filteredBuilderTrades.length} trades to CSV`);
+  };
+
+  const loadAllStrategiesRank = useCallback(async () => {
+    const slot = Math.max(5000, Math.round((Number(initCapText) || 200000) / Math.max(1, maxPos)));
+    setAllStratLoading(true);
+    try {
+      const res = await getQuantPlaybookAllTrades(slot, appliedFilters);
+      setAllStratData(res);
+    } catch (e) {
+      toast.error(errorMessage(e, "Failed to compare all 9 strategies"));
+    } finally {
+      setAllStratLoading(false);
+    }
+  }, [appliedFilters, initCapText, maxPos]);
+
+  const exportAllStrategiesCsv = async () => {
+    const slot = Math.max(5000, Math.round((Number(initCapText) || 200000) / Math.max(1, maxPos)));
+    setAllCsvExporting(true);
+    try {
+      const res = await getQuantPlaybookAllTrades(slot, { ...appliedFilters, include_trades: true });
+      setAllStratData(res);
+      if (!res.trades || res.trades.length === 0) {
+        toast.error("No trades returned to export");
+        return;
+      }
+      const header = "StrategyKey,StrategyName,TradeID,Symbol,SignalDate,BuyDate,BuyPrice,SellDate,SellPrice,Qty,InvestedINR,ExitValueINR,CostINR,NetPnLINR,NetPnLPct,Status";
+      const lines = res.trades.map((r) =>
+        [
+          r.strategy_key,
+          `"${r.strategy_name}"`,
+          r.id,
+          r.symbol,
+          r.signal_date,
+          r.buy_date,
+          r.buy_price,
+          r.sell_date,
+          r.sell_price,
+          r.qty,
+          r.invested_inr,
+          r.exit_value_inr,
+          r.cost_inr,
+          r.net_pnl_inr,
+          r.net_pnl_pct,
+          r.status,
+        ].join(","),
+      );
+      const blob = new Blob([[header, ...lines].join("\n")], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `all_9_strategies_trades_${slot}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast.success(`Exported ${res.trades.length.toLocaleString("en-IN")} trades from all 9 strategies`);
+    } catch (e) {
+      toast.error(errorMessage(e, "Failed to export all-strategies CSV"));
+    } finally {
+      setAllCsvExporting(false);
+    }
   };
 
   useEffect(() => {
@@ -1136,6 +1200,26 @@ export default function QuantPlaybookPage() {
                           Show All Symbols
                         </Button>
                       )}
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 text-[11px] border-sky-500/40 text-sky-300"
+                        onClick={loadAllStrategiesRank}
+                        disabled={allStratLoading}
+                      >
+                        {allStratLoading ? <Loader2 className="h-3 w-3 animate-spin mr-1" /> : null}
+                        Compare All (9)
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 text-[11px] border-emerald-500/40 text-emerald-300"
+                        onClick={exportAllStrategiesCsv}
+                        disabled={allCsvExporting}
+                      >
+                        {allCsvExporting ? <Loader2 className="h-3 w-3 animate-spin mr-1" /> : <Download className="h-3 w-3 mr-1" />}
+                        All 9 CSV
+                      </Button>
                       {builderTrades && filteredBuilderTrades.length > 0 && (
                         <Button size="sm" variant="outline" className="h-7 text-[11px]" onClick={exportBuilderTradesCsv}>
                           <Download className="h-3 w-3 mr-1" /> Export CSV ({filteredBuilderTrades.length})
@@ -1154,6 +1238,69 @@ export default function QuantPlaybookPage() {
                   </div>
                 </CardHeader>
                 <CardContent className="pt-0 space-y-3">
+                  {allStratData && allStratData.leaderboard.length > 0 && (
+                    <div className="rounded-lg border border-sky-500/30 bg-sky-950/15 p-3 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="font-semibold text-sky-200">
+                          All 9 Strategies Ranked (₹{Math.round(allStratData.slot_inr).toLocaleString("en-IN")} static / buy · {allStratData.total_combined_trades.toLocaleString("en-IN")} total trades)
+                        </span>
+                        {allStratData.winner && (
+                          <Badge className="bg-emerald-500/20 text-emerald-300 border-emerald-500/40 text-[10px]">
+                            #1 Winner: {allStratData.winner.strategy_name} ({allStratData.winner.net_pnl_inr >= 0 ? "+" : "−"}₹{Math.abs(Math.round(allStratData.winner.net_pnl_inr)).toLocaleString("en-IN")})
+                          </Badge>
+                        )}
+                      </div>
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-[11px]">
+                          <thead className="bg-muted/40 text-muted-foreground uppercase text-[10px]">
+                            <tr>
+                              <th className="px-2 py-1.5 text-left">#</th>
+                              <th className="px-2 py-1.5 text-left">Strategy</th>
+                              <th className="px-2 py-1.5 text-right">Trades</th>
+                              <th className="px-2 py-1.5 text-right">Win %</th>
+                              <th className="px-2 py-1.5 text-right">PF</th>
+                              <th className="px-2 py-1.5 text-right">Profit ₹</th>
+                              <th className="px-2 py-1.5 text-right">Loss ₹</th>
+                              <th className="px-2 py-1.5 text-right">Cost ₹</th>
+                              <th className="px-2 py-1.5 text-right">Net P&amp;L ₹</th>
+                              <th className="px-2 py-1.5 text-right">ROI %</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-border/40 font-mono">
+                            {allStratData.leaderboard.map((row) => (
+                              <tr
+                                key={row.strategy_key}
+                                className={`cursor-pointer hover:bg-muted/30 ${row.rank === 1 ? "bg-emerald-950/25" : ""}`}
+                                onClick={() => {
+                                  setBuilderStratKey(row.strategy_key);
+                                  loadBuilderTrades({ strat: row.strategy_key });
+                                }}
+                              >
+                                <td className="px-2 py-1.5 font-bold">{row.rank}</td>
+                                <td className="px-2 py-1.5 font-sans font-semibold">
+                                  {row.strategy_name}
+                                  {row.rank === 1 && <span className="ml-1.5 text-[9px] text-emerald-400">BEST</span>}
+                                </td>
+                                <td className="px-2 py-1.5 text-right">{row.total_trades}</td>
+                                <td className="px-2 py-1.5 text-right">{row.win_rate_pct}%</td>
+                                <td className="px-2 py-1.5 text-right font-bold">{row.profit_factor.toFixed(2)}</td>
+                                <td className="px-2 py-1.5 text-right text-emerald-400">+₹{Math.round(row.total_profit_inr).toLocaleString("en-IN")}</td>
+                                <td className="px-2 py-1.5 text-right text-rose-400">−₹{Math.round(row.total_loss_inr).toLocaleString("en-IN")}</td>
+                                <td className="px-2 py-1.5 text-right text-amber-300">₹{Math.round(row.total_cost_inr).toLocaleString("en-IN")}</td>
+                                <td className={`px-2 py-1.5 text-right font-bold ${row.net_pnl_inr >= 0 ? "text-emerald-300" : "text-rose-300"}`}>
+                                  {row.net_pnl_inr >= 0 ? "+" : "−"}₹{Math.abs(Math.round(row.net_pnl_inr)).toLocaleString("en-IN")}
+                                </td>
+                                <td className={`px-2 py-1.5 text-right ${row.simple_roi_pct >= 0 ? "text-emerald-300" : "text-rose-300"}`}>
+                                  {row.simple_roi_pct >= 0 ? "+" : ""}{row.simple_roi_pct.toFixed(1)}%
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+
                   {builderTrades && (
                     <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-center font-mono">
                       <div className="rounded border border-border/60 bg-background/60 p-2">

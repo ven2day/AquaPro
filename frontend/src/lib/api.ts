@@ -1766,6 +1766,46 @@ export const getQuantPlaybookTrades = (
   });
 };
 
+export interface StrategyLeaderboardRow {
+  rank: number;
+  strategy_key: string;
+  strategy_name: string;
+  total_trades: number;
+  wins: number;
+  losses: number;
+  win_rate_pct: number;
+  profit_factor: number;
+  total_profit_inr: number;
+  total_loss_inr: number;
+  total_cost_inr: number;
+  net_pnl_inr: number;
+  peak_capital_inr: number;
+  simple_roi_pct: number;
+}
+export interface QuantPlaybookAllTradesResponse {
+  ok: boolean;
+  slot_inr: number;
+  total_strategies: number;
+  total_combined_trades: number;
+  winner: StrategyLeaderboardRow | null;
+  leaderboard: StrategyLeaderboardRow[];
+  trades: (QuantPlaybookTradeRow & { strategy_key: string; strategy_name: string })[];
+}
+export const getQuantPlaybookAllTrades = (
+  slotInr = 20000,
+  params?: QuantPlaybookFilterParams & { include_trades?: boolean },
+) => {
+  const qs = new URLSearchParams({ slot_inr: String(slotInr) });
+  if (params?.universe) qs.set("universe", params.universe);
+  if (params?.custom_symbols && params.custom_symbols.trim()) qs.set("custom_symbols", params.custom_symbols.trim());
+  if (params?.min_price !== null && params?.min_price !== undefined && params.min_price > 0) qs.set("min_price", String(params.min_price));
+  if (params?.max_price !== null && params?.max_price !== undefined && params.max_price > 0) qs.set("max_price", String(params.max_price));
+  if (params?.include_trades) qs.set("include_trades", "true");
+  return fetchAPI<QuantPlaybookAllTradesResponse>(`/api/quant-playbook/trades-all?${qs.toString()}`, {
+    timeoutMs: 120000,
+  });
+};
+
 export interface PortfolioBuilderRow {
   symbol: string;
   sector: string;

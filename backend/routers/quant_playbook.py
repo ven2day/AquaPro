@@ -7,6 +7,7 @@ from typing import Optional
 from fastapi import APIRouter, Query
 
 from backend.quant_playbook import (
+    get_quant_playbook_all_trades,
     get_quant_playbook_overview,
     get_quant_playbook_portfolio_builder,
     get_quant_playbook_trades,
@@ -51,6 +52,60 @@ def quant_playbook_trades(
         custom_symbols=custom_symbols,
         min_price=min_price,
         max_price=max_price,
+    )
+
+
+@router.get("/trades-all")
+def quant_playbook_trades_all(
+    slot_inr: float = Query(20000.0, ge=5000.0, le=1000000.0),
+    universe: str = Query(ALL_CSV_SECTORS_SLUG),
+    custom_symbols: Optional[str] = Query(None, max_length=8000),
+    min_price: Optional[float] = Query(None, ge=0.0, le=1000000.0),
+    max_price: Optional[float] = Query(None, ge=0.0, le=1000000.0),
+    include_trades: bool = Query(False),
+):
+    """Compare all 9 CNC equity strategies side-by-side; set include_trades=true for combined CSV export."""
+    return get_quant_playbook_all_trades(
+        slot_inr=slot_inr,
+        universe=universe,
+        custom_symbols=custom_symbols,
+        min_price=min_price,
+        max_price=max_price,
+        include_trades=include_trades,
+    )
+
+
+@router.get("/trades-all.csv")
+def quant_playbook_trades_all_csv(
+    slot_inr: float = Query(20000.0, ge=5000.0, le=1000000.0),
+    universe: str = Query(ALL_CSV_SECTORS_SLUG),
+    custom_symbols: Optional[str] = Query(None, max_length=8000),
+    min_price: Optional[float] = Query(None, ge=0.0, le=1000000.0),
+    max_price: Optional[float] = Query(None, ge=0.0, le=1000000.0),
+):
+    """Stream one combined CSV containing every individual trade from all 9 CNC strategies."""
+    from fastapi.responses import Response
+
+    res = get_quant_playbook_all_trades(
+        slot_inr=slot_inr,
+        universe=universe,
+        custom_symbols=custom_symbols,
+        min_price=min_price,
+        max_price=max_price,
+        include_trades=True,
+    )
+    lines = [
+        "StrategyKey,StrategyName,TradeID,Symbol,SignalDate,BuyDate,BuyPrice,SellDate,SellPrice,Qty,InvestedINR,ExitValueINR,CostINR,NetPnLINR,NetPnLPct,Status"
+    ]
+    for r in res.get("trades") or []:
+        lines.append(
+            f"{r['strategy_key']},\"{r['strategy_name']}\",{r['id']},{r['symbol']},{r['signal_date']},{r['buy_date']},{r['buy_price']},{r['sell_date']},{r['sell_price']},{r['qty']},{r['invested_inr']},{r['exit_value_inr']},{r['cost_inr']},{r['net_pnl_inr']},{r['net_pnl_pct']},{r['status']}"
+        )
+    fname = f"all_9_strategies_trades_{int(round(slot_inr))}.csv"
+    return Response(
+        content="\n".join(lines),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
     )
 
 
