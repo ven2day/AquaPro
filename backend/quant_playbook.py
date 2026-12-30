@@ -589,11 +589,11 @@ def _parse_custom_symbols(raw: str | None) -> list[str]:
 
 
 def _build_custom_matrix(symbols: list[str], *, min_bars: int = 260) -> dict[str, Any]:
-    """Build an aligned daily OHLCV matrix for an arbitrary user CSV list of symbols."""
+    """Build an aligned daily OHLCV matrix for an arbitrary user CSV list (cache-only, never blocks on network)."""
     from backend.quant_strategies import _build_sector_map
     from tradingagents.utils.ticker import normalize_ticker
 
-    raw_map = _load_5y_rows_batch(symbols)
+    raw_map = _load_5y_rows_batch(symbols, allow_network=False)
 
     def _parse(rows: list) -> tuple[list[str], np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None:
         clean = [r for r in rows if len(r) >= 5 and r[4] is not None and float(r[4]) > 0]
@@ -649,9 +649,11 @@ def _build_custom_matrix(symbols: list[str], *, min_bars: int = 260) -> dict[str
     n_close = nifty_parsed[3] if nifty_parsed else np.nanmean(C, axis=0)
     n_open = nifty_parsed[1] if nifty_parsed else np.nanmean(O, axis=0)
     adv_cr = np.mean(np.nan_to_num(C[:, -20:] * V[:, -20:], nan=0.0), axis=1) / 1e7 if T >= 20 else np.zeros(S)
+    missing_syms = [s for s in symbols if s not in stocks]
     return {
         "dates": master_dates,
         "symbols": sym_list,
+        "missing_symbols": missing_syms,
         "sectors": _build_sector_map(),
         "O": O,
         "H": H,
@@ -686,7 +688,7 @@ def get_quant_playbook_overview(
     eff_min = float(min_price) if (min_price is not None and min_price > 0) else None
     eff_max = float(max_price) if (max_price is not None and max_price > 0) else None
     sym_hash = hashlib.md5(",".join(sorted(custom_list)).encode()).hexdigest()[:10] if custom_list else "std"
-    cache_key = f"quant_playbook:v5:{universe}:{sym_hash}:{eff_min}:{eff_max}"
+    cache_key = f"quant_playbook:v6:{universe}:{sym_hash}:{eff_min}:{eff_max}"
     if not force_refresh:
         cached = fast_get(cache_key)
         if cached:
@@ -1012,12 +1014,12 @@ def get_quant_playbook_overview(
         "top_signals": [],
     })
 
-    # 12. Gatev Pairs Trading (pulls real cached NSE pairs if available — research only for CNC)
+    # 12. Gatev Pairs Trading (cache-only lookup so custom CSV requests stay instant!)
     pairs_list: list[dict[str, Any]] = []
     try:
-        from backend.quant_strategies import analyze_nse_pairs
+        from backend.fast_store import fast_get as _fget
 
-        p_res = analyze_nse_pairs(universe=universe, force_refresh=False)
+        p_res = _fget(f"quant_pairs:v1:{universe}") or {}
         for pr in (p_res.get("pairs") or p_res.get("top_pairs") or [])[:6]:
             pair_name = str(pr.get("pair") or f"{pr.get('sym_y') or pr.get('sym_a') or ''} / {pr.get('sym_x') or pr.get('sym_b') or ''}").strip(" /")
             pairs_list.append({
@@ -1159,6 +1161,7 @@ def get_quant_playbook_overview(
         "universe": "custom_csv" if custom_list else universe,
         "price_filter": {"min_price": eff_min, "max_price": eff_max},
         "custom_count": len(custom_list) if custom_list else 0,
+        "missing_symbols": mat.get("missing_symbols") or [],
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "date_range": {"start": sim_dates[0], "end": sim_dates[-1]},
         "benchmark": {"name": "Nifty 50", **nifty_stats, "curve": nifty_curve},
@@ -1418,7 +1421,7 @@ def get_quant_playbook_portfolio_builder(
     eff_min = float(min_price) if (min_price is not None and min_price > 0) else None
     eff_max = float(max_price) if (max_price is not None and max_price > 0) else None
     sym_hash = hashlib.md5(",".join(sorted(custom_list)).encode()).hexdigest()[:10] if custom_list else "std"
-    cache_key = f"quant_playbook_builder:v1:{universe}:{sym_hash}:{eff_min}:{eff_max}:{int(round(cap))}:{n_pos}:{w_mode}"
+    cache_key = f"quant_playbook_builder:v2:{universe}:{sym_hash}:{eff_min}:{eff_max}:{int(round(cap))}:{n_pos}:{w_mode}"
     cached = fast_get(cache_key)
     if cached:
         return cached
@@ -1690,6 +1693,7 @@ def get_quant_playbook_portfolio_builder(
     payload = {
         "ok": True,
         "universe": "custom_csv" if custom_list else universe,
+        "missing_symbols": mat.get("missing_symbols") or [],
         "as_of": dates[-1] if dates else "",
         "initial_capital_inr": round(cap, 2),
         "max_positions": n_pos,

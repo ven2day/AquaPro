@@ -670,6 +670,12 @@ export default function QuantPlaybookPage() {
                   Price: ₹{appliedFilters.min_price ?? 0} – {appliedFilters.max_price ? `₹${appliedFilters.max_price}` : "∞"}
                 </Badge>
               )}
+              {((pageTab === "builder" ? builderData?.missing_symbols : data?.missing_symbols) || []).length > 0 && (
+                <Badge variant="outline" className="text-[10px] border-amber-500/40 text-amber-300">
+                  Skipped uncached:{" "}
+                  {((pageTab === "builder" ? builderData?.missing_symbols : data?.missing_symbols) || []).slice(0, 8).join(", ")}
+                </Badge>
+              )}
             </div>
           )}
         </CardContent>

@@ -1658,6 +1658,7 @@ export interface QuantPlaybookResponse {
   ok: boolean;
   error?: string;
   universe: string;
+  missing_symbols?: string[];
   generated_at: string;
   date_range?: { start: string; end: string };
   benchmark?: { name: string; cagr_pct: number; sharpe: number; max_dd_pct: number; curve: { d: string; v: number }[] };
@@ -1799,6 +1800,7 @@ export interface QuantPlaybookBuilderResponse {
   ok: boolean;
   error?: string;
   universe: string;
+  missing_symbols?: string[];
   as_of: string;
   initial_capital_inr: number;
   max_positions: number;

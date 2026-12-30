@@ -49,7 +49,7 @@ def _build_sector_map() -> dict[str, str]:
     return out
 
 
-def _load_5y_rows_batch(tickers: list[str]) -> dict[str, list]:
+def _load_5y_rows_batch(tickers: list[str], *, allow_network: bool = True) -> dict[str, list]:
     """Load 5Y daily OHLCV rows and overlay fresher 2Y/1Y bars by date (Redis L2 -> SQLite -> market_cache)."""
     ensure_db()
     req_syms = list(dict.fromkeys([normalize_ticker(t) for t in tickers if t] + ["^NSEI"]))
@@ -121,7 +121,7 @@ def _load_5y_rows_batch(tickers: list[str]) -> dict[str, list]:
         if len(bucket) >= 60
     }
     remaining = [s for s in req_syms if s not in rows_by_sym]
-    if remaining:
+    if allow_network and remaining:
         try:
             from backend.market_cache import get_history
 
