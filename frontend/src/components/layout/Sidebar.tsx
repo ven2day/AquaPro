@@ -103,6 +103,12 @@ const RESEARCH_GROUPS: { title: string; items: NavItem[] }[] = [
         matchPrefixes: ["/futprint"],
       },
       {
+        href: "/etfs",
+        label: "ETFs & Indices",
+        icon: Layers,
+        hint: "Nifty 50, Nifty 100, Sector & Hedge ETFs, comparator & risk ladder",
+      },
+      {
         href: "/predictor",
         label: "6-Model Predictor",
         icon: Radar,

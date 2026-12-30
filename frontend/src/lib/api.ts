@@ -1474,3 +1474,68 @@ export const unsubscribeFootprint = (symbols: string[]) =>
     { method: "POST", body: JSON.stringify({ symbols }) },
   );
 
+// NSE ETF Research & Comparison APIs
+export interface EtfRowDTO {
+  symbol: string;
+  index: string;
+  category: "broad" | "sector" | "factor" | "defensive" | "custom";
+  fund: string;
+  expense_ratio: number | null;
+  risk: string;
+  price: number | null;
+  ret_1d: number | null;
+  ret_1w: number | null;
+  ret_1m: number | null;
+  ret_3m: number | null;
+  ret_6m: number | null;
+  ret_1y: number | null;
+  vol_20d_pct: number | null;
+  max_dd_1y_pct: number | null;
+  avg_value_cr: number | null;
+  liquidity: "HIGH" | "MEDIUM" | "THIN" | "UNKNOWN";
+  rsi: number | null;
+  ema20: number | null;
+  ema50: number | null;
+  sma200: number | null;
+  dist_52w_high_pct: number | null;
+  signal: "STRONG BUY" | "BUY" | "HOLD" | "SELL" | "STRONG SELL";
+  score: number;
+  reason: string;
+  available: boolean;
+}
+export interface EtfOverviewResponse {
+  etfs: EtfRowDTO[];
+  counts: {
+    total: number;
+    broad: number;
+    sector: number;
+    factor: number;
+    defensive: number;
+    strong_buy: number;
+    buy: number;
+    hold: number;
+    sell: number;
+    strong_sell: number;
+    high_liquidity: number;
+  };
+  risk_ladder: { tier: string; bucket: string; examples: string; risk: string; note: string }[];
+  nifty50_vs_100: { factor: string; shares: string; etf: string }[];
+}
+export interface EtfCompareResponse {
+  a: EtfRowDTO;
+  b: EtfRowDTO;
+  same_index: boolean;
+  liquidity_winner: string | null;
+  expense_winner: string | null;
+  verdict: string;
+}
+
+export const getEtfsOverview = (forceRefresh = false) =>
+  fetchAPI<EtfOverviewResponse>(`/api/etfs/overview${forceRefresh ? "?force_refresh=true" : ""}`, {
+    timeoutMs: 45000,
+  });
+export const compareEtfs = (a: string, b: string) =>
+  fetchAPI<EtfCompareResponse>(`/api/etfs/compare?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}`, {
+    timeoutMs: 30000,
+  });
+
