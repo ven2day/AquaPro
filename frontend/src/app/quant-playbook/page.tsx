@@ -141,6 +141,10 @@ export default function QuantPlaybookPage() {
   const [builderLoading, setBuilderLoading] = useState(false);
   const [cleanupBucket, setCleanupBucket] = useState<"KEEP" | "WATCH" | "REMOVE">("KEEP");
   const [cleanupQuery, setCleanupQuery] = useState("");
+  const [builderStratKey, setBuilderStratKey] = useState<string>("residual_mom");
+  const [builderTradesSym, setBuilderTradesSym] = useState<string>("");
+  const [builderTrades, setBuilderTrades] = useState<QuantPlaybookTradesResponse | null>(null);
+  const [builderTradesLoading, setBuilderTradesLoading] = useState(false);
 
   // Universe / CSV & Price slicer state
   const [universeSlug, setUniverseSlug] = useState<string>("all_csv_sectors");
@@ -152,6 +156,55 @@ export default function QuantPlaybookPage() {
   const [appliedFilters, setAppliedFilters] = useState<QuantPlaybookFilterParams>({
     universe: "all_csv_sectors",
   });
+
+  const loadBuilderTrades = useCallback(
+    async (opts?: { strat?: string; sym?: string; slot?: number }) => {
+      const strat = opts?.strat ?? builderStratKey;
+      const slot = opts?.slot ?? Math.max(5000, Math.round((Number(initCapText) || 200000) / Math.max(1, maxPos)));
+      if (opts?.sym !== undefined) setBuilderTradesSym(opts.sym);
+      setBuilderTradesLoading(true);
+      try {
+        const res = await getQuantPlaybookTrades(strat, slot, appliedFilters);
+        setBuilderTrades(res);
+      } catch (e) {
+        toast.error(errorMessage(e, "Failed to load individual trades"));
+      } finally {
+        setBuilderTradesLoading(false);
+      }
+    },
+    [appliedFilters, builderStratKey, initCapText, maxPos],
+  );
+
+  const filteredBuilderTrades = useMemo(() => {
+    const rows = builderTrades?.trades || [];
+    const q = builderTradesSym.trim().toUpperCase();
+    return q ? rows.filter((r) => r.symbol.toUpperCase() === q) : rows;
+  }, [builderTrades, builderTradesSym]);
+
+  const builderTradesTotals = useMemo(() => {
+    let profit = 0;
+    let loss = 0;
+    let cost = 0;
+    let wins = 0;
+    for (const r of filteredBuilderTrades) {
+      cost += r.cost_inr;
+      if (r.net_pnl_inr >= 0) {
+        profit += r.net_pnl_inr;
+        wins += 1;
+      } else {
+        loss += Math.abs(r.net_pnl_inr);
+      }
+    }
+    return {
+      count: filteredBuilderTrades.length,
+      wins,
+      losses: filteredBuilderTrades.length - wins,
+      profit,
+      loss,
+      cost,
+      net: profit - loss,
+    };
+  }, [filteredBuilderTrades]);
 
   useEffect(() => {
     getScannerUniverses()
@@ -877,14 +930,27 @@ export default function QuantPlaybookPage() {
                           </td>
                           <td className="px-3 py-2 font-sans text-[11px] text-muted-foreground max-w-xs">{r.reason}</td>
                           <td className="px-3 py-2 text-right font-sans">
-                            <Button
-                              size="sm"
-                              className="h-7 px-2.5 text-[11px] bg-emerald-600 hover:bg-emerald-500 text-white"
-                              disabled={buyingKey === `builder:${r.symbol}`}
-                              onClick={() => handleBuilderPaperBuy(r)}
-                            >
-                              {buyingKey === `builder:${r.symbol}` ? <Loader2 className="h-3 w-3 animate-spin" /> : "Paper Buy"}
-                            </Button>
+                            <div className="flex items-center justify-end gap-1">
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-7 px-2 text-[10px]"
+                                onClick={() => {
+                                  loadBuilderTrades({ sym: r.symbol });
+                                  document.getElementById("builder-individual-trades")?.scrollIntoView({ behavior: "smooth" });
+                                }}
+                              >
+                                Trades
+                              </Button>
+                              <Button
+                                size="sm"
+                                className="h-7 px-2.5 text-[11px] bg-emerald-600 hover:bg-emerald-500 text-white"
+                                disabled={buyingKey === `builder:${r.symbol}`}
+                                onClick={() => handleBuilderPaperBuy(r)}
+                              >
+                                {buyingKey === `builder:${r.symbol}` ? <Loader2 className="h-3 w-3 animate-spin" /> : "Paper Buy"}
+                              </Button>
+                            </div>
                           </td>
                         </tr>
                       ))}
@@ -952,6 +1018,7 @@ export default function QuantPlaybookPage() {
                         <th className="px-3 py-2 text-right">Max DD</th>
                         <th className="px-3 py-2 text-right">ADV ₹Cr</th>
                         <th className="px-3 py-2 text-left">Why {cleanupBucket}</th>
+                        <th className="px-3 py-2 text-right">History</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-border/40 font-mono">
@@ -987,6 +1054,19 @@ export default function QuantPlaybookPage() {
                           <td className="px-3 py-2 text-right text-rose-400">{r.max_dd_1y_pct.toFixed(1)}%</td>
                           <td className="px-3 py-2 text-right">{r.adv_cr.toFixed(1)}</td>
                           <td className="px-3 py-2 font-sans text-[11px] text-muted-foreground max-w-xs">{r.reason}</td>
+                          <td className="px-3 py-2 text-right font-sans">
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-7 px-2 text-[10px]"
+                              onClick={() => {
+                                loadBuilderTrades({ sym: r.symbol });
+                                document.getElementById("builder-individual-trades")?.scrollIntoView({ behavior: "smooth" });
+                              }}
+                            >
+                              Trades
+                            </Button>
+                          </td>
                         </tr>
                       ))}
                     </tbody>
@@ -997,6 +1077,147 @@ export default function QuantPlaybookPage() {
                     Showing first 150 of {cleanupRows.length} rows (use Download KEEP CSV for full list).
                   </div>
                 )}
+              </Card>
+
+              {/* Inline Individual Historical Trades Panel */}
+              <Card id="builder-individual-trades" className="border-emerald-500/30 overflow-hidden">
+                <CardHeader className="pb-2 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <CardTitle className="text-sm">
+                        Individual Historical Trades {builderTradesSym ? `— ${builderTradesSym}` : "— All Symbols"}
+                      </CardTitle>
+                      <p className="text-[11px] text-muted-foreground">
+                        Non-lookahead OPEN(t+1) execution · Fixed slot ₹{Math.max(5000, Math.round((Number(initCapText) || 200000) / Math.max(1, maxPos))).toLocaleString("en-IN")} per buy (Initial Capital ÷ Max Stocks).
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <select
+                        value={builderStratKey}
+                        onChange={(e) => {
+                          const s = e.target.value;
+                          setBuilderStratKey(s);
+                          loadBuilderTrades({ strat: s });
+                        }}
+                        className="h-7 rounded border border-border/70 bg-background px-2 text-xs outline-none"
+                      >
+                        <option value="residual_mom">Residual Momentum</option>
+                        <option value="mom_12_1">12-1 Momentum</option>
+                        <option value="aqr_tsmom">AQR TSMoM</option>
+                        <option value="aqr_century_trend">AQR Century Trend</option>
+                        <option value="aqr_bab">Low-Vol / BAB</option>
+                        <option value="high_52w">52W High Drift</option>
+                        <option value="turtle_donchian">Turtle Breakout</option>
+                        <option value="worldquant_alpha">WorldQuant PV-Trend</option>
+                        <option value="reversal_5d">Uptrend 5D Pullback</option>
+                      </select>
+                      {builderTradesSym && (
+                        <Button size="sm" variant="outline" className="h-7 text-[11px]" onClick={() => setBuilderTradesSym("")}>
+                          Show All Symbols
+                        </Button>
+                      )}
+                      <Button
+                        size="sm"
+                        className="h-7 text-[11px] bg-emerald-600 hover:bg-emerald-500 text-white"
+                        onClick={() => loadBuilderTrades({})}
+                        disabled={builderTradesLoading}
+                      >
+                        {builderTradesLoading ? <Loader2 className="h-3 w-3 animate-spin mr-1" /> : null}
+                        Load Individual Trades
+                      </Button>
+                    </div>
+                  </div>
+                </CardHeader>
+                <CardContent className="pt-0 space-y-3">
+                  {builderTrades && (
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-center font-mono">
+                      <div className="rounded border border-border/60 bg-background/60 p-2">
+                        <div className="text-[9px] uppercase text-muted-foreground font-sans">Trades</div>
+                        <div className="text-sm font-bold">{builderTradesTotals.count}</div>
+                        <div className="text-[9px] text-muted-foreground">{builderTradesTotals.wins}W / {builderTradesTotals.losses}L</div>
+                      </div>
+                      <div className="rounded border border-emerald-500/30 bg-emerald-950/20 p-2">
+                        <div className="text-[9px] uppercase text-emerald-400 font-sans">Total Profit</div>
+                        <div className="text-sm font-bold text-emerald-300">+₹{Math.round(builderTradesTotals.profit).toLocaleString("en-IN")}</div>
+                      </div>
+                      <div className="rounded border border-rose-500/30 bg-rose-950/20 p-2">
+                        <div className="text-[9px] uppercase text-rose-400 font-sans">Total Loss</div>
+                        <div className="text-sm font-bold text-rose-300">−₹{Math.round(builderTradesTotals.loss).toLocaleString("en-IN")}</div>
+                      </div>
+                      <div className="rounded border border-amber-500/30 bg-amber-950/15 p-2">
+                        <div className="text-[9px] uppercase text-amber-300 font-sans">NSE Costs</div>
+                        <div className="text-sm font-bold text-amber-300">₹{Math.round(builderTradesTotals.cost).toLocaleString("en-IN")}</div>
+                      </div>
+                      <div className={`rounded border p-2 ${builderTradesTotals.net >= 0 ? "border-emerald-500/40 bg-emerald-950/30" : "border-rose-500/40 bg-rose-950/30"}`}>
+                        <div className="text-[9px] uppercase text-muted-foreground font-sans">Net P&amp;L</div>
+                        <div className={`text-sm font-bold ${builderTradesTotals.net >= 0 ? "text-emerald-300" : "text-rose-300"}`}>
+                          {builderTradesTotals.net >= 0 ? "+" : "−"}₹{Math.abs(Math.round(builderTradesTotals.net)).toLocaleString("en-IN")}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {!builderTrades && !builderTradesLoading && (
+                    <div className="py-6 text-center text-xs text-muted-foreground border border-dashed border-border/60 rounded-lg">
+                      Click <strong>Trades</strong> on any stock above (or <strong>Load Individual Trades</strong>) to see exact Buy Date, Buy Rate, Sell Date, Sell Rate, Qty, Cost, and Net P&amp;L ₹.
+                    </div>
+                  )}
+
+                  {builderTrades && filteredBuilderTrades.length === 0 && (
+                    <div className="py-6 text-center text-xs text-muted-foreground border border-dashed border-border/60 rounded-lg">
+                      {builderTradesSym
+                        ? `${builderTradesSym} was not selected by ${builderStratKey} in past rebalances — try another strategy dropdown above or click Show All Symbols.`
+                        : "No trades matched the current filters."}
+                    </div>
+                  )}
+
+                  {builderTrades && filteredBuilderTrades.length > 0 && (
+                    <div className="overflow-x-auto border border-border/50 rounded-lg">
+                      <table className="w-full text-[11px]">
+                        <thead className="bg-muted/40 text-muted-foreground uppercase text-[10px]">
+                          <tr>
+                            <th className="px-2 py-2 text-left">Symbol</th>
+                            <th className="px-2 py-2 text-left">Buy Date</th>
+                            <th className="px-2 py-2 text-right">Buy Rate</th>
+                            <th className="px-2 py-2 text-left">Sell Date</th>
+                            <th className="px-2 py-2 text-right">Sell Rate</th>
+                            <th className="px-2 py-2 text-right">Qty</th>
+                            <th className="px-2 py-2 text-right">Invested ₹</th>
+                            <th className="px-2 py-2 text-right">Cost ₹</th>
+                            <th className="px-2 py-2 text-right">Net P&amp;L ₹</th>
+                            <th className="px-2 py-2 text-right">Net %</th>
+                            <th className="px-2 py-2 text-center">Status</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-border/40 font-mono">
+                          {filteredBuilderTrades.slice(0, 100).map((tr) => (
+                            <tr key={tr.id} className="hover:bg-muted/20">
+                              <td className="px-2 py-1.5 font-sans font-bold">{tr.symbol}</td>
+                              <td className="px-2 py-1.5 text-muted-foreground">{tr.buy_date}</td>
+                              <td className="px-2 py-1.5 text-right">₹{tr.buy_price.toFixed(2)}</td>
+                              <td className="px-2 py-1.5 text-muted-foreground">{tr.sell_date}</td>
+                              <td className="px-2 py-1.5 text-right">₹{tr.sell_price.toFixed(2)}</td>
+                              <td className="px-2 py-1.5 text-right">{tr.qty}</td>
+                              <td className="px-2 py-1.5 text-right">₹{Math.round(tr.invested_inr).toLocaleString("en-IN")}</td>
+                              <td className="px-2 py-1.5 text-right text-amber-300">₹{tr.cost_inr.toFixed(0)}</td>
+                              <td className={`px-2 py-1.5 text-right font-bold ${tr.net_pnl_inr >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                                {tr.net_pnl_inr >= 0 ? "+" : "−"}₹{Math.abs(Math.round(tr.net_pnl_inr)).toLocaleString("en-IN")}
+                              </td>
+                              <td className={`px-2 py-1.5 text-right ${tr.net_pnl_pct >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                                {tr.net_pnl_pct >= 0 ? "+" : ""}{tr.net_pnl_pct.toFixed(2)}%
+                              </td>
+                              <td className="px-2 py-1.5 text-center font-sans">
+                                <Badge variant="outline" className={`text-[9px] ${tr.status === "OPEN" ? "text-sky-300 border-sky-500/40" : "text-muted-foreground"}`}>
+                                  {tr.status}
+                                </Badge>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </CardContent>
               </Card>
             </>
           )}
