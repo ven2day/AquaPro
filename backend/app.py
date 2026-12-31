@@ -50,6 +50,7 @@ async def _run_staggered_warmup(spacing_seconds: float = 6.0) -> None:
 
     # Fast/interactive dashboard endpoints run first; slow full-universe 5Y audit runs last
     tasks = [
+        (lambda: False, lambda: __import__("backend.quant_playbook", fromlist=["get_playbook_consensus_snapshot"]).get_playbook_consensus_snapshot()),
         (lambda: bool(_OPPORTUNITIES_CACHE and _SECTOR_ROTATION_CACHE), warm_cyclical_caches),
         (
             lambda: bool(_mem_get_sr_scan(f"sr_scan:v2:{unified_slug}:2y") or fast_get(f"sr_scan:v2:{unified_slug}:2y")),

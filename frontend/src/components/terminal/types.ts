@@ -99,6 +99,14 @@ export interface TerminalPick {
   order_block?: TerminalOrderBlock | null;
   flow_confluence?: TerminalFlowConfluence | null;
   swing_forecast?: TerminalSwingForecast | null;
+  playbook_consensus?: {
+    votes?: number;
+    voters?: string[];
+    signal?: "STRONG BUY" | "BUY" | "HOLD" | "SELL" | "STRONG SELL";
+    weight?: number;
+    crowded?: boolean;
+    headline?: string;
+  } | null;
   in_nifty100?: boolean;
   in_custom_csv?: boolean;
 }

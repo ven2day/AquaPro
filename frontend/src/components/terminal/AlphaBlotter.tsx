@@ -159,6 +159,8 @@ export function AlphaBlotter({
 }) {
   const [mode, setMode] = useState<BlotterMode>("desk");
   const [deskSub, setDeskSub] = useState<DeskSubMode>("buy_now");
+  const [buySub, setBuySub] = useState<"all" | "strong_buy" | "buy">("all");
+  const [sellSub, setSellSub] = useState<"all" | "strong_sell" | "sell">("all");
   const [query, setQuery] = useState("");
   const [sortKey, setSortKey] = useState<"score" | "chg" | "ml" | "rr">("score");
   const [sortDesc, setSortDesc] = useState(true);
@@ -196,9 +198,19 @@ export function AlphaBlotter({
     return desc ? (bv as number) - (av as number) : (av as number) - (bv as number);
   };
 
+  const strongBuyCount = recs?.strong_buys?.length ?? 0;
+  const buyOnlyCount = recs?.buys?.length ?? 0;
+  const strongSellCount = recs?.strong_sells?.length ?? 0;
+  const sellOnlyCount = recs?.sells?.length ?? 0;
+
   const longRows = useMemo(() => {
     const q = query.trim().toUpperCase();
-    const list = [...(recs?.strong_buys || []), ...(recs?.buys || [])];
+    const list =
+      buySub === "strong_buy"
+        ? [...(recs?.strong_buys || [])]
+        : buySub === "buy"
+          ? [...(recs?.buys || [])]
+          : [...(recs?.strong_buys || []), ...(recs?.buys || [])];
     const filtered = q
       ? list.filter((p) => p.ticker.toUpperCase().includes(q) || (p.sector || "").toUpperCase().includes(q))
       : list;
@@ -208,11 +220,16 @@ export function AlphaBlotter({
       if (sortKey === "rr") return cmpNum(a.trade_plan?.rr_ratio, b.trade_plan?.rr_ratio, sortDesc);
       return cmpNum(a.score, b.score, sortDesc);
     });
-  }, [recs, query, sortKey, sortDesc]);
+  }, [recs, buySub, query, sortKey, sortDesc]);
 
   const shortRows = useMemo(() => {
     const q = query.trim().toUpperCase();
-    const list = [...(recs?.strong_sells || []), ...(recs?.sells || [])];
+    const list =
+      sellSub === "strong_sell"
+        ? [...(recs?.strong_sells || [])]
+        : sellSub === "sell"
+          ? [...(recs?.sells || [])]
+          : [...(recs?.strong_sells || []), ...(recs?.sells || [])];
     const filtered = q
       ? list.filter((p) => p.ticker.toUpperCase().includes(q) || (p.sector || "").toUpperCase().includes(q))
       : list;
@@ -222,7 +239,7 @@ export function AlphaBlotter({
       if (sortKey === "rr") return cmpNum(a.trade_plan?.rr_ratio, b.trade_plan?.rr_ratio, sortDesc);
       return cmpNum(Math.abs(a.score ?? 0), Math.abs(b.score ?? 0), sortDesc);
     });
-  }, [recs, query, sortKey, sortDesc]);
+  }, [recs, sellSub, query, sortKey, sortDesc]);
 
   const bottomRows = useMemo(() => {
     const q = query.trim().toUpperCase();
@@ -290,8 +307,8 @@ export function AlphaBlotter({
           {(
             [
               ["desk", `DESK ${decisionBoard?.counts?.buy_now ?? 0}`, "text-accent-foreground"],
-              ["long", `LONG ${longRows.length}`, "text-emerald-500"],
-              ["short", `SHORT ${shortRows.length}`, "text-rose-500"],
+              ["long", `BUY ${strongBuyCount + buyOnlyCount}`, "text-emerald-500"],
+              ["short", `SELL ${strongSellCount + sellOnlyCount}`, "text-rose-500"],
               ["bottoms", `BOTTOM ${bottomRows.length}`, "text-accent-foreground"],
               ["watchlist", `WATCH ${watchRows.length}`, "text-foreground"],
             ] as const
@@ -335,6 +352,58 @@ export function AlphaBlotter({
               onClick={() => setDeskSub(k)}
               className={`px-2 py-0.5 rounded-[4px] whitespace-nowrap transition-colors ${
                 deskSub === k
+                  ? `bg-secondary font-semibold ${activeColor}`
+                  : "text-muted-foreground hover:text-foreground hover:bg-secondary/50"
+              }`}
+            >
+              {lbl}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* 4-Level BUY Sub-Pills */}
+      {mode === "long" && (
+        <div className="px-3 py-1.5 border-b border-border bg-background/20 flex items-center gap-1.5 overflow-x-auto text-[11.5px] tabular-nums">
+          {(
+            [
+              ["all", `All Buy ${strongBuyCount + buyOnlyCount}`, "text-emerald-400"],
+              ["strong_buy", `Strong Buy ${strongBuyCount}`, "text-emerald-500"],
+              ["buy", `Buy ${buyOnlyCount}`, "text-sky-400"],
+            ] as const
+          ).map(([k, lbl, activeColor]) => (
+            <button
+              key={k}
+              type="button"
+              onClick={() => setBuySub(k)}
+              className={`px-2 py-0.5 rounded-[4px] whitespace-nowrap transition-colors ${
+                buySub === k
+                  ? `bg-secondary font-semibold ${activeColor}`
+                  : "text-muted-foreground hover:text-foreground hover:bg-secondary/50"
+              }`}
+            >
+              {lbl}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* 4-Level SELL Sub-Pills */}
+      {mode === "short" && (
+        <div className="px-3 py-1.5 border-b border-border bg-background/20 flex items-center gap-1.5 overflow-x-auto text-[11.5px] tabular-nums">
+          {(
+            [
+              ["all", `All Sell ${strongSellCount + sellOnlyCount}`, "text-rose-400"],
+              ["strong_sell", `Strong Sell ${strongSellCount}`, "text-rose-500"],
+              ["sell", `Sell ${sellOnlyCount}`, "text-amber-400"],
+            ] as const
+          ).map(([k, lbl, activeColor]) => (
+            <button
+              key={k}
+              type="button"
+              onClick={() => setSellSub(k)}
+              className={`px-2 py-0.5 rounded-[4px] whitespace-nowrap transition-colors ${
+                sellSub === k
                   ? `bg-secondary font-semibold ${activeColor}`
                   : "text-muted-foreground hover:text-foreground hover:bg-secondary/50"
               }`}
@@ -679,6 +748,30 @@ export function AlphaBlotter({
                     {isLong && p.entry_timing === "PULLBACK_BUY" && (
                       <span className="text-[9.5px] px-1 py-0.5 rounded bg-sky-500/15 text-accent-foreground font-semibold shrink-0 leading-none">
                         PB
+                      </span>
+                    )}
+                    {p.playbook_consensus && (p.playbook_consensus.votes ?? 0) === 3 && (
+                      <span
+                        className="text-[9px] px-1 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-semibold shrink-0 leading-none"
+                        title={p.playbook_consensus.headline || "Quant Playbook Sweet Spot (3/9)"}
+                      >
+                        3/9★
+                      </span>
+                    )}
+                    {p.playbook_consensus && ((p.playbook_consensus.votes ?? 0) === 4 || (p.playbook_consensus.votes ?? 0) === 2) && (
+                      <span
+                        className="text-[9px] px-1 py-0.5 rounded bg-sky-500/15 text-sky-300 font-semibold shrink-0 leading-none"
+                        title={p.playbook_consensus.headline || "Quant Playbook Consensus"}
+                      >
+                        {p.playbook_consensus.votes}/9
+                      </span>
+                    )}
+                    {p.playbook_consensus?.crowded && (
+                      <span
+                        className="text-[9px] px-1 py-0.5 rounded bg-amber-500/20 text-amber-300 font-semibold shrink-0 leading-none"
+                        title={p.playbook_consensus.headline || "Crowded 5+/9 — avoid chasing"}
+                      >
+                        5+!
                       </span>
                     )}
                   </div>
