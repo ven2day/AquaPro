@@ -166,7 +166,7 @@ export function SweetSpotPanel({ universe = "all_csv_sectors" }: { universe?: st
   };
 
   return (
-    <Card className="border-emerald-500/30 bg-gradient-to-br from-slate-950/90 via-card to-emerald-950/15 shadow-lg shadow-emerald-950/10 overflow-hidden">
+    <Card className="rounded-[10px] border-border bg-card overflow-hidden">
       <CardHeader className="pb-3 space-y-3">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
           <div className="space-y-1">
@@ -233,8 +233,8 @@ export function SweetSpotPanel({ universe = "all_csv_sectors" }: { universe?: st
                 key={m.key}
                 type="button"
                 onClick={() => setBucket(m.key)}
-                className={`rounded-lg border px-3 py-2 text-left transition-all cursor-pointer ${
-                  active ? m.active : `bg-background/50 hover:bg-muted/30 ${m.tone}`
+                className={`rounded-[6px] border px-3 py-2 text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-1 ${
+                  active ? m.active : `bg-background/60 hover:bg-secondary/60 ${m.tone}`
                 }`}
               >
                 <div className="flex items-center justify-between gap-1">
@@ -265,9 +265,9 @@ export function SweetSpotPanel({ universe = "all_csv_sectors" }: { universe?: st
         )}
 
         {!loading && rows.length > 0 && (
-          <div className="overflow-x-auto max-h-[340px] rounded-lg border border-border/50">
+          <div className="overflow-x-auto max-h-[340px] rounded-[6px] border border-border">
             <table className="w-full text-xs">
-              <thead className="sticky top-0 z-10 bg-slate-950/95 backdrop-blur text-muted-foreground uppercase text-[10px]">
+              <thead className="sticky top-0 z-10 bg-card/95 backdrop-blur border-b border-border text-muted-foreground uppercase text-[10px] tracking-[0.04em]">
                 <tr>
                   <th className="px-3 py-2 text-left">Symbol</th>
                   <th className="px-3 py-2 text-left">Signal</th>

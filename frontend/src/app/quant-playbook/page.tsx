@@ -583,8 +583,8 @@ export default function QuantPlaybookPage() {
 
   return (
     <div className="min-h-screen bg-background text-foreground p-4 md:p-6 space-y-6">
-      {/* Hero Banner */}
-      <div className="relative overflow-hidden rounded-xl border border-emerald-500/20 bg-gradient-to-br from-slate-950 via-slate-900 to-emerald-950/40 p-5 md:p-6">
+      {/* Hero Header — calm ChartDesk surface (no generic neon gradient) */}
+      <div className="rounded-[10px] border border-border bg-card p-5 md:p-6">
         <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
@@ -598,13 +598,13 @@ export default function QuantPlaybookPage() {
                 Paper First · ₹0 AI Cost
               </Badge>
             </div>
-            <h1 className="text-2xl md:text-3xl font-bold tracking-tight text-white">
-              Quant Playbook &amp; Institutional Strategy Arena
+            <h1 className="text-2xl md:text-[26px] font-bold tracking-[-0.02em] text-foreground">
+              Quant Playbook &amp; Strategy Arena
             </h1>
-            <p className="text-sm text-slate-300 max-w-3xl">
+            <p className="text-[13px] text-muted-foreground max-w-3xl">
               14 published fund strategies (AQR, Bridgewater, WorldQuant, Turtles, Thorp, Robeco) backtested on{" "}
-              <span className="text-white font-medium">real cached 5Y NSE history</span> net of Zerodha delivery costs — with every{" "}
-              <span className="text-emerald-300 font-medium">STRONG BUY / BUY</span> tagged to its exact strategy.
+              <span className="text-foreground font-medium">real cached 5Y NSE history</span> net of Zerodha delivery costs — with every{" "}
+              <span className="text-emerald-400 font-medium">STRONG BUY / BUY</span> tagged to its exact strategy.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -613,7 +613,6 @@ export default function QuantPlaybookPage() {
               size="sm"
               onClick={() => load(true)}
               disabled={refreshing}
-              className="border-white/15 bg-white/5 hover:bg-white/10 text-white"
             >
               {refreshing ? <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5 mr-1.5" />}
               Re-Run Playbook
@@ -631,37 +630,37 @@ export default function QuantPlaybookPage() {
         {/* KPI Strip */}
         {sum && (
           <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-3 mt-5">
-            <div className="rounded-lg border border-white/10 bg-black/30 px-3 py-2.5">
-              <div className="text-[10px] uppercase tracking-wider text-slate-400">Strategies</div>
-              <div className="text-xl font-bold text-white">{sum.total_strategies}</div>
+            <div className="rounded-[6px] border border-border bg-background/60 px-3 py-2.5">
+              <div className="text-[10px] uppercase tracking-[0.04em] text-muted-foreground">Strategies</div>
+              <div className="text-xl font-bold tabular-nums text-foreground">{sum.total_strategies}</div>
               <div className="text-[11px] text-emerald-400">{sum.live_cnc} live CNC</div>
             </div>
-            <div className="rounded-lg border border-white/10 bg-black/30 px-3 py-2.5">
-              <div className="text-[10px] uppercase tracking-wider text-slate-400">Strong Buys</div>
-              <div className="text-xl font-bold text-emerald-300">{sum.strong_buy_signals}</div>
-              <div className="text-[11px] text-slate-400">Trend + Top 15%</div>
+            <div className="rounded-[6px] border border-border bg-background/60 px-3 py-2.5">
+              <div className="text-[10px] uppercase tracking-[0.04em] text-muted-foreground">Strong Buys</div>
+              <div className="text-xl font-bold tabular-nums text-emerald-400">{sum.strong_buy_signals}</div>
+              <div className="text-[11px] text-muted-foreground">Trend + Top 15%</div>
             </div>
-            <div className="rounded-lg border border-white/10 bg-black/30 px-3 py-2.5">
-              <div className="text-[10px] uppercase tracking-wider text-slate-400">Total Buys</div>
-              <div className="text-xl font-bold text-emerald-400">{sum.buy_signals}</div>
-              <div className="text-[11px] text-slate-400">Strategy-tagged</div>
+            <div className="rounded-[6px] border border-border bg-background/60 px-3 py-2.5">
+              <div className="text-[10px] uppercase tracking-[0.04em] text-muted-foreground">Total Buys</div>
+              <div className="text-xl font-bold tabular-nums text-sky-400">{sum.buy_signals}</div>
+              <div className="text-[11px] text-muted-foreground">Strategy-tagged</div>
             </div>
-            <div className="rounded-lg border border-white/10 bg-black/30 px-3 py-2.5">
-              <div className="text-[10px] uppercase tracking-wider text-slate-400">NSE Universe</div>
-              <div className="text-xl font-bold text-white">{sum.universe_symbols}</div>
-              <div className="text-[11px] text-amber-300">
+            <div className="rounded-[6px] border border-border bg-background/60 px-3 py-2.5">
+              <div className="text-[10px] uppercase tracking-[0.04em] text-muted-foreground">NSE Universe</div>
+              <div className="text-xl font-bold tabular-nums text-foreground">{sum.universe_symbols}</div>
+              <div className="text-[11px] text-amber-400">
                 {sum.stale_excluded ? `${sum.stale_excluded} stale filtered` : `${sum.history_bars} daily bars`}
               </div>
             </div>
-            <div className="rounded-lg border border-white/10 bg-black/30 px-3 py-2.5">
-              <div className="text-[10px] uppercase tracking-wider text-slate-400">Nifty 50 CAGR</div>
-              <div className="text-xl font-bold text-sky-300">{sum.nifty_cagr_pct.toFixed(1)}%</div>
-              <div className="text-[11px] text-slate-400">Sharpe {sum.nifty_sharpe.toFixed(2)}</div>
+            <div className="rounded-[6px] border border-border bg-background/60 px-3 py-2.5">
+              <div className="text-[10px] uppercase tracking-[0.04em] text-muted-foreground">Nifty 50 CAGR</div>
+              <div className="text-xl font-bold tabular-nums text-foreground">{sum.nifty_cagr_pct.toFixed(1)}%</div>
+              <div className="text-[11px] text-muted-foreground">Sharpe {sum.nifty_sharpe.toFixed(2)}</div>
             </div>
-            <div className="rounded-lg border border-white/10 bg-black/30 px-3 py-2.5">
-              <div className="text-[10px] uppercase tracking-wider text-slate-400">Nifty Max DD</div>
-              <div className="text-xl font-bold text-rose-300">{sum.nifty_max_dd_pct.toFixed(1)}%</div>
-              <div className="text-[11px] text-slate-400">{sum.skipped} skipped (non-CNC)</div>
+            <div className="rounded-[6px] border border-border bg-background/60 px-3 py-2.5">
+              <div className="text-[10px] uppercase tracking-[0.04em] text-muted-foreground">Nifty Max DD</div>
+              <div className="text-xl font-bold tabular-nums text-rose-400">{sum.nifty_max_dd_pct.toFixed(1)}%</div>
+              <div className="text-[11px] text-muted-foreground">{sum.skipped} skipped (non-CNC)</div>
             </div>
           </div>
         )}
@@ -687,7 +686,7 @@ export default function QuantPlaybookPage() {
                   setCustomCsvMode(v === "custom_csv");
                   if (v !== "custom_csv") applyFilters({ universe: v });
                 }}
-                className="h-8 w-full rounded-md border border-border/70 bg-background px-2.5 text-xs focus:border-emerald-500 outline-none"
+                className="h-8 w-full rounded-[6px] border border-border bg-background px-2.5 text-xs focus-visible:outline-2 focus-visible:outline-ring"
               >
                 <option value="all_csv_sectors">All NSE CSV Sectors (~616)</option>
                 <option value="nifty50">Nifty 50 (50)</option>
@@ -714,7 +713,7 @@ export default function QuantPlaybookPage() {
                 value={minPriceText}
                 onChange={(e) => setMinPriceText(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && applyFilters()}
-                className="h-8 w-full rounded-md border border-border/70 bg-background px-2.5 text-xs font-mono focus:border-emerald-500 outline-none"
+                className="h-8 w-full rounded-[6px] border border-border bg-background px-2.5 text-xs font-mono tabular-nums focus-visible:outline-2 focus-visible:outline-ring"
               />
             </div>
 
@@ -730,7 +729,7 @@ export default function QuantPlaybookPage() {
                 value={maxPriceText}
                 onChange={(e) => setMaxPriceText(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && applyFilters()}
-                className="h-8 w-full rounded-md border border-border/70 bg-background px-2.5 text-xs font-mono focus:border-emerald-500 outline-none"
+                className="h-8 w-full rounded-[6px] border border-border bg-background px-2.5 text-xs font-mono tabular-nums focus-visible:outline-2 focus-visible:outline-ring"
               />
             </div>
 
@@ -773,10 +772,12 @@ export default function QuantPlaybookPage() {
             <div className="flex flex-col sm:flex-row gap-2 pt-2 border-t border-border/50">
               <textarea
                 rows={2}
+                spellCheck={false}
+                autoComplete="off"
                 value={customCsvText}
                 onChange={(e) => setCustomCsvText(e.target.value)}
-                placeholder="Paste comma or newline-separated NSE symbols (e.g. RELIANCE, TCS, HDFCBANK, INFY, SBIN, ICICIBANK, ITC, LT)..."
-                className="flex-1 rounded-md border border-border/70 bg-background p-2 text-xs font-mono focus:border-emerald-500 outline-none"
+                placeholder="Paste comma or newline-separated NSE symbols (e.g. RELIANCE, TCS, HDFCBANK, INFY)…"
+                className="flex-1 rounded-[6px] border border-border bg-background p-2 text-xs font-mono focus-visible:outline-2 focus-visible:outline-ring"
               />
               <div className="flex sm:flex-col gap-1.5 shrink-0">
                 <label className="cursor-pointer inline-flex items-center justify-center rounded-md border border-border/70 bg-background px-3 h-8 text-[11px] hover:bg-muted/40">
@@ -1086,8 +1087,10 @@ export default function QuantPlaybookPage() {
                     <input
                       value={cleanupQuery}
                       onChange={(e) => setCleanupQuery(e.target.value)}
-                      placeholder="Search symbol / sector..."
-                      className="h-7 w-44 rounded border border-border/60 bg-background px-2 text-xs outline-none focus:border-emerald-500"
+                      spellCheck={false}
+                      autoComplete="off"
+                      placeholder="Search symbol / sector…"
+                      className="h-7 w-44 rounded-[4px] border border-border bg-background px-2 text-xs focus-visible:outline-2 focus-visible:outline-ring"
                     />
                   </div>
                 </CardHeader>
@@ -1492,8 +1495,8 @@ export default function QuantPlaybookPage() {
                   <Card
                     key={st.key}
                     onClick={() => setSelectedStrat(st)}
-                    className={`cursor-pointer transition-all border bg-card/70 hover:border-emerald-500/50 ${
-                      isSelected ? "border-emerald-500 ring-1 ring-emerald-500/30" : "border-border/60"
+                    className={`cursor-pointer transition-[border-color,box-shadow] rounded-[8px] border bg-card hover:border-border-strong card-hover ${
+                      isSelected ? "border-primary ring-1 ring-primary/30" : "border-border"
                     }`}
                   >
                     <CardHeader className="p-4 pb-2 space-y-1.5">
@@ -1641,8 +1644,10 @@ export default function QuantPlaybookPage() {
                             setLedgerQuery(e.target.value);
                             setLedgerPage(1);
                           }}
-                          placeholder="Filter symbol..."
-                          className="h-7 w-32 rounded border border-border/60 bg-background px-2 text-xs outline-none focus:border-emerald-500"
+                          spellCheck={false}
+                          autoComplete="off"
+                          placeholder="Filter symbol…"
+                          className="h-7 w-32 rounded-[4px] border border-border bg-background px-2 text-xs focus-visible:outline-2 focus-visible:outline-ring"
                         />
                         {(["ALL", "WIN", "LOSS", "OPEN"] as const).map((f) => (
                           <Button
