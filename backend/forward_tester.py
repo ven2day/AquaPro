@@ -49,10 +49,18 @@ SWING_STRATEGIES: tuple[str, ...] = (
     "volatility_squeeze",
     "lgbm_v2",
     "zigzag_swing",
+    "pb_votes_2",
+    "pb_votes_3",
+    "pb_votes_4",
 )
 AI_ML_STRATEGIES: tuple[str, ...] = (
     "lgbm_v2",
     "zigzag_swing",
+)
+CONSENSUS_STRATEGIES: tuple[str, ...] = (
+    "pb_votes_2",
+    "pb_votes_3",
+    "pb_votes_4",
 )
 INTRADAY_STRATEGIES: tuple[str, ...] = (
     "orb_breakout",
@@ -78,6 +86,9 @@ STRATEGY_LABELS: dict[str, str] = {
     "volatility_squeeze": "Volatility Squeeze",
     "lgbm_v2": "LightGBM v2 (OOS)",
     "zigzag_swing": "ZigZag Swing AI",
+    "pb_votes_2": "Playbook Consensus (2 Votes)",
+    "pb_votes_3": "Playbook Sweet Spot (3 Votes)",
+    "pb_votes_4": "Playbook Consensus (4 Votes)",
     "orb_breakout": "ORB Breakout (Intraday)",
     "vwap_bounce": "VWAP Bounce (Intraday)",
     "intraday_momentum": "Intraday Momentum (15m)",
@@ -111,6 +122,9 @@ _STRATEGY_SIGNAL_MAP: dict[tuple[str, str], str] = {
     ("lgbm_v2", "SHORT"): "LightGBM v2 (OOS) Bearish",
     ("zigzag_swing", "LONG"): "ZigZag Swing AI Upside",
     ("zigzag_swing", "SHORT"): "ZigZag Swing AI Pullback",
+    ("pb_votes_2", "LONG"): "Playbook 2-Vote Consensus (BUY)",
+    ("pb_votes_3", "LONG"): "Playbook 3-Vote Sweet Spot (STRONG BUY)",
+    ("pb_votes_4", "LONG"): "Playbook 4-Vote Consensus (STRONG BUY)",
     ("orb_breakout", "LONG"): "ORB Breakout (Intraday)",
     ("orb_breakout", "SHORT"): "ORB Breakdown (Intraday)",
     ("vwap_bounce", "LONG"): "VWAP Bounce (Intraday)",
@@ -892,6 +906,171 @@ def _detect_lgbm_v2_and_zigzag_candidates(
     return out
 
 
+def _detect_playbook_consensus_candidates(
+    universe: str,
+    enabled_strategies: list[str],
+) -> list[dict[str, Any]]:
+    """Emit CNC long-only candidates for exact 2, 3, and 4 Playbook strategy agreement.
+
+    Backtest evidence (4,838 trades, 2022–2026, ₹20K static slot, net of NSE costs):
+      - pb_votes_2 (2 votes): 56.9% win · +3.02%/mo · PF 2.30
+      - pb_votes_3 (3 votes): 62.4% win · +4.68%/mo · PF 3.04 (Sweet Spot)
+      - pb_votes_4 (4 votes): 61.0% win · +3.59%/mo · PF 2.51
+    5+ crowded votes are intentionally excluded (51.6% win · PF 1.40).
+    """
+    active = {s for s in enabled_strategies if s in CONSENSUS_STRATEGIES}
+    if not active:
+        return []
+
+    try:
+        from backend.quant_playbook import _get_cached_matrix
+        import numpy as np
+        import math
+        import warnings
+
+        mat = _get_cached_matrix(universe or "all_csv_sectors", min_bars=260)
+        dates: list[str] = mat.get("dates") or []
+        syms: list[str] = mat.get("symbols") or []
+        C: np.ndarray = mat["C"]
+        H: np.ndarray = mat["H"]
+        V: np.ndarray = mat["V"]
+        adv_cr: np.ndarray = mat["adv_cr"]
+        nifty_close: np.ndarray = mat["nifty_close"]
+        S, T = C.shape
+        if S < 10 or T < 260:
+            return []
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            daily_ret = np.zeros((S, T), dtype=np.float64)
+            daily_ret[:, 1:] = np.where(
+                np.isfinite(C[:, 1:]) & np.isfinite(C[:, :-1]) & (C[:, :-1] > 0),
+                (C[:, 1:] / C[:, :-1]) - 1.0,
+                0.0,
+            )
+            daily_ret = np.clip(daily_ret, -0.35, 0.35)
+            nifty_ret = np.zeros(T, dtype=np.float64)
+            nifty_ret[1:] = np.where(
+                np.isfinite(nifty_close[1:]) & np.isfinite(nifty_close[:-1]) & (nifty_close[:-1] > 0),
+                (nifty_close[1:] / nifty_close[:-1]) - 1.0,
+                0.0,
+            )
+            t = T - 1
+            c_now = C[:, t]
+            vol63 = np.maximum(np.std(daily_ret[:, t - 63 : t + 1], axis=1) * math.sqrt(252.0), 0.05)
+            vol126 = np.maximum(np.std(daily_ret[:, t - 126 : t + 1], axis=1) * math.sqrt(252.0), 0.05)
+            r5 = (c_now / np.maximum(C[:, t - 5], 1e-9)) - 1.0
+            r20 = (c_now / np.maximum(C[:, t - 20], 1e-9)) - 1.0
+            r21 = (c_now / np.maximum(C[:, t - 21], 1e-9)) - 1.0
+            r63 = (c_now / np.maximum(C[:, t - 63], 1e-9)) - 1.0
+            r126 = (c_now / np.maximum(C[:, t - 126], 1e-9)) - 1.0
+            r252 = (c_now / np.maximum(C[:, t - 252], 1e-9)) - 1.0
+            mom = (C[:, t - 21] / np.maximum(C[:, t - 252], 1e-9)) - 1.0
+            sma50 = np.nanmean(C[:, t - 50 : t + 1], axis=1)
+            sma200 = np.nanmean(C[:, t - 200 : t + 1], axis=1)
+
+            # Residual momentum
+            nr = nifty_ret[t - 252 : t - 21]
+            n_var = float(np.var(nr))
+            if n_var > 1e-10:
+                sr_win = daily_ret[:, t - 252 : t - 21]
+                cov = np.mean((sr_win - np.mean(sr_win, axis=1, keepdims=True)) * (nr - float(np.mean(nr))), axis=1)
+                beta = np.clip(cov / n_var, -0.5, 3.0)
+                nm = (nifty_close[t - 21] / max(nifty_close[t - 252], 1e-9)) - 1.0
+                sc_res = (mom - beta * nm) / np.maximum(vol63, 0.08)
+            else:
+                sc_res = np.full(S, np.nan)
+
+            sc_tsmom = (0.25 * r21 + 0.35 * r63 + 0.40 * r252) / vol63
+            sc_cent = (np.sign(r20) + np.sign(r63) + np.sign(r126) + np.sign(r252)) / 4.0 + 0.15 * np.tanh(r252)
+            sc_bab = -vol126
+            hi252 = np.nanmax(H[:, t - 252 : t + 1], axis=1)
+            sc_52w = c_now / np.maximum(hi252, 1e-9)
+            hi20 = np.nanmax(H[:, t - 20 : t], axis=1)
+            lo10 = np.nanmin(C[:, t - 10 : t], axis=1)
+            sc_turtle = np.where((c_now > sma50) & (sma50 > sma200) & (c_now > lo10), (c_now / np.maximum(hi20, 1e-9)) - 1.0 + 0.20 * ((c_now / np.maximum(sma200, 1e-9)) - 1.0), -1.0)
+            v20 = np.maximum(np.mean(V[:, t - 20 : t + 1], axis=1), 1.0)
+            v63 = np.maximum(np.mean(V[:, t - 63 : t + 1], axis=1), 1.0)
+            vol_acc = np.clip(v20 / v63, 0.5, 2.5)
+            sc_wq = np.where(c_now > sma200, 0.60 * (r63 / vol63) + 0.40 * (vol_acc - 1.0) * np.sign(r63), np.nan)
+            sc_rev = np.where((c_now > sma200) & (r5 < 0.0), -r5, -1.0)
+
+        elig_std = np.isfinite(c_now) & (adv_cr >= 5.0)
+        elig_liq = np.isfinite(c_now) & (adv_cr >= 20.0)
+        top_n = max(5, min(20, S // 6))
+
+        named_scores = [
+            ("residual_mom", sc_res, elig_std),
+            ("mom_12_1", mom, elig_std),
+            ("aqr_tsmom", sc_tsmom, elig_std),
+            ("aqr_century_trend", sc_cent, elig_std),
+            ("aqr_bab", sc_bab, elig_std),
+            ("high_52w", sc_52w, elig_std),
+            ("turtle_donchian", sc_turtle, elig_std),
+            ("worldquant_alpha", sc_wq, elig_std),
+            ("reversal_5d", sc_rev, elig_liq),
+        ]
+        voters_by_idx: dict[int, list[str]] = {}
+        for sname, sc, elig in named_scores:
+            valid = np.flatnonzero(elig & np.isfinite(sc))
+            if len(valid) < 3:
+                continue
+            chosen = valid[np.argsort(sc[valid])[-min(top_n, len(valid)) :]]
+            for idx in chosen:
+                voters_by_idx.setdefault(int(idx), []).append(sname)
+
+        out: list[dict[str, Any]] = []
+        sig_date = dates[-1]
+        for idx, voters in voters_by_idx.items():
+            cnt = len(voters)
+            if cnt not in (2, 3, 4):
+                continue
+            strat_id = f"pb_votes_{cnt}"
+            if strat_id not in active:
+                continue
+            # Freshness & trend & crash guards
+            nz = np.flatnonzero(np.nan_to_num(V[idx], nan=0.0) > 0)
+            if len(nz) == 0 or (T - 1 - int(nz[-1])) > 5:
+                continue
+            px = float(c_now[idx])
+            if px <= 0 or not np.isfinite(sma200[idx]) or px < float(sma200[idx]) * 0.98:
+                continue
+            if float(r5[idx]) <= -0.08:
+                continue
+
+            tr = float(np.nanmean(np.abs(np.diff(C[idx, -15:]))))
+            atr = max(px * 0.015, tr * 1.35)
+            sl_p = round(max(1.0, px - 2.0 * atr), 2)
+            tgt_p = round(px + 3.0 * atr, 2)
+            prob_map = {2: 57, 3: 62, 4: 61}
+            conf_map = {2: "MEDIUM", 3: "HIGH", 4: "HIGH"}
+            out.append({
+                "strategy": strat_id,
+                "ticker": syms[idx].upper(),
+                "direction": "LONG",
+                "signal_date": sig_date,
+                "entry_price": round(px, 2),
+                "strength": float(cnt * 20 + (10 if cnt == 3 else 0)),
+                "style": "swing",
+                "hold_days_target": 21,
+                "stop_loss_price": sl_p,
+                "target_price": tgt_p,
+                "success_probability": prob_map[cnt],
+                "confidence": conf_map[cnt],
+                "setup_details": {
+                    "signal_type": _STRATEGY_SIGNAL_MAP[(strat_id, "LONG")],
+                    "votes": cnt,
+                    "voters": voters,
+                    "ret_5d_pct": round(float(r5[idx]) * 100.0, 2),
+                    "adv_cr": round(float(adv_cr[idx]), 1),
+                    "above_200dma": True,
+                },
+            })
+        return out
+    except Exception:
+        return []
+
+
 def update_open_forward_trades_mtm() -> int:
     """Fast non-blocking mark-to-market of open forward trades from cached live prices."""
     from backend.market_cache import get_cached_history_only
@@ -1077,6 +1256,8 @@ def run_forward_test_cycle(
 
         # Include batch AI/ML strategies (LightGBM v2 OOS & ZigZag Swing AI)
         candidates.extend(_detect_lgbm_v2_and_zigzag_candidates(uni_frames, stocks, eff_strategies))
+        # Include Playbook Sweet-Spot Consensus strategies (2, 3, and 4 votes; excludes 5+ crowded)
+        candidates.extend(_detect_playbook_consensus_candidates(eff_universe, eff_strategies))
         candidates.sort(key=lambda c: float(c.get("strength") or 0), reverse=True)
 
         with get_db() as conn:
