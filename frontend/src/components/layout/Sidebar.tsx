@@ -24,11 +24,9 @@ import {
   List,
   LogOut,
   Menu,
-  Newspaper,
   Radar,
   Radio,
   Settings,
-  ShieldCheck,
   Target,
   TrendingUp,
   type LucideIcon,
@@ -72,7 +70,7 @@ const PRIMARY_LINKS: NavItem[] = [
 
 const RESEARCH_GROUPS: { title: string; items: NavItem[] }[] = [
   {
-    title: "SETUPS & PROOF",
+    title: "SETUPS & ORDERFLOW",
     items: [
       {
         href: "/recommendations",
@@ -102,6 +100,17 @@ const RESEARCH_GROUPS: { title: string; items: NavItem[] }[] = [
         hint: "Orderflow Bid×Ask clusters, Delta, POC & Time & Sales (openalgo-charts)",
         matchPrefixes: ["/futprint"],
       },
+    ],
+  },
+  {
+    title: "QUANT & UNIVERSES",
+    items: [
+      {
+        href: "/quant-playbook",
+        label: "Quant Playbook",
+        icon: FlaskConical,
+        hint: "14 hedge-fund strategies, Capital Plan, Keep/Remove CSV & trade ledger",
+      },
       {
         href: "/etfs",
         label: "ETFs & Indices",
@@ -109,54 +118,10 @@ const RESEARCH_GROUPS: { title: string; items: NavItem[] }[] = [
         hint: "Nifty 50, Nifty 100, Sector & Hedge ETFs, comparator & risk ladder",
       },
       {
-        href: "/predictor",
-        label: "6-Model Predictor",
-        icon: Radar,
-        hint: "Actual vs predicted ZigZag, 1Y–5Y proof & AI debate",
-        matchPrefixes: ["/analysis"],
-      },
-    ],
-  },
-  {
-    title: "CONTEXT & TOOLS",
-    items: [
-      {
         href: "/sectors",
         label: "Sector Radar",
         icon: Compass,
         hint: "RRG rotation & cyclical seasonality",
-      },
-      {
-        href: "/news",
-        label: "News Wire",
-        icon: Newspaper,
-        hint: "Market news feeds & Dhan sentiment",
-      },
-      {
-        href: "/predictor?tab=ml_tech",
-        label: "Technicals & Guard",
-        icon: ShieldCheck,
-        hint: "20+ indicators & 8-layer protection guard",
-        matchPrefixes: ["/technicals"],
-      },
-      {
-        href: "/sectors?tab=quant_lab",
-        label: "Quant Lab",
-        icon: Activity,
-        hint: "Pairs, regime & custom quant strategies",
-        matchPrefixes: ["/strategies"],
-      },
-      {
-        href: "/quant-playbook",
-        label: "Quant Playbook",
-        icon: FlaskConical,
-        hint: "14 hedge-fund strategies, NSE radar & tagged CNC signals",
-      },
-      {
-        href: "/quant-desk",
-        label: "Quant Desk 24/7",
-        icon: ShieldCheck,
-        hint: "7-Test Gate funnel, Look-Ahead Critic & morning memo",
       },
       {
         href: "/sectors?tab=watchlists",
