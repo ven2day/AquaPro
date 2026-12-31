@@ -126,7 +126,7 @@ def quant_playbook_run_forward():
     """Trigger an immediate forward-tester cycle so pb_votes_2/3/4 populate Lab / Paper Trading right away."""
     from backend.forward_tester import run_forward_test_cycle
 
-    return run_forward_test_cycle(force=True)
+    return run_forward_test_cycle(force_refresh=False)
 
 
 @router.get("/portfolio-builder")
