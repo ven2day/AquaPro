@@ -165,3 +165,21 @@ def test_quant_playbook_portfolio_builder_exact_capital_math():
     for bucket in (filtered["keep"], filtered["watch"], filtered["remove"], filtered["allocation"]):
         for row in bucket:
             assert 150.0 <= row["price"] <= 300.0
+
+
+def test_playbook_consensus_snapshot_4_level_signals():
+    mat = _make_fake_matrix(S=30, T=320)
+    with patch.object(quant_playbook, "_build_aligned_matrix", return_value=mat):
+        snap = quant_playbook.get_playbook_consensus_snapshot("all_csv_sectors", force_refresh=True)
+
+    assert snap["ok"] is True
+    assert snap["regime"]["label"] in {"BULL", "CAUTION"}
+    assert "counts" in snap and "buckets" in snap
+    for entry in snap["by_symbol"].values():
+        assert entry["signal"] in {"STRONG BUY", "BUY", "HOLD", "SELL", "STRONG SELL"}
+        if entry["votes"] == 3 and entry["above_200dma"] and entry["ret_5d_pct"] > -8.0:
+            assert entry["signal"] == "STRONG BUY"
+            assert entry["weight"] == 1.25
+        if entry["votes"] >= 5:
+            assert entry["crowded"] is True
+            assert entry["weight"] == 0.0

@@ -1806,6 +1806,66 @@ export const getQuantPlaybookAllTrades = (
   });
 };
 
+export interface ConsensusSignalEntry {
+  symbol: string;
+  sector: string;
+  votes: number;
+  voters: string[];
+  signal: "STRONG BUY" | "BUY" | "HOLD" | "SELL" | "STRONG SELL";
+  weight: number;
+  crowded: boolean;
+  headline: string;
+  price: number;
+  stop_loss: number;
+  target_1: number;
+  ret_5d_pct: number;
+  ret_3m_pct: number;
+  adv_cr: number;
+  above_200dma: boolean;
+}
+export interface QuantPlaybookConsensusResponse {
+  ok: boolean;
+  as_of: string;
+  universe: string;
+  regime: {
+    label?: string;
+    nifty?: number;
+    sma200?: number;
+    dist_pct?: number;
+    recommended_size?: string;
+  };
+  counts: {
+    strong_buy_3: number;
+    strong_buy_4: number;
+    buy_2: number;
+    crowded_5plus: number;
+    sell: number;
+    strong_sell: number;
+  };
+  buckets: {
+    pb_votes_3: ConsensusSignalEntry[];
+    pb_votes_4: ConsensusSignalEntry[];
+    pb_votes_2: ConsensusSignalEntry[];
+    crowded: ConsensusSignalEntry[];
+    sell: ConsensusSignalEntry[];
+    strong_sell: ConsensusSignalEntry[];
+  };
+}
+export const getQuantPlaybookConsensus = (universe?: string, forceRefresh = false) => {
+  const qs = new URLSearchParams();
+  if (universe) qs.set("universe", universe);
+  if (forceRefresh) qs.set("force_refresh", "true");
+  const suffix = qs.toString();
+  return fetchAPI<QuantPlaybookConsensusResponse>(`/api/quant-playbook/consensus${suffix ? `?${suffix}` : ""}`, {
+    timeoutMs: 60000,
+  });
+};
+export const runPlaybookForwardNow = () =>
+  fetchAPI<{ ok?: boolean; opened_count?: number; signals_detected?: number; error?: string }>(
+    `/api/quant-playbook/run-forward`,
+    { method: "POST", body: JSON.stringify({}), timeoutMs: 120000 },
+  );
+
 export interface PortfolioBuilderRow {
   symbol: string;
   sector: string;

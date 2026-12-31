@@ -18,6 +18,7 @@ import {
   type QuantPlaybookStrategy,
   type QuantPlaybookTradesResponse,
 } from "@/lib/api";
+import { SweetSpotPanel } from "@/components/quant-playbook/SweetSpotPanel";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -665,6 +666,9 @@ export default function QuantPlaybookPage() {
           </div>
         )}
       </div>
+
+      {/* Live 4-Level Sweet-Spot Consensus Board (2/3/4 Votes · Crowded 5+ · Sell Breakdowns) */}
+      <SweetSpotPanel universe={appliedFilters.universe || "all_csv_sectors"} />
 
       {/* Universe / CSV List + Price Min/Max Slicer Bar */}
       <Card className="border-emerald-500/25 bg-card/80">

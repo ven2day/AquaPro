@@ -575,6 +575,33 @@ def _analyze_stock(
             except Exception:
                 footprint_signal = None
 
+        # === QUANT PLAYBOOK SWEET-SPOT CONSENSUS SIGNAL (4-level, zero-network cache lookup) ===
+        playbook_consensus: dict | None = None
+        try:
+            from backend.quant_playbook import get_playbook_symbol_consensus
+
+            pb_sig = get_playbook_symbol_consensus(ticker)
+            if pb_sig:
+                playbook_consensus = pb_sig
+                w_pb = float(pb_sig.get("weight") or 0.0)
+                if abs(w_pb) > 0.0:
+                    score += w_pb
+                    signals.append({
+                        "type": f"Playbook Consensus ({pb_sig.get('signal')})",
+                        "direction": "BULLISH" if w_pb > 0 else "BEARISH",
+                        "value": str(pb_sig.get("headline") or ""),
+                        "weight": round(w_pb, 2),
+                    })
+                elif pb_sig.get("crowded"):
+                    signals.append({
+                        "type": "Playbook Crowded Warning",
+                        "direction": "NEUTRAL",
+                        "value": str(pb_sig.get("headline") or ""),
+                        "weight": 0.0,
+                    })
+        except Exception:
+            playbook_consensus = None
+
         # Separate Short-Term (1-15d breakout/volume/swing) vs Long-Term (positional trend) scores
         st_types = {
             "Gap Up (Held)", "Gap Up (Filled)", "Gap Down (Filled - Reversal)",
@@ -784,6 +811,7 @@ def _analyze_stock(
             "strategy_tags": strategy_tags,
             "plain_summary": plain_summary,
             "footprint_signal": footprint_signal,
+            "playbook_consensus": playbook_consensus,
             "bullish_signal_count": len(bullish_signals),
             "bearish_signal_count": len(bearish_signals),
             "near_support": round(recent_low, 2),

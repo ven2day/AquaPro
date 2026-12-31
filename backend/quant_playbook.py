@@ -1198,6 +1198,7 @@ def get_quant_playbook_overview(
     return payload
 
 
+
 def get_quant_playbook_trades(
     *,
     strategy_key: str = "residual_mom",
@@ -1423,6 +1424,7 @@ def get_quant_playbook_trades(
     }
     fast_set(cache_key, payload, ttl_seconds=_PLAYBOOK_TTL_SEC)
     return payload
+
 
 
 _ALL_TRADE_STRATEGIES: tuple[tuple[str, str], ...] = (
@@ -1822,3 +1824,259 @@ def get_quant_playbook_portfolio_builder(
     }
     fast_set(cache_key, payload, ttl_seconds=_PLAYBOOK_TTL_SEC)
     return payload
+
+
+_CONSENSUS_MEM_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_CONSENSUS_MEM_LOCK = threading.Lock()
+
+
+def get_playbook_consensus_snapshot(
+    universe: str = ALL_CSV_SECTORS_SLUG,
+    *,
+    force_refresh: bool = False,
+) -> dict[str, Any]:
+    """Compute & cache O(1) 4-level Quant Playbook Sweet-Spot consensus across all NSE equities.
+
+    Weights calibrated directly from the 4,838-trade All-9 CSV audit:
+      - votes == 3 (Sweet Spot, 62.4% win, PF 3.04): STRONG BUY (+1.25)
+      - votes == 4 (61.0% win, PF 2.51):             STRONG BUY (+1.00)
+      - votes == 2 (56.9% win, PF 2.30):             BUY        (+0.60)
+      - votes >= 5 (Crowded trap, 51.6% win):        HOLD/WARN  ( 0.00)
+      - 0 votes + <50DMA + 3M <= -5%:                SELL       (-0.75)
+      - 0 votes + <200DMA + (5D <= -6% or 3M <= -15%): STRONG SELL (-1.25)
+    """
+    now = time.monotonic()
+    if not force_refresh:
+        with _CONSENSUS_MEM_LOCK:
+            hit = _CONSENSUS_MEM_CACHE.get(universe)
+            if hit and (now - hit[0]) < _PLAYBOOK_TTL_SEC:
+                return hit[1]
+
+    mat = _get_cached_matrix(universe, min_bars=260)
+    dates: list[str] = mat.get("dates") or []
+    syms: list[str] = mat.get("symbols") or []
+    sectors: dict[str, str] = mat.get("sectors") or {}
+    C: np.ndarray = mat["C"]
+    H: np.ndarray = mat["H"]
+    V: np.ndarray = mat["V"]
+    adv_cr: np.ndarray = mat["adv_cr"]
+    nifty_close: np.ndarray = mat["nifty_close"]
+    S, T = C.shape
+    if S < 10 or T < 260:
+        return {"ok": False, "as_of": "", "regime": {}, "by_symbol": {}, "buckets": {}}
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        daily_ret = np.zeros((S, T), dtype=np.float64)
+        daily_ret[:, 1:] = np.where(
+            np.isfinite(C[:, 1:]) & np.isfinite(C[:, :-1]) & (C[:, :-1] > 0),
+            (C[:, 1:] / C[:, :-1]) - 1.0,
+            0.0,
+        )
+        daily_ret = np.clip(daily_ret, -0.35, 0.35)
+        nifty_ret = np.zeros(T, dtype=np.float64)
+        nifty_ret[1:] = np.where(
+            np.isfinite(nifty_close[1:]) & np.isfinite(nifty_close[:-1]) & (nifty_close[:-1] > 0),
+            (nifty_close[1:] / nifty_close[:-1]) - 1.0,
+            0.0,
+        )
+        t = T - 1
+        c_now = C[:, t]
+        vol63 = np.maximum(np.std(daily_ret[:, t - 63 : t + 1], axis=1) * math.sqrt(252.0), 0.05)
+        vol126 = np.maximum(np.std(daily_ret[:, t - 126 : t + 1], axis=1) * math.sqrt(252.0), 0.05)
+        r5 = (c_now / np.maximum(C[:, t - 5], 1e-9)) - 1.0
+        r20 = (c_now / np.maximum(C[:, t - 20], 1e-9)) - 1.0
+        r21 = (c_now / np.maximum(C[:, t - 21], 1e-9)) - 1.0
+        r63 = (c_now / np.maximum(C[:, t - 63], 1e-9)) - 1.0
+        r126 = (c_now / np.maximum(C[:, t - 126], 1e-9)) - 1.0
+        r252 = (c_now / np.maximum(C[:, t - 252], 1e-9)) - 1.0
+        mom = (C[:, t - 21] / np.maximum(C[:, t - 252], 1e-9)) - 1.0
+        sma50 = np.nanmean(C[:, t - 50 : t + 1], axis=1)
+        sma200 = np.nanmean(C[:, t - 200 : t + 1], axis=1)
+
+        nr = nifty_ret[t - 252 : t - 21]
+        n_var = float(np.var(nr))
+        if n_var > 1e-10:
+            sr_win = daily_ret[:, t - 252 : t - 21]
+            cov = np.mean((sr_win - np.mean(sr_win, axis=1, keepdims=True)) * (nr - float(np.mean(nr))), axis=1)
+            beta = np.clip(cov / n_var, -0.5, 3.0)
+            nm = (nifty_close[t - 21] / max(nifty_close[t - 252], 1e-9)) - 1.0
+            sc_res = (mom - beta * nm) / np.maximum(vol63, 0.08)
+        else:
+            sc_res = np.full(S, np.nan)
+
+        sc_tsmom = (0.25 * r21 + 0.35 * r63 + 0.40 * r252) / vol63
+        sc_cent = (np.sign(r20) + np.sign(r63) + np.sign(r126) + np.sign(r252)) / 4.0 + 0.15 * np.tanh(r252)
+        sc_bab = -vol126
+        hi252 = np.nanmax(H[:, t - 252 : t + 1], axis=1)
+        sc_52w = c_now / np.maximum(hi252, 1e-9)
+        hi20 = np.nanmax(H[:, t - 20 : t], axis=1)
+        lo10 = np.nanmin(C[:, t - 10 : t], axis=1)
+        sc_turtle = np.where((c_now > sma50) & (sma50 > sma200) & (c_now > lo10), (c_now / np.maximum(hi20, 1e-9)) - 1.0 + 0.20 * ((c_now / np.maximum(sma200, 1e-9)) - 1.0), -1.0)
+        v20 = np.maximum(np.mean(V[:, t - 20 : t + 1], axis=1), 1.0)
+        v63 = np.maximum(np.mean(V[:, t - 63 : t + 1], axis=1), 1.0)
+        vol_acc = np.clip(v20 / v63, 0.5, 2.5)
+        sc_wq = np.where(c_now > sma200, 0.60 * (r63 / vol63) + 0.40 * (vol_acc - 1.0) * np.sign(r63), np.nan)
+        sc_rev = np.where((c_now > sma200) & (r5 < 0.0), -r5, -1.0)
+
+    elig_std = np.isfinite(c_now) & (adv_cr >= 5.0)
+    elig_liq = np.isfinite(c_now) & (adv_cr >= 20.0)
+    top_n = max(5, min(20, S // 6))
+
+    named_scores = [
+        ("residual_mom", sc_res, elig_std),
+        ("mom_12_1", mom, elig_std),
+        ("aqr_tsmom", sc_tsmom, elig_std),
+        ("aqr_century_trend", sc_cent, elig_std),
+        ("aqr_bab", sc_bab, elig_std),
+        ("high_52w", sc_52w, elig_std),
+        ("turtle_donchian", sc_turtle, elig_std),
+        ("worldquant_alpha", sc_wq, elig_std),
+        ("reversal_5d", sc_rev, elig_liq),
+    ]
+    voters_by_idx: dict[int, list[str]] = {}
+    for sname, sc, elig in named_scores:
+        valid = np.flatnonzero(elig & np.isfinite(sc))
+        if len(valid) < 3:
+            continue
+        chosen = valid[np.argsort(sc[valid])[-min(top_n, len(valid)) :]]
+        for idx in chosen:
+            voters_by_idx.setdefault(int(idx), []).append(sname)
+
+    # Nifty 200-DMA Regime Shield
+    n_cur = float(nifty_close[-1]) if len(nifty_close) > 0 else 0.0
+    n_200 = float(np.nanmean(nifty_close[-200:])) if len(nifty_close) >= 200 else n_cur
+    is_bull_regime = n_cur >= n_200
+    regime_info = {
+        "label": "BULL" if is_bull_regime else "CAUTION",
+        "nifty": round(n_cur, 1),
+        "sma200": round(n_200, 1),
+        "dist_pct": round(((n_cur / max(n_200, 1.0)) - 1.0) * 100.0, 2),
+        "recommended_size": "FULL SIZE (100%)" if is_bull_regime else "HALF SIZE (50% — Defensive)",
+    }
+
+    by_symbol: dict[str, dict[str, Any]] = {}
+    b_sb3: list[dict[str, Any]] = []
+    b_sb4: list[dict[str, Any]] = []
+    b_b2: list[dict[str, Any]] = []
+    b_crowded: list[dict[str, Any]] = []
+    b_sell: list[dict[str, Any]] = []
+    b_ssell: list[dict[str, Any]] = []
+
+    for idx in range(S):
+        px = _safe_float(c_now[idx])
+        if px <= 0:
+            continue
+        nz = np.flatnonzero(np.nan_to_num(V[idx], nan=0.0) > 0)
+        if len(nz) == 0 or (T - 1 - int(nz[-1])) > 5:
+            continue
+        sym = syms[idx].upper()
+        voters = voters_by_idx.get(idx, [])
+        cnt = len(voters)
+        abv200 = bool(np.isfinite(sma200[idx]) and px >= float(sma200[idx]) * 0.98)
+        abv50 = bool(np.isfinite(sma50[idx]) and px >= float(sma50[idx]))
+        ret5 = round(_safe_float(r5[idx]) * 100.0, 2)
+        ret3m = round(_safe_float(r63[idx]) * 100.0, 2)
+        adv = round(_safe_float(adv_cr[idx]), 1)
+        tr = float(np.nanmean(np.abs(np.diff(C[idx, -15:]))))
+        atr = max(px * 0.015, tr * 1.35)
+        sl = round(max(1.0, px - 2.0 * atr), 2)
+        t1 = round(px + 3.0 * atr, 2)
+
+        sig: str | None = None
+        weight = 0.0
+        headline = ""
+        crowded = False
+
+        if cnt == 3 and abv200 and ret5 > -8.0:
+            sig, weight, headline = "STRONG BUY", 1.25, "Sweet Spot 3/9 strategies (62.4% hist. win, PF 3.04)"
+        elif cnt == 4 and abv200 and ret5 > -8.0:
+            sig, weight, headline = "STRONG BUY", 1.00, "Strong consensus 4/9 strategies (61.0% hist. win, PF 2.51)"
+        elif cnt == 2 and abv200 and ret5 > -8.0:
+            sig, weight, headline = "BUY", 0.60, "Consensus 2/9 strategies (56.9% hist. win, PF 2.30)"
+        elif cnt >= 5:
+            sig, weight, crowded, headline = "HOLD", 0.0, True, f"Crowded {cnt}/9 strategies — avoid chasing full size"
+        elif cnt == 0 and (not abv200) and (ret5 <= -6.0 or ret3m <= -15.0) and adv >= 5.0:
+            sig, weight, headline = "STRONG SELL", -1.25, f"Breakdown: 0/9 votes · <200DMA · 3M {ret3m:+.1f}% · 5D {ret5:+.1f}%"
+        elif cnt == 0 and (not abv50) and ret3m <= -5.0 and adv >= 5.0:
+            sig, weight, headline = "SELL", -0.75, f"Weakening: 0/9 votes · <50DMA · 3M {ret3m:+.1f}%"
+
+        if sig is None:
+            continue
+
+        entry = {
+            "symbol": sym,
+            "sector": sectors.get(sym, ""),
+            "votes": cnt,
+            "voters": voters,
+            "signal": sig,
+            "weight": weight,
+            "crowded": crowded,
+            "headline": headline,
+            "price": round(px, 2),
+            "stop_loss": sl,
+            "target_1": t1,
+            "ret_5d_pct": ret5,
+            "ret_3m_pct": ret3m,
+            "adv_cr": adv,
+            "above_200dma": abv200,
+        }
+        by_symbol[sym] = entry
+        if cnt == 3 and sig == "STRONG BUY":
+            b_sb3.append(entry)
+        elif cnt == 4 and sig == "STRONG BUY":
+            b_sb4.append(entry)
+        elif cnt == 2 and sig == "BUY":
+            b_b2.append(entry)
+        elif crowded:
+            b_crowded.append(entry)
+        elif sig == "STRONG SELL":
+            b_ssell.append(entry)
+        elif sig == "SELL":
+            b_sell.append(entry)
+
+    b_ssell.sort(key=lambda x: x["ret_3m_pct"])
+    b_sell.sort(key=lambda x: x["ret_3m_pct"])
+    b_sb3.sort(key=lambda x: -x["adv_cr"])
+    b_sb4.sort(key=lambda x: -x["adv_cr"])
+    b_b2.sort(key=lambda x: -x["adv_cr"])
+
+    snap = {
+        "ok": True,
+        "as_of": dates[-1] if dates else "",
+        "universe": universe,
+        "regime": regime_info,
+        "counts": {
+            "strong_buy_3": len(b_sb3),
+            "strong_buy_4": len(b_sb4),
+            "buy_2": len(b_b2),
+            "crowded_5plus": len(b_crowded),
+            "sell": len(b_sell),
+            "strong_sell": len(b_ssell),
+        },
+        "buckets": {
+            "pb_votes_3": b_sb3[:25],
+            "pb_votes_4": b_sb4[:25],
+            "pb_votes_2": b_b2[:25],
+            "crowded": b_crowded[:20],
+            "sell": b_sell[:20],
+            "strong_sell": b_ssell[:20],
+        },
+        "by_symbol": by_symbol,
+    }
+    with _CONSENSUS_MEM_LOCK:
+        _CONSENSUS_MEM_CACHE[universe] = (now, snap)
+    return snap
+
+
+def get_playbook_symbol_consensus(ticker: str) -> dict[str, Any] | None:
+    """Instant non-blocking O(1) lookup of Quant Playbook consensus for backend/recommender.py."""
+    clean = str(ticker or "").strip().upper().replace(".NS", "").replace(".BO", "")
+    if not clean:
+        return None
+    with _CONSENSUS_MEM_LOCK:
+        hit = _CONSENSUS_MEM_CACHE.get(ALL_CSV_SECTORS_SLUG)
+        if not hit:
+            return None
+        snap = hit[1]
+    return (snap.get("by_symbol") or {}).get(clean)

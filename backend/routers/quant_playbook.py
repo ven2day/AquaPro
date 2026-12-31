@@ -7,6 +7,7 @@ from typing import Optional
 from fastapi import APIRouter, Query
 
 from backend.quant_playbook import (
+    get_playbook_consensus_snapshot,
     get_quant_playbook_all_trades,
     get_quant_playbook_overview,
     get_quant_playbook_portfolio_builder,
@@ -107,6 +108,25 @@ def quant_playbook_trades_all_csv(
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="{fname}"'},
     )
+
+
+@router.get("/consensus")
+def quant_playbook_consensus(
+    universe: str = Query(ALL_CSV_SECTORS_SLUG),
+    force_refresh: bool = Query(False),
+):
+    """Return 4-level Sweet-Spot consensus buckets (pb_votes_3/4/2, crowded 5+, SELL, STRONG SELL) + Nifty 200DMA regime."""
+    snap = get_playbook_consensus_snapshot(universe=universe, force_refresh=force_refresh)
+    # Exclude huge by_symbol lookup map from HTTP payload to keep response super light
+    return {k: v for k, v in snap.items() if k != "by_symbol"}
+
+
+@router.post("/run-forward")
+def quant_playbook_run_forward():
+    """Trigger an immediate forward-tester cycle so pb_votes_2/3/4 populate Lab / Paper Trading right away."""
+    from backend.forward_tester import run_forward_test_cycle
+
+    return run_forward_test_cycle(force=True)
 
 
 @router.get("/portfolio-builder")
