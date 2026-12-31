@@ -42,6 +42,29 @@ function decisionToMeta(d: DecisionItem): SelectedSymbolMeta {
   };
 }
 
+const PB_SHORT_NAMES: Record<string, string> = {
+  residual_mom: "Res Mom",
+  mom_12_1: "12-1 Mom",
+  aqr_tsmom: "TSMoM",
+  aqr_century_trend: "Century",
+  aqr_bab: "Low-Vol",
+  high_52w: "52W High",
+  turtle_donchian: "Turtle",
+  worldquant_alpha: "WQ Alpha",
+  reversal_5d: "5D Dip",
+};
+
+function formatPickStrategies(p: TerminalPick): string {
+  const voters = p.playbook_consensus?.voters;
+  if (voters && voters.length > 0) {
+    const names = voters.map((v) => PB_SHORT_NAMES[v] || v).slice(0, 3);
+    const extra = voters.length > 3 ? ` +${voters.length - 3}` : "";
+    return `PB: ${names.join(" · ")}${extra}`;
+  }
+  const topSig = p.signals?.find((s) => s.weight > 0 || s.weight < 0)?.type;
+  return topSig || p.setup_type || p.sector || "NSE";
+}
+
 function pickToMeta(p: TerminalPick): SelectedSymbolMeta {
   return {
     ticker: p.ticker,
@@ -746,8 +769,11 @@ export function AlphaBlotter({
                       </span>
                     )}
                     {isLong && p.entry_timing === "PULLBACK_BUY" && (
-                      <span className="text-[9.5px] px-1 py-0.5 rounded bg-sky-500/15 text-accent-foreground font-semibold shrink-0 leading-none">
-                        PB
+                      <span
+                        className="text-[9.5px] px-1 py-0.5 rounded bg-sky-500/15 text-accent-foreground font-semibold shrink-0 leading-none"
+                        title="Pullback Buy entry timing"
+                      >
+                        DIP
                       </span>
                     )}
                     {p.playbook_consensus && (p.playbook_consensus.votes ?? 0) === 3 && (
@@ -755,7 +781,7 @@ export function AlphaBlotter({
                         className="text-[9px] px-1 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-semibold shrink-0 leading-none"
                         title={p.playbook_consensus.headline || "Quant Playbook Sweet Spot (3/9)"}
                       >
-                        3/9★
+                        PB 3/9★
                       </span>
                     )}
                     {p.playbook_consensus && ((p.playbook_consensus.votes ?? 0) === 4 || (p.playbook_consensus.votes ?? 0) === 2) && (
@@ -763,7 +789,7 @@ export function AlphaBlotter({
                         className="text-[9px] px-1 py-0.5 rounded bg-sky-500/15 text-sky-300 font-semibold shrink-0 leading-none"
                         title={p.playbook_consensus.headline || "Quant Playbook Consensus"}
                       >
-                        {p.playbook_consensus.votes}/9
+                        PB {p.playbook_consensus.votes}/9
                       </span>
                     )}
                     {p.playbook_consensus?.crowded && (
@@ -771,12 +797,15 @@ export function AlphaBlotter({
                         className="text-[9px] px-1 py-0.5 rounded bg-amber-500/20 text-amber-300 font-semibold shrink-0 leading-none"
                         title={p.playbook_consensus.headline || "Crowded 5+/9 — avoid chasing"}
                       >
-                        5+!
+                        PB 5+!
                       </span>
                     )}
                   </div>
-                  <div className="text-[11.5px] text-muted-foreground truncate mt-0.5">
-                    {p.sector || p.setup_type || "NSE"}
+                  <div className="text-[11px] text-muted-foreground truncate mt-0.5" title={formatPickStrategies(p)}>
+                    <span className={p.playbook_consensus?.voters?.length ? "text-emerald-400/90 font-medium" : ""}>
+                      {formatPickStrategies(p)}
+                    </span>
+                    {p.sector ? <span className="text-muted-foreground/70"> · {p.sector}</span> : null}
                     {p.breakdown_risk?.score != null && p.breakdown_risk.score >= 30 ? ` · K${Math.round(p.breakdown_risk.score)}` : ""}
                   </div>
                 </div>

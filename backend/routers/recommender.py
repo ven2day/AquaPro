@@ -6,6 +6,27 @@ from backend.recommender import recommend, recommend_single
 router = APIRouter(prefix="/api/recommend", tags=["recommend"])
 
 
+def _attach_playbook_consensus(payload: dict) -> dict:
+    """Attach live O(1) Quant Playbook consensus voters onto every pick even when served from cache."""
+    if not isinstance(payload, dict):
+        return payload
+    try:
+        from backend.quant_playbook import get_playbook_symbol_consensus
+
+        for key in ("strong_buys", "buys", "sells", "strong_sells", "wait_pullback", "avoid_knife"):
+            rows = payload.get(key)
+            if not isinstance(rows, list):
+                continue
+            for item in rows:
+                if isinstance(item, dict) and item.get("ticker"):
+                    pb = get_playbook_symbol_consensus(str(item["ticker"]))
+                    if pb:
+                        item["playbook_consensus"] = pb
+    except Exception:
+        pass
+    return payload
+
+
 @router.get("/")
 def get_recommendations(
     universe: str = Query("nifty100", description="nifty50, nifty100, or bse250"),
@@ -16,7 +37,7 @@ def get_recommendations(
     live: bool = Query(False, description="When True during market hours, serve <=55s live-quote-refreshed signals"),
 ):
     """Get ranked trade recommendations combining all strategies."""
-    return recommend(
+    res = recommend(
         universe,
         min_signals,
         force_refresh=force_refresh,
@@ -24,6 +45,7 @@ def get_recommendations(
         include_forming=include_forming,
         live=live,
     )
+    return _attach_playbook_consensus(res)
 
 
 @router.get("/stock/{ticker}")
